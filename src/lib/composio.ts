@@ -86,28 +86,53 @@ export function composioToolkitToPlatform(toolkitSlug: string): string {
   return TOOLKIT_TO_PLATFORM_MAP[cleaned] || String(toolkitSlug || '').toLowerCase().trim();
 }
 
+function isLocalhostHost(hostname: string): boolean {
+  const clean = hostname.toLowerCase().trim();
+  return clean === 'localhost' || clean === '127.0.0.1' || clean === '0.0.0.0' || clean === '[::1]' || clean === '::1';
+}
+
 /**
- * Resolves the canonical origin for OAuth callback URLs.
- * Prefers localhost origin in local dev, otherwise NEXT_PUBLIC_SITE_URL / NEXT_PUBLIC_APP_URL / request origin.
+ * Resolves the canonical origin for OAuth / payment callback URLs.
+ * Always prefers the live request origin so cookies and callbacks match the active host
+ * (never letting a localhost NEXT_PUBLIC_APP_URL override Production).
  */
-export function resolveAppOrigin(req: { url: string; nextUrl?: { origin?: string } }): string {
-  let reqOrigin = '';
+export function resolveAppOrigin(req: {
+  url: string;
+  nextUrl?: { origin?: string };
+  headers?: { get(name: string): string | null };
+}): string {
   try {
-    reqOrigin = req.nextUrl?.origin || new URL(req.url).origin;
-    const host = new URL(reqOrigin).hostname;
-    if (host === 'localhost' || host === '127.0.0.1') {
-      return reqOrigin;
+    const reqOrigin = req.nextUrl?.origin || new URL(req.url).origin;
+    if (/^https?:\/\/[^/\s]+/i.test(reqOrigin)) {
+      const parsed = new URL(reqOrigin);
+      if (parsed.hostname !== '0.0.0.0') {
+        return reqOrigin.replace(/\/+$/, '');
+      }
     }
   } catch {
     // ignore malformed url
   }
 
-  const configured = (process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || '').trim();
-  if (configured && /^https?:\/\/[^/\s]+/i.test(configured)) {
-    return configured.replace(/\/+$/, '');
+  const forwardedHost = req.headers?.get('x-forwarded-host') || req.headers?.get('host') || '';
+  if (forwardedHost && !forwardedHost.startsWith('0.0.0.0')) {
+    const proto = req.headers?.get('x-forwarded-proto') || (isLocalhostHost(forwardedHost.split(':')[0] || '') ? 'http' : 'https');
+    return `${proto}://${forwardedHost}`.replace(/\/+$/, '');
   }
 
-  return reqOrigin || 'https://vista-social-app.vercel.app';
+  const configured = (process.env.NEXT_PUBLIC_SITE_URL || process.env.NEXT_PUBLIC_APP_URL || '').trim();
+  if (configured && /^https?:\/\/[^/\s]+/i.test(configured)) {
+    try {
+      const envHost = new URL(configured).hostname;
+      const isProdRuntime = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+      if (!(isProdRuntime && isLocalhostHost(envHost))) {
+        return configured.replace(/\/+$/, '');
+      }
+    } catch {
+      // ignore invalid env url
+    }
+  }
+
+  return 'https://vista-social-app.vercel.app';
 }
 
 /**

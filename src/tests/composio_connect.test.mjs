@@ -62,6 +62,28 @@ test('resolveAppOrigin prefers localhost in dev and never embeds hardcoded userI
   assert.equal(/user_123|entityId\s*[:=]\s*['"]default/i.test(libSrc), false);
 });
 
+test('resolveAppOrigin prefers live request origin over localhost NEXT_PUBLIC_APP_URL in Vercel production', () => {
+  const prevAppUrl = process.env.NEXT_PUBLIC_APP_URL;
+  const prevSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
+  const prevVercel = process.env.VERCEL;
+  try {
+    process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+    process.env.NEXT_PUBLIC_SITE_URL = '';
+    process.env.VERCEL = '1';
+    assert.equal(
+      resolveAppOrigin({ url: 'https://vista-social-app.vercel.app/api/auth/oauth?provider=google' }),
+      'https://vista-social-app.vercel.app'
+    );
+  } finally {
+    if (prevAppUrl === undefined) delete process.env.NEXT_PUBLIC_APP_URL;
+    else process.env.NEXT_PUBLIC_APP_URL = prevAppUrl;
+    if (prevSiteUrl === undefined) delete process.env.NEXT_PUBLIC_SITE_URL;
+    else process.env.NEXT_PUBLIC_SITE_URL = prevSiteUrl;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+  }
+});
+
 test('Composio Connect MCP SSE parser extracts live redirect_url cleanly', () => {
   const mockSse = `event: message\ndata: {"result":{"content":[{"type":"text","text":"{\\"successful\\":true,\\"data\\":{\\"results\\":{\\"instagram\\":{\\"toolkit\\":\\"instagram\\",\\"status\\":\\"initiated\\",\\"redirect_url\\":\\"https://connect.composio.dev/link/lk_test123\\"}}}}"}]}}\n\n`;
 
