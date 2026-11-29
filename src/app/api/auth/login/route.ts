@@ -2,15 +2,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
 import { verifyPassword, createSignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { sendEmailOtpCode } from '@/lib/email-otp';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const loginSchema = z.object({
-  email: z.string().email('Format email invalide').max(255),
-  password: z.string().min(1, 'Mot de passe requis').max(128),
-});
+const loginSchema = z
+  .object({
+    email: z.string().email('Format email invalide').max(255),
+    password: z.string().min(1, 'Mot de passe requis').max(128),
+  })
+  .strict();
 
 export async function POST(req: NextRequest) {
   try {
@@ -75,37 +78,60 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Create cryptographically signed session token
-    const sessionToken = createSignedSession({
+    // 3. Enforce mandatory 6-digit email OTP before granting any session access
+    const otpRes = await sendEmailOtpCode(user.email, 'login');
+    if (!otpRes.ok || !otpRes.delivery) {
+      const failRes = NextResponse.json(
+        {
+          success: false,
+          error:
+            otpRes.error ||
+            "Impossible d'envoyer le code de confirmation par e-mail. Connexion bloquée.",
+        },
+        { status: otpRes.status || 502 }
+      );
+      failRes.cookies.delete('pulsesocial_session');
+      return failRes;
+    }
+
+    const wsData = Array.isArray(user.workspaces) ? user.workspaces[0] : user.workspaces;
+    const workspaceName =
+      wsData && typeof wsData.name === 'string' ? wsData.name : 'PulseSocial Workspace';
+
+    const challengeToken = createSignedSession({
+      purpose: 'email_otp_pending',
+      flow: 'login',
       id: user.id,
       email: user.email,
+      fullName: user.full_name,
       role: user.role,
       workspaceId: user.workspace_id,
-      isLifetimeFree: user.is_lifetime_free,
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      workspaceName,
+      isLifetimeFree: Boolean(user.is_lifetime_free),
+      delivery: otpRes.delivery,
+      codeHash: otpRes.codeHash,
+      exp: Date.now() + 10 * 60 * 1000,
     });
 
     const response = NextResponse.json({
       success: true,
-      message: 'Connexion réussie',
-      user: {
-        id: user.id,
-        email: user.email,
-        fullName: user.full_name,
-        role: user.role,
-        isLifetimeFree: user.is_lifetime_free,
-        workspaceId: user.workspace_id,
-      },
+      requiresEmailVerification: true,
+      flow: 'login',
+      email: user.email,
+      delivery: otpRes.delivery,
+      message: `Un code de confirmation à 6 chiffres vient d’être envoyé à ${user.email}.`,
     });
 
+    // Never mint pulsesocial_session here; user must confirm the email code first
+    response.cookies.delete('pulsesocial_session');
     response.cookies.set({
-      name: 'pulsesocial_session',
-      value: sessionToken,
+      name: 'pulsesocial_email_otp',
+      value: challengeToken,
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
       path: '/',
-      maxAge: 30 * 24 * 60 * 60, // 30 days
+      maxAge: 10 * 60,
     });
 
     return response;

@@ -18,13 +18,11 @@ interface CapturedCookie {
 const PROVIDER_SCOPES: Record<AuthOAuthProvider, string | undefined> = {
   google: 'openid email profile',
   facebook: 'email,public_profile',
-  apple: 'name email',
 };
 
 const PROVIDER_LABELS: Record<AuthOAuthProvider, string> = {
   google: 'Google',
   facebook: 'Facebook',
-  apple: 'Apple',
 };
 
 function attachCookies(res: NextResponse, cookies: CapturedCookie[]) {
@@ -155,7 +153,7 @@ export async function POST(req: NextRequest) {
 
     if (!isSupportedAuthProvider(rawProvider)) {
       return NextResponse.json(
-        { success: false, error: 'Fournisseur OAuth non supporté (google, facebook, apple).' },
+        { success: false, error: 'Fournisseur OAuth non supporté (google, facebook).' },
         { status: 400 }
       );
     }

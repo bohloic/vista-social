@@ -523,7 +523,7 @@ test('29. [COMPOSIO-MULTI-TENANT] /api/composio/connect, /api/composio/callback 
   assert.equal(/process\.env\.COMPOSIO_API_KEY|NEXT_PUBLIC_COMPOSIO/.test(copilotPanel), false, 'Client copilot panel must never read COMPOSIO_API_KEY');
 });
 
-test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/auth/oauth support Google, Facebook & Apple with Supabase PKCE persistence', async () => {
+test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/auth/oauth support Google & Facebook 1-click OAuth (with Apple removed)', async () => {
   const fs = await import('node:fs');
   const geminiSrc = fs.readFileSync('src/lib/gemini.ts', 'utf-8');
   const oauthRoute = fs.readFileSync('src/app/api/auth/oauth/route.ts', 'utf-8');
@@ -535,7 +535,8 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
   assert.equal(/gemini-2\.0-flash-lite|gemini-2\.0-flash|gemini-2\.5-flash-lite/.test(geminiSrc), false, 'Deprecated Gemini Flash-Lite models must be removed');
 
   assert.ok(oauthRoute.includes('createServerClient'), '/api/auth/oauth must use @supabase/ssr createServerClient PKCE');
-  assert.ok(oauthRoute.includes('isSupportedAuthProvider') && oauthHelper.includes("'google'") && oauthHelper.includes("'facebook'") && oauthHelper.includes("'apple'"), '/api/auth/oauth must support google, facebook, apple');
+  assert.ok(oauthRoute.includes('isSupportedAuthProvider') && oauthHelper.includes("'google'") && oauthHelper.includes("'facebook'"), '/api/auth/oauth must support google and facebook');
+  assert.equal(oauthHelper.includes("'apple'"), false, 'Apple provider must be removed from SUPPORTED_AUTH_PROVIDERS');
   assert.ok(oauthRoute.includes("redirectTo = `${origin}/api/auth/callback`"), '/api/auth/oauth must pass clean redirectTo without query params');
   assert.ok(oauthRoute.includes('pulsesocial_oauth_state'), '/api/auth/oauth must store provider/next in pulsesocial_oauth_state cookie');
   assert.equal(oauthRoute.includes('connect.composio.dev/mcp'), false, '/api/auth/oauth must never route user login to Composio Gmail');
@@ -549,8 +550,8 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
   assert.ok(middlewareSrc.includes("request.nextUrl.searchParams.has('code')") && middlewareSrc.includes("callbackUrl.pathname = '/api/auth/callback'"), 'middleware must forward /?code= or /login?code= to /api/auth/callback');
 
   assert.ok(loginPage.includes("handleOAuthSignIn('google')"), '/login must wire Google OAuth');
-  assert.ok(loginPage.includes("handleOAuthSignIn('apple')"), '/login must wire Apple OAuth');
   assert.ok(loginPage.includes("handleOAuthSignIn('facebook')"), '/login must wire Facebook OAuth');
+  assert.equal(loginPage.includes("handleOAuthSignIn('apple')"), false, 'Apple sign-in button must be removed from /login');
   assert.ok(loginPage.includes("hashParams.get('access_token')"), '/login must handle implicit #access_token hash fallback');
 });
 
@@ -587,6 +588,48 @@ test('31. [BILLING-SUBSCRIPTIONS-SASPAY] Server pricing, SasPay decimal amounts,
   assert.ok(billingPage.includes("fetch('/api/billing/subscription'"), '/billing must fetch live subscription & usage');
   assert.ok(billingPage.includes("fetch('/api/billing/saspay/initialize'") && billingPage.includes('window.location.href = checkoutUrl'), '/billing must initialize and redirect cleanly to SasPay Checkout');
   assert.ok(billingPage.includes("paymentStatus === 'success'"), '/billing must display confirmation banner after SasPay callback');
+});
+
+test('32. [AUTH-EMAIL-OTP-GATE] Email login & signup require 6-digit OTP verification before minting pulsesocial_session (Google/Facebook OAuth bypass OTP cleanly)', async () => {
+  const fs = await import('node:fs');
+  const { hashEmailOtp, verifyEmailOtpCode } = await import('../../src/lib/email-otp.ts');
+
+  const loginRoute = fs.readFileSync('src/app/api/auth/login/route.ts', 'utf-8');
+  const registerRoute = fs.readFileSync('src/app/api/auth/register/route.ts', 'utf-8');
+  const verifyRoute = fs.readFileSync('src/app/api/auth/verify-email/route.ts', 'utf-8');
+  const loginPage = fs.readFileSync('src/app/login/page.tsx', 'utf-8');
+  const verifyPage = fs.readFileSync('src/app/verify-email/page.tsx', 'utf-8');
+
+  // Login and Register must send OTP and set pending challenge cookie without minting pulsesocial_session
+  assert.ok(loginRoute.includes('sendEmailOtpCode') && loginRoute.includes('requiresEmailVerification: true'), '/api/auth/login must send email OTP and return requiresEmailVerification');
+  assert.ok(loginRoute.includes("cookies.delete('pulsesocial_session')") && loginRoute.includes("name: 'pulsesocial_email_otp'"), '/api/auth/login must withhold pulsesocial_session until OTP verified');
+  assert.ok(registerRoute.includes('sendEmailOtpCode') && registerRoute.includes('requiresEmailVerification: true'), '/api/auth/register must send email OTP and return requiresEmailVerification');
+  assert.ok(registerRoute.includes("cookies.delete('pulsesocial_session')") && registerRoute.includes("name: 'pulsesocial_email_otp'"), '/api/auth/register must withhold pulsesocial_session until OTP verified');
+
+  // Verify endpoint requires valid pending challenge cookie and verifies OTP before issuing session
+  assert.ok(verifyRoute.includes("challenge.purpose !== 'email_otp_pending'") && verifyRoute.includes('verifyEmailOtpCode'), '/api/auth/verify-email must enforce pending challenge cookie and OTP check');
+  assert.ok(verifyRoute.includes("name: 'pulsesocial_session'") && verifyRoute.includes("cookies.delete('pulsesocial_email_otp')"), '/api/auth/verify-email must mint pulsesocial_session only after OTP passes');
+
+  // UI routing checks
+  assert.ok(loginPage.includes('data.requiresEmailVerification') && loginPage.includes('/verify-email?'), '/login must redirect email login/signup to /verify-email OTP screen');
+  assert.ok(verifyPage.includes("action: 'verify'") && verifyPage.includes('pulsesocial_user'), '/verify-email must verify OTP and store authenticated session state');
+
+  // Cryptographic OTP hash verification contract
+  const expectedHash = hashEmailOtp('User@Example.com', '482913');
+  const goodRes = await verifyEmailOtpCode({
+    email: 'user@example.com',
+    code: '482913',
+    delivery: 'resend',
+    expectedCodeHash: expectedHash,
+  });
+  const badRes = await verifyEmailOtpCode({
+    email: 'user@example.com',
+    code: '000000',
+    delivery: 'resend',
+    expectedCodeHash: expectedHash,
+  });
+  assert.equal(goodRes.ok, true, 'Valid 6-digit OTP code must verify');
+  assert.equal(badRes.ok, false, 'Wrong 6-digit OTP code must fail');
 });
 
 

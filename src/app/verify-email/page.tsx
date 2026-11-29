@@ -2,13 +2,13 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { Mail, ShieldCheck, RefreshCw, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
 
 export default function VerifyEmailPage() {
-  const router = useRouter();
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [redirectPath, setRedirectPath] = useState('/');
   const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -19,7 +19,22 @@ export default function VerifyEmailPage() {
       const params = new URLSearchParams(window.location.search);
       const fromQuery = params.get('email');
       const fromStorage = sessionStorage.getItem('pulsesocial_login_email');
-      setEmail(fromQuery || fromStorage || '');
+      const resolvedEmail = fromQuery || fromStorage || '';
+      setEmail(resolvedEmail);
+
+      const m = params.get('mode');
+      if (m === 'register' || m === 'login') setMode(m);
+
+      const nextParam = params.get('redirect');
+      if (nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')) {
+        setRedirectPath(nextParam);
+      }
+
+      if (params.get('sent') === '1' && resolvedEmail) {
+        setMessage(
+          `Un code de confirmation à 6 chiffres vient d’être envoyé à ${resolvedEmail}.`
+        );
+      }
     } catch {
       // ignore
     }
@@ -69,10 +84,38 @@ export default function VerifyEmailPage() {
       const data = await res.json();
       if (!res.ok || !data.success) {
         setError(data.error || 'Code invalide ou expiré.');
-      } else {
-        setMessage('Adresse e-mail confirmée ! Redirection...');
-        setTimeout(() => router.push('/'), 1000);
+        return;
       }
+
+      if (typeof window !== 'undefined' && data.user) {
+        localStorage.setItem('pulsesocial_user', JSON.stringify(data.user));
+        if (data.user.workspaceName || data.user.workspaceId) {
+          localStorage.setItem(
+            'pulsesocial_active_workspace',
+            JSON.stringify({
+              id: data.user.workspaceId || 'ws-default',
+              name: data.user.workspaceName || 'PulseSocial Workspace',
+            })
+          );
+        }
+      }
+
+      setMessage('Code confirmé ! Ouverture de votre espace...');
+
+      try {
+        const mfaRes = await fetch('/api/auth/mfa', { cache: 'no-store' });
+        if (mfaRes.ok) {
+          const mfaData = await mfaRes.json();
+          if (mfaData.currentLevel === 'aal1' && mfaData.nextLevel === 'aal2') {
+            window.location.href = '/login/mfa';
+            return;
+          }
+        }
+      } catch {
+        // continue to dashboard
+      }
+
+      window.location.href = redirectPath || '/';
     } catch {
       setError('Erreur réseau.');
     } finally {
@@ -88,10 +131,10 @@ export default function VerifyEmailPage() {
             <Mail className="w-6 h-6" />
           </div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-            Vérification de votre Email
+            {mode === 'register' ? 'Confirmez votre inscription' : 'Confirmez votre connexion'}
           </h1>
           <p className="text-xs text-slate-500">
-            Saisissez le code OTP à 6 chiffres envoyé à votre adresse professionnelle pour activer votre accès.
+            Saisissez le code à 6 chiffres envoyé par e-mail. Aucun accès n&apos;est accordé sans cette confirmation (sauf connexion en 1 clic Google / Facebook).
           </p>
         </div>
 
@@ -123,12 +166,13 @@ export default function VerifyEmailPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Code OTP à 6 chiffres</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Code de confirmation à 6 chiffres</label>
             <input
               type="text"
               inputMode="numeric"
               maxLength={6}
               required
+              autoFocus
               value={code}
               onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
               placeholder="123456"
@@ -142,7 +186,7 @@ export default function VerifyEmailPage() {
             className="w-full py-3.5 rounded-2xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-xs shadow-lg shadow-violet-500/25 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
           >
             <ShieldCheck className="w-4 h-4" />
-            <span>{loading ? 'Vérification...' : 'Valider le code'}</span>
+            <span>{loading ? 'Vérification...' : 'Valider le code et accéder'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>

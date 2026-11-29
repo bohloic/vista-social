@@ -50,7 +50,7 @@ export default function LoginPage() {
 
   // Legal modal state
   const [legalModalType, setLegalModalType] = useState<'privacy' | 'terms' | null>(null);
-  const [oauthLoading, setOauthLoading] = useState<'google' | 'facebook' | 'apple' | null>(null);
+  const [oauthLoading, setOauthLoading] = useState<'google' | 'facebook' | null>(null);
   const [redirectPath, setRedirectPath] = useState<string>('/');
 
   // Restore email from sessionStorage, read OAuth query errors, and check setup status on mount
@@ -193,7 +193,7 @@ export default function LoginPage() {
     checkInit();
   }, []);
 
-  const handleOAuthSignIn = async (provider: 'google' | 'facebook' | 'apple') => {
+  const handleOAuthSignIn = async (provider: 'google' | 'facebook') => {
     setGeneralError(null);
     setOauthLoading(provider);
     try {
@@ -296,6 +296,19 @@ export default function LoginPage() {
       const data = await res.json();
       if (!res.ok || !data.success) {
         setGeneralError(data.error || 'Identifiants invalides ou compte introuvable.');
+        return;
+      }
+
+      if (data.requiresEmailVerification) {
+        if (typeof window !== 'undefined') {
+          sessionStorage.setItem('pulsesocial_login_email', email.trim());
+          localStorage.removeItem('pulsesocial_user');
+          localStorage.removeItem('pulsesocial_active_workspace');
+        }
+        const targetEmail = encodeURIComponent(String(data.email || email.trim()));
+        const targetMode = encodeURIComponent(authMode);
+        const targetNext = encodeURIComponent(redirectPath || '/');
+        router.push(`/verify-email?email=${targetEmail}&mode=${targetMode}&redirect=${targetNext}&sent=1`);
         return;
       }
 
@@ -599,6 +612,9 @@ export default function LoginPage() {
                 </>
               )}
             </button>
+            <p className="text-[11px] text-slate-500 text-center leading-snug">
+              Un code de confirmation à 6 chiffres sera envoyé à votre e-mail (accès direct uniquement via Google ou Facebook).
+            </p>
           </form>
 
           {/* Social Logins Divider (Image 2 style) */}
@@ -606,12 +622,12 @@ export default function LoginPage() {
             <div className="relative flex items-center justify-center">
               <div className="flex-grow border-t border-slate-200" />
               <span className="flex-shrink mx-3 text-[11px] font-medium text-slate-400">
-                ou continuer avec
+                ou continuer en 1 clic avec
               </span>
               <div className="flex-grow border-t border-slate-200" />
             </div>
 
-            {/* 3 Circular Elevated 3D Buttons (Google, Apple, Facebook) */}
+            {/* 2 Circular Elevated 3D Buttons (Google, Facebook) */}
             <div className="flex items-center justify-center gap-4 pt-1">
               {/* Google Button */}
               <button
@@ -642,24 +658,6 @@ export default function LoginPage() {
                       d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
                       fill="#EA4335"
                     />
-                  </svg>
-                )}
-              </button>
-
-              {/* Apple Button */}
-              <button
-                type="button"
-                onClick={() => handleOAuthSignIn('apple')}
-                disabled={Boolean(oauthLoading) || loading}
-                title="Continuer avec Apple"
-                aria-label="Continuer avec Apple"
-                className="clay-social-btn w-12 h-12 flex items-center justify-center cursor-pointer text-slate-900 disabled:opacity-60"
-              >
-                {oauthLoading === 'apple' ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-slate-900" />
-                ) : (
-                  <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.89c.66-.82 1.11-1.96.99-3.1-.96.04-2.12.64-2.8 1.44-.59.69-1.11 1.84-.97 2.96 1.08.08 2.12-.48 2.78-1.3z" />
                   </svg>
                 )}
               </button>

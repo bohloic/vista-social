@@ -1,6 +1,6 @@
 import { getAdminSupabase } from '@/lib/supabase';
 
-export const SUPPORTED_AUTH_PROVIDERS = ['google', 'facebook', 'apple'] as const;
+export const SUPPORTED_AUTH_PROVIDERS = ['google', 'facebook'] as const;
 export type AuthOAuthProvider = (typeof SUPPORTED_AUTH_PROVIDERS)[number];
 
 export function isSupportedAuthProvider(val: string): val is AuthOAuthProvider {

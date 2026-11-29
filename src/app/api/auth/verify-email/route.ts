@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import crypto from 'crypto';
 import { z } from 'zod';
 import { getAdminSupabase } from '@/lib/supabase';
 import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { EmailOtpDelivery, sendEmailOtpCode, verifyEmailOtpCode } from '@/lib/email-otp';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +21,11 @@ export async function POST(req: NextRequest) {
     const rl = checkRateLimit(`verify_email:${ip}`, { maxTokens: 5, refillRate: 1 });
     if (!rl.allowed) {
       return NextResponse.json(
-        { success: false, error: 'Trop de demandes. Veuillez patienter avant de renvoyer un code.', retryAfter: rl.retryAfter },
+        {
+          success: false,
+          error: 'Trop de tentatives. Veuillez patienter avant de réessayer.',
+          retryAfter: rl.retryAfter,
+        },
         { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } }
       );
     }
@@ -37,36 +41,52 @@ export async function POST(req: NextRequest) {
 
     const { action, email, code } = parsed.data;
     const cleanEmail = email.toLowerCase().trim();
-    const supabase = getAdminSupabase();
+
+    const challengeCookie = req.cookies.get('pulsesocial_email_otp')?.value;
+    const challenge = challengeCookie ? verifySignedSession(challengeCookie) : null;
+
+    if (
+      !challenge ||
+      challenge.purpose !== 'email_otp_pending' ||
+      String(challenge.email || '').toLowerCase().trim() !== cleanEmail
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Session de vérification expirée ou absente. Veuillez vous reconnecter ou recommencer votre inscription.',
+        },
+        { status: 401 }
+      );
+    }
+
+    const flow: 'login' | 'register' = challenge.flow === 'register' ? 'register' : 'login';
 
     if (action === 'send') {
-      const otpCode = crypto.randomInt(100000, 999999).toString();
-      const codeHash = crypto.createHash('sha256').update(`${cleanEmail}:${otpCode}`).digest('hex');
-
-      if (supabase) {
-        try {
-          await supabase.auth.signInWithOtp({
-            email: cleanEmail,
-            options: { shouldCreateUser: false },
-          });
-        } catch {
-          // fallback to signed challenge
-        }
+      const otpRes = await sendEmailOtpCode(cleanEmail, flow);
+      if (!otpRes.ok || !otpRes.delivery) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: otpRes.error || "Impossible de renvoyer le code de confirmation par e-mail.",
+          },
+          { status: otpRes.status || 502 }
+        );
       }
 
-      const challenge = createSignedSession({
-        purpose: 'email_verify',
-        email: cleanEmail,
-        codeHash,
+      const refreshedChallenge = createSignedSession({
+        ...challenge,
+        delivery: otpRes.delivery,
+        codeHash: otpRes.codeHash,
         exp: Date.now() + 10 * 60 * 1000,
       });
 
       const res = NextResponse.json({
         success: true,
-        message: `Un code de confirmation à 6 chiffres a été envoyé à ${cleanEmail}.`,
+        message: `Un nouveau code de confirmation à 6 chiffres a été envoyé à ${cleanEmail}.`,
       });
 
-      res.cookies.set('pulsesocial_email_otp', challenge, {
+      res.cookies.set('pulsesocial_email_otp', refreshedChallenge, {
         httpOnly: true,
         secure: process.env.NODE_ENV === 'production',
         sameSite: 'lax',
@@ -82,45 +102,192 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: 'Code à 6 chiffres requis.' }, { status: 422 });
       }
 
-      const challengeCookie = req.cookies.get('pulsesocial_email_otp')?.value;
-      const challenge = challengeCookie ? verifySignedSession(challengeCookie) : null;
+      const delivery: EmailOtpDelivery = challenge.delivery === 'resend' ? 'resend' : 'supabase';
+      const verified = await verifyEmailOtpCode({
+        email: cleanEmail,
+        code: code.trim(),
+        delivery,
+        expectedCodeHash: typeof challenge.codeHash === 'string' ? challenge.codeHash : undefined,
+      });
 
-      if (challenge && challenge.purpose === 'email_verify' && challenge.email === cleanEmail) {
-        const expectedBuf = Buffer.from(String(challenge.codeHash), 'hex');
-        const actualHash = crypto.createHash('sha256').update(`${cleanEmail}:${code.trim()}`).digest('hex');
-        const actualBuf = Buffer.from(actualHash, 'hex');
-
-        if (expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-          const res = NextResponse.json({
-            success: true,
-            verified: true,
-            message: 'Adresse e-mail vérifiée avec succès !',
-          });
-          res.cookies.delete('pulsesocial_email_otp');
-          return res;
-        }
+      if (!verified.ok) {
+        return NextResponse.json(
+          { success: false, error: verified.error || 'Code de vérification invalide ou expiré.' },
+          { status: 401 }
+        );
       }
 
-      if (supabase) {
-        const { error } = await supabase.auth.verifyOtp({
-          email: cleanEmail,
-          token: code.trim(),
-          type: 'email',
-        });
-        if (!error) {
-          return NextResponse.json({
-            success: true,
-            verified: true,
-            message: 'Adresse e-mail vérifiée avec succès via Supabase Auth !',
-          });
-        }
+      const supabase = getAdminSupabase();
+      if (!supabase) {
+        return NextResponse.json(
+          { success: false, error: 'Base de données non disponible' },
+          { status: 503 }
+        );
       }
 
-      return NextResponse.json({ success: false, error: 'Code de vérification invalide ou expiré.' }, { status: 401 });
+      let userRecord: {
+        id: string;
+        email: string;
+        fullName: string;
+        role: string;
+        isLifetimeFree: boolean;
+        workspaceId: string | null;
+        workspaceName: string;
+      } | null = null;
+
+      if (flow === 'register') {
+        // Check if already created concurrently or cleanly insert verified account + workspace
+        const { data: existing } = await supabase
+          .from('user_profiles')
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, workspaces(name)')
+          .eq('email', cleanEmail)
+          .maybeSingle();
+
+        if (existing) {
+          const wsObj = Array.isArray(existing.workspaces) ? existing.workspaces[0] : existing.workspaces;
+          userRecord = {
+            id: existing.id,
+            email: existing.email,
+            fullName: existing.full_name || String(challenge.fullName || cleanEmail.split('@')[0]),
+            role: existing.role || 'admin',
+            isLifetimeFree: Boolean(existing.is_lifetime_free),
+            workspaceId: existing.workspace_id || null,
+            workspaceName:
+              wsObj && typeof wsObj.name === 'string' ? wsObj.name : 'PulseSocial Workspace',
+          };
+        } else {
+          const userDisplayName = String(challenge.fullName || cleanEmail.split('@')[0]);
+          const { data: workspace } = await supabase
+            .from('workspaces')
+            .insert({
+              name: `Espace ${userDisplayName}`,
+              slug: `ws-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+              plan: 'free',
+            })
+            .select('id, name')
+            .maybeSingle();
+
+          const workspaceId = workspace?.id || null;
+          const workspaceName = workspace?.name || `Espace ${userDisplayName}`;
+
+          const profilePayload: Record<string, unknown> = {
+            email: cleanEmail,
+            full_name: userDisplayName,
+            role: 'admin',
+            is_lifetime_free: false,
+            password_hash: String(challenge.passwordHash || ''),
+            salt: String(challenge.salt || ''),
+          };
+          if (workspaceId) {
+            profilePayload.workspace_id = workspaceId;
+          }
+
+          const { data: createdUser, error: insertError } = await supabase
+            .from('user_profiles')
+            .insert(profilePayload)
+            .select('id, email, full_name, role, is_lifetime_free, workspace_id')
+            .single();
+
+          if (insertError || !createdUser) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: insertError?.message || 'Impossible de finaliser la création du compte.',
+              },
+              { status: 500 }
+            );
+          }
+
+          if (workspaceId) {
+            try {
+              await supabase.from('workspace_members').insert({
+                workspace_id: workspaceId,
+                user_id: createdUser.id,
+                role: 'admin',
+              });
+            } catch {
+              // ignore member link if table not present
+            }
+          }
+
+          userRecord = {
+            id: createdUser.id,
+            email: createdUser.email,
+            fullName: createdUser.full_name,
+            role: createdUser.role || 'admin',
+            isLifetimeFree: false,
+            workspaceId: createdUser.workspace_id,
+            workspaceName,
+          };
+        }
+      } else {
+        const { data: existingLoginUser } = await supabase
+          .from('user_profiles')
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, workspaces(name)')
+          .eq('email', cleanEmail)
+          .maybeSingle();
+
+        if (!existingLoginUser) {
+          return NextResponse.json(
+            { success: false, error: 'Compte introuvable.' },
+            { status: 404 }
+          );
+        }
+
+        const wsObj = Array.isArray(existingLoginUser.workspaces)
+          ? existingLoginUser.workspaces[0]
+          : existingLoginUser.workspaces;
+        userRecord = {
+          id: existingLoginUser.id,
+          email: existingLoginUser.email,
+          fullName: existingLoginUser.full_name || cleanEmail.split('@')[0],
+          role: existingLoginUser.role || 'client',
+          isLifetimeFree: Boolean(existingLoginUser.is_lifetime_free),
+          workspaceId: existingLoginUser.workspace_id || null,
+          workspaceName:
+            wsObj && typeof wsObj.name === 'string' ? wsObj.name : 'PulseSocial Workspace',
+        };
+      }
+
+      const sessionToken = createSignedSession({
+        id: userRecord.id,
+        email: userRecord.email,
+        role: userRecord.role,
+        workspaceId: userRecord.workspaceId,
+        isLifetimeFree: userRecord.isLifetimeFree,
+        authProvider: 'email_otp',
+        exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      });
+
+      const res = NextResponse.json({
+        success: true,
+        verified: true,
+        message: 'Code confirmé ! Connexion en cours...',
+        user: {
+          ...userRecord,
+          ...(flow === 'register' ? { workspacePlan: 'free' } : {}),
+        },
+      });
+
+      res.cookies.delete('pulsesocial_email_otp');
+      res.cookies.set({
+        name: 'pulsesocial_session',
+        value: sessionToken,
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 30 * 24 * 60 * 60,
+      });
+
+      return res;
     }
 
     return NextResponse.json({ success: false, error: 'Action invalide' }, { status: 400 });
   } catch {
-    return NextResponse.json({ success: false, error: 'Erreur lors de la vérification email' }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: 'Erreur lors de la vérification du code e-mail' },
+      { status: 500 }
+    );
   }
 }
