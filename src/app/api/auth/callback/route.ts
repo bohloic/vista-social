@@ -16,9 +16,21 @@ export async function GET(req: NextRequest) {
   const origin = resolveAppOrigin(req);
   const url = new URL(req.url);
   const code = url.searchParams.get('code');
-  const popup = url.searchParams.get('popup') === '1';
-  const safeNext = sanitizeNextPath(url.searchParams.get('next'), '/');
-  const rawProvParam = (url.searchParams.get('provider') || '').toLowerCase().trim();
+  let cookieState: { provider?: string; next?: string; popup?: boolean } = {};
+  const rawStateCookie = req.cookies.get('pulsesocial_oauth_state')?.value;
+  if (rawStateCookie) {
+    try {
+      const parsed = JSON.parse(Buffer.from(rawStateCookie, 'base64url').toString('utf8'));
+      if (parsed && typeof parsed === 'object') {
+        cookieState = parsed;
+      }
+    } catch {
+      // Ignore malformed OAuth state cookie and fall back to query params
+    }
+  }
+  const popup = cookieState.popup === true || url.searchParams.get('popup') === '1';
+  const safeNext = sanitizeNextPath(cookieState.next ?? url.searchParams.get('next'), '/');
+  const rawProvParam = (cookieState.provider || url.searchParams.get('provider') || '').toLowerCase().trim();
   const oauthError = url.searchParams.get('error') || url.searchParams.get('error_description');
 
   if (oauthError) {
@@ -57,6 +69,7 @@ export async function GET(req: NextRequest) {
 
     const { data, error } = await ssrSupabase.auth.exchangeCodeForSession(code);
     if (error || !data?.user) {
+      console.error('[auth/callback] exchangeCodeForSession failed:', error?.message || 'missing user');
       return NextResponse.redirect(
         `${origin}/login?error=oauth_exchange_failed&provider=${encodeURIComponent(rawProvParam || 'oauth')}`,
         { status: 302 }
@@ -138,6 +151,7 @@ export async function GET(req: NextRequest) {
         sameSite: 'lax',
         maxAge: 30 * 24 * 60 * 60,
       });
+      res.cookies.delete('pulsesocial_oauth_state');
       return res;
     }
 
@@ -156,6 +170,7 @@ export async function GET(req: NextRequest) {
       sameSite: 'lax',
       maxAge: 30 * 24 * 60 * 60,
     });
+    redirectRes.cookies.delete('pulsesocial_oauth_state');
     return redirectRes;
   } catch {
     return NextResponse.redirect(

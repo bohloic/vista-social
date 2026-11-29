@@ -152,6 +152,13 @@ export async function middleware(request: NextRequest) {
   // Only consider authenticated if a verified cryptographic session or Bearer token is present
   const isAuthenticated = isValidSession || hasBearerToken;
 
+  // Forward OAuth authorization codes arriving on root / or /login directly to /api/auth/callback
+  if ((pathname === '/' || pathname === '/login') && request.nextUrl.searchParams.has('code')) {
+    const callbackUrl = request.nextUrl.clone();
+    callbackUrl.pathname = '/api/auth/callback';
+    return NextResponse.redirect(callbackUrl);
+  }
+
   // 3. Authenticated user visiting /login -> redirect to dashboard / (except /login/mfa)
   if (pathname === '/login') {
     if (isAuthenticated) {

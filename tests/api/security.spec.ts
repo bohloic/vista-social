@@ -528,15 +528,22 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
 
   assert.ok(oauthRoute.includes('createServerClient'), '/api/auth/oauth must use @supabase/ssr createServerClient PKCE');
   assert.ok(oauthRoute.includes('isSupportedAuthProvider') && oauthHelper.includes("'google'") && oauthHelper.includes("'facebook'") && oauthHelper.includes("'apple'"), '/api/auth/oauth must support google, facebook, apple');
+  assert.ok(oauthRoute.includes("redirectTo = `${origin}/api/auth/callback`"), '/api/auth/oauth must pass clean redirectTo without query params');
+  assert.ok(oauthRoute.includes('pulsesocial_oauth_state'), '/api/auth/oauth must store provider/next in pulsesocial_oauth_state cookie');
   assert.equal(oauthRoute.includes('connect.composio.dev/mcp'), false, '/api/auth/oauth must never route user login to Composio Gmail');
 
   assert.ok(callbackRoute.includes('createServerClient'), '/api/auth/callback must use @supabase/ssr createServerClient for PKCE code_verifier');
+  assert.ok(callbackRoute.includes('pulsesocial_oauth_state'), '/api/auth/callback must read and clear pulsesocial_oauth_state cookie');
   assert.ok(callbackRoute.includes('resolveOrCreateOAuthUser'), '/api/auth/callback must persist user profile & workspace');
   assert.ok(oauthHelper.includes('workspace_members'), 'OAuth user helper must link user to workspace_members');
+
+  const middlewareSrc = fs.readFileSync('src/middleware.ts', 'utf-8');
+  assert.ok(middlewareSrc.includes("request.nextUrl.searchParams.has('code')") && middlewareSrc.includes("callbackUrl.pathname = '/api/auth/callback'"), 'middleware must forward /?code= or /login?code= to /api/auth/callback');
 
   assert.ok(loginPage.includes("handleOAuthSignIn('google')"), '/login must wire Google OAuth');
   assert.ok(loginPage.includes("handleOAuthSignIn('apple')"), '/login must wire Apple OAuth');
   assert.ok(loginPage.includes("handleOAuthSignIn('facebook')"), '/login must wire Facebook OAuth');
+  assert.ok(loginPage.includes("hashParams.get('access_token')"), '/login must handle implicit #access_token hash fallback');
 });
 
 test('31. [BILLING-SUBSCRIPTIONS-PAYSTACK] Server pricing, Paystack verify/webhook HMAC, quotas, and /billing subscription status work end-to-end', async () => {

@@ -49,7 +49,7 @@ async function startOAuthFlow(
   safeNext: string,
   usePopup = false
 ): Promise<
-  | { ok: true; url: string; pendingCookies: CapturedCookie[] }
+  | { ok: true; url: string; pendingCookies: CapturedCookie[]; oauthState: string }
   | { ok: false; code: string; error: string; status: number }
 > {
   const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
@@ -75,12 +75,11 @@ async function startOAuthFlow(
   }
 
   const origin = resolveAppOrigin(req);
-  const callbackQuery = new URLSearchParams({
-    provider,
-    next: safeNext,
-    ...(usePopup ? { popup: '1' } : {}),
-  });
-  const redirectTo = `${origin}/api/auth/callback?${callbackQuery.toString()}`;
+  const redirectTo = `${origin}/api/auth/callback`;
+  const oauthState = Buffer.from(
+    JSON.stringify({ provider, next: safeNext, popup: usePopup }),
+    'utf8'
+  ).toString('base64url');
 
   const pendingCookies: CapturedCookie[] = [];
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
@@ -115,7 +114,7 @@ async function startOAuthFlow(
     };
   }
 
-  return { ok: true, url: data.url, pendingCookies };
+  return { ok: true, url: data.url, pendingCookies, oauthState };
 }
 
 export async function GET(req: NextRequest) {
@@ -136,8 +135,15 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(loginErrUrl, { status: 302 });
   }
 
-  const res = NextResponse.redirect(result.url, { status: 302 });
-  return attachCookies(res, result.pendingCookies);
+  const res = attachCookies(NextResponse.redirect(result.url, { status: 302 }), result.pendingCookies);
+  res.cookies.set('pulsesocial_oauth_state', result.oauthState, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    path: '/',
+    sameSite: 'lax',
+    maxAge: 600,
+  });
+  return res;
 }
 
 export async function POST(req: NextRequest) {
@@ -162,13 +168,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const res = NextResponse.json({
-      success: true,
-      url: result.url,
-      provider: rawProvider,
-      mode: 'supabase_oauth_pkce',
+    const res = attachCookies(
+      NextResponse.json({
+        success: true,
+        url: result.url,
+        provider: rawProvider,
+        mode: 'supabase_oauth_pkce',
+      }),
+      result.pendingCookies
+    );
+    res.cookies.set('pulsesocial_oauth_state', result.oauthState, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+      sameSite: 'lax',
+      maxAge: 600,
     });
-    return attachCookies(res, result.pendingCookies);
+    return res;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erreur OAuth';
     return NextResponse.json({ success: false, error: msg }, { status: 500 });

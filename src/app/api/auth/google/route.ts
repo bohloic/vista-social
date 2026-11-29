@@ -47,7 +47,11 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    const redirectTo = `${origin}/api/auth/callback?provider=google&next=${encodeURIComponent(safeNext)}${usePopup ? '&popup=1' : ''}`;
+    const redirectTo = `${origin}/api/auth/callback`;
+    const oauthState = Buffer.from(
+      JSON.stringify({ provider: 'google', next: safeNext, popup: usePopup }),
+      'utf8'
+    ).toString('base64url');
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -85,6 +89,14 @@ export async function POST(req: NextRequest) {
             : process.env.NODE_ENV === 'production',
       });
     }
+
+    res.cookies.set('pulsesocial_oauth_state', oauthState, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+      sameSite: 'lax',
+      maxAge: 600,
+    });
 
     return res;
   } catch (err: unknown) {

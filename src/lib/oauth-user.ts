@@ -213,6 +213,7 @@ export async function resolveOrCreateOAuthUser(params: {
     };
 
     let createdUser = null;
+    let lastInsertError: string | null = null;
     if (isUuid(params.authUserId)) {
       const withIdRes = await supabase
         .from('user_profiles')
@@ -220,6 +221,9 @@ export async function resolveOrCreateOAuthUser(params: {
         .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
         .maybeSingle();
       createdUser = withIdRes.data;
+      if (withIdRes.error) {
+        lastInsertError = withIdRes.error.message;
+      }
     }
 
     if (!createdUser) {
@@ -229,6 +233,25 @@ export async function resolveOrCreateOAuthUser(params: {
         .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
         .maybeSingle();
       createdUser = withoutIdRes.data;
+      if (withoutIdRes.error) {
+        lastInsertError = withoutIdRes.error.message;
+      }
+    }
+
+    if (!createdUser) {
+      const { avatar_url: _omittedAvatar, ...minimalInsert } = baseInsert;
+      const minimalRes = await supabase
+        .from('user_profiles')
+        .insert(minimalInsert)
+        .select('id, email, full_name, role, is_lifetime_free, workspace_id')
+        .maybeSingle();
+      createdUser = minimalRes.data ? { ...minimalRes.data, avatar_url: avatar || null } : null;
+      if (minimalRes.error) {
+        lastInsertError = minimalRes.error.message;
+      }
+      if (!createdUser && lastInsertError) {
+        console.error('[oauth-user] user_profiles insert failed:', lastInsertError);
+      }
     }
 
     if (createdUser) {

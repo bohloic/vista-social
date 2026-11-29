@@ -64,8 +64,52 @@ export default function LoginPage() {
 
       const sp = new URLSearchParams(window.location.search);
       const nextParam = sp.get('redirect');
+      let targetRedirect = '/';
       if (nextParam && nextParam.startsWith('/') && !nextParam.startsWith('//')) {
+        targetRedirect = nextParam;
         setRedirectPath(nextParam);
+      }
+
+      const rawHash = window.location.hash ? window.location.hash.slice(1) : '';
+      const hashParams = new URLSearchParams(rawHash);
+      const hashAccessToken = hashParams.get('access_token');
+      const hashError = hashParams.get('error_description') || hashParams.get('error');
+
+      if (hashAccessToken) {
+        setOauthLoading('google');
+        fetch('/api/auth/callback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accessToken: hashAccessToken }),
+        })
+          .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => ({})) }))
+          .then(({ ok, data }) => {
+            window.history.replaceState({}, '', '/login');
+            if (ok && data?.success && data?.user) {
+              localStorage.setItem('pulsesocial_user', JSON.stringify(data.user));
+              if (data.user.workspaceName || data.user.workspaceId) {
+                localStorage.setItem(
+                  'pulsesocial_active_workspace',
+                  JSON.stringify({
+                    id: data.user.workspaceId || 'ws-default',
+                    name: data.user.workspaceName || 'PulseSocial Workspace',
+                  })
+                );
+              }
+              window.location.href = targetRedirect;
+              return;
+            }
+            setOauthLoading(null);
+            setGeneralError(data?.error || 'Impossible de finaliser la connexion OAuth.');
+          })
+          .catch(() => {
+            window.history.replaceState({}, '', '/login');
+            setOauthLoading(null);
+            setGeneralError('Erreur réseau lors de la validation OAuth.');
+          });
+      } else if (hashError) {
+        setGeneralError(`Erreur OAuth : ${hashError}`);
+        window.history.replaceState({}, '', '/login');
       }
 
       const errParam = sp.get('error');
@@ -84,22 +128,29 @@ export default function LoginPage() {
         window.history.replaceState({}, '', '/login');
       }
 
-      // Purge any stale unauthenticated state in localStorage & client cookies
-      fetch('/api/auth/me', { cache: 'no-store' })
-        .then((res) => (res.ok ? res.json() : { authenticated: false }))
-        .then((data) => {
-          if (!data?.authenticated) {
-            localStorage.removeItem('pulsesocial_user');
-            localStorage.removeItem('pulsesocial_active_workspace');
-            document.cookie.split(';').forEach((c) => {
-              const name = c.split('=')[0]?.trim();
-              if (name && (name.startsWith('pulsesocial_') || name.startsWith('sb-'))) {
-                document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;max-age=0;path=/;SameSite=Lax`;
-              }
-            });
-          }
-        })
-        .catch(() => {});
+      // Purge any stale unauthenticated state in localStorage & client cookies (preserve active PKCE verifiers)
+      if (!hashAccessToken) {
+        fetch('/api/auth/me', { cache: 'no-store' })
+          .then((res) => (res.ok ? res.json() : { authenticated: false }))
+          .then((data) => {
+            if (!data?.authenticated) {
+              localStorage.removeItem('pulsesocial_user');
+              localStorage.removeItem('pulsesocial_active_workspace');
+              document.cookie.split(';').forEach((c) => {
+                const name = c.split('=')[0]?.trim();
+                if (
+                  name &&
+                  (name.startsWith('pulsesocial_') || name.startsWith('sb-')) &&
+                  !name.includes('code-verifier') &&
+                  name !== 'pulsesocial_oauth_state'
+                ) {
+                  document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;max-age=0;path=/;SameSite=Lax`;
+                }
+              });
+            }
+          })
+          .catch(() => {});
+      }
 
       const handleOAuthMessage = (event: MessageEvent) => {
         if (event.origin !== window.location.origin) return;
