@@ -10,7 +10,7 @@ const securityHeaders = [
       "font-src 'self' data: https://fonts.gstatic.com",
       "img-src 'self' data: blob: https:",
       "media-src 'self' data: blob: https:",
-      "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://generativelanguage.googleapis.com https://api.saspay.me https://*.composio.dev https://text.pollinations.ai https://image.pollinations.ai",
+      "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://generativelanguage.googleapis.com https://api.saspay.me https://sandbox-api.saspay.me https://*.composio.dev https://text.pollinations.ai https://image.pollinations.ai",
       "worker-src 'self' blob:",
       "manifest-src 'self'",
       "frame-ancestors 'self'",

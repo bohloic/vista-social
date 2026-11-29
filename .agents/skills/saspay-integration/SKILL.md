@@ -5,7 +5,7 @@ description: Intégrer SasPay (encaissement mobile money et carte, retraits vers
 
 # Intégration SasPay — toute stack
 
-SasPay est une API REST unique. Sa spécification fait foi : `https://api.saspay.me/api/v1`, décrite par `/api-reference/openapi.json`. N'inventez aucun endpoint, champ, statut ou événement absent de cette spécification.
+SasPay est une API REST unique avec deux URLs de base distinctes selon l'environnement : `https://sandbox-api.saspay.me/api/v1` pour les clés `sk_test_...` et `https://api.saspay.me/api/v1` pour les clés `sk_live_...`, décrites par `/api-reference/openapi.json`. N'inventez aucun endpoint, champ, statut ou événement absent de cette spécification.
 
 Documentation : `/llms.txt` à la racine du site de documentation.
 

@@ -3,7 +3,23 @@
 
 import crypto from 'node:crypto';
 
-export const SASPAY_API_BASE = 'https://api.saspay.me/api/v1';
+export const SASPAY_LIVE_API_BASE = 'https://api.saspay.me/api/v1';
+export const SASPAY_SANDBOX_API_BASE = 'https://sandbox-api.saspay.me/api/v1';
+export const SASPAY_API_BASE = SASPAY_LIVE_API_BASE;
+
+/**
+ * Resolves the SasPay API base URL dynamically from the API key prefix:
+ * - sk_test_... -> https://sandbox-api.saspay.me/api/v1
+ * - sk_live_... -> https://api.saspay.me/api/v1
+ */
+export function getSasPayApiBase(apiKey?: string): string {
+  const override = (process.env.SASPAY_API_BASE_URL || '').trim();
+  if (override && /^https:\/\/[^/\s]+/i.test(override)) {
+    return override.replace(/\/+$/, '');
+  }
+  const key = (apiKey ?? getSasPayApiKey()).trim();
+  return key.startsWith('sk_test_') ? SASPAY_SANDBOX_API_BASE : SASPAY_LIVE_API_BASE;
+}
 
 export type SasPayStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED' | string;
 
@@ -113,8 +129,9 @@ async function requestSasPay<T = Record<string, unknown>>(
   }
 
   let res: Response;
+  const apiBase = getSasPayApiBase(apiKey);
   try {
-    res = await fetch(`${SASPAY_API_BASE}${path}`, {
+    res = await fetch(`${apiBase}${path}`, {
       method: options.method || 'GET',
       headers,
       body: options.body ? JSON.stringify(options.body) : undefined,
@@ -140,9 +157,11 @@ async function requestSasPay<T = Record<string, unknown>>(
     let message = '';
     let code = 'SASPAY_API_ERROR';
 
-    if (errObj && typeof errObj.message === 'string') {
-      message = errObj.message;
+    if (errObj && (typeof errObj.message === 'string' || typeof errObj.detail === 'string')) {
+      message = String(errObj.message || errObj.detail);
       if (typeof errObj.code === 'string') code = errObj.code;
+      else if (res.status === 401) code = 'unauthorized';
+      else if (res.status === 403) code = 'forbidden';
     } else {
       // Field validation error shape: { "field": ["message"] } or { "success": false, "error": { "field": ["msg"] } }
       const source = errObj || json;

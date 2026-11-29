@@ -557,13 +557,15 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
 test('31. [BILLING-SUBSCRIPTIONS-SASPAY] Server pricing, SasPay decimal amounts, Idempotency-Key, verify SUCCESS guard, and webhook HMAC work end-to-end', async () => {
   const fs = await import('node:fs');
   const { getServerPlanPrice, normalizePlanId } = await import('../../src/lib/plans.ts');
-  const { formatSasPayAmount } = await import('../../src/lib/saspay.ts');
+  const { formatSasPayAmount, getSasPayApiBase } = await import('../../src/lib/saspay.ts');
 
   assert.equal(getServerPlanPrice('starter', 'XOF'), 5000);
   assert.equal(getServerPlanPrice('pro', 'XOF'), 15000);
   assert.equal(getServerPlanPrice('agency', 'XOF'), 35000);
   assert.equal(normalizePlanId('enterprise'), 'agency');
   assert.equal(formatSasPayAmount(15000), '15000.00');
+  assert.equal(getSasPayApiBase('sk_test_demo'), 'https://sandbox-api.saspay.me/api/v1');
+  assert.equal(getSasPayApiBase('sk_live_demo'), 'https://api.saspay.me/api/v1');
 
   const saspayLib = fs.readFileSync('src/lib/saspay.ts', 'utf-8');
   const initRoute = fs.readFileSync('src/app/api/billing/saspay/initialize/route.ts', 'utf-8');
