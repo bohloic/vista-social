@@ -355,14 +355,19 @@ export async function verifySasPayPayment(paymentId: string): Promise<SasPayPaym
     const status = String(data.status || 'PENDING').toUpperCase();
     // Only SUCCESS proves payment completion; PENDING, FAILED and CANCELLED never deliver.
     const ok = status === 'SUCCESS';
+    const requestedAmount = parseSasPayDecimal(data.requested_amount ?? data.amount);
+    const debitedAmount = parseSasPayDecimal(data.debited_amount ?? data.charged);
+    const netAmount = parseSasPayDecimal(data.net_amount);
+    const fee = parseSasPayDecimal(data.client_fee ?? data.fee);
+
     return {
       ok,
       paymentId: String(data.id || paymentId),
       status,
-      amount: parseSasPayDecimal(data.amount),
-      charged: parseSasPayDecimal(data.charged),
-      netAmount: parseSasPayDecimal(data.net_amount),
-      fee: parseSasPayDecimal(data.fee),
+      amount: requestedAmount ?? debitedAmount ?? netAmount,
+      charged: debitedAmount ?? requestedAmount ?? netAmount,
+      netAmount: netAmount ?? requestedAmount ?? debitedAmount,
+      fee,
       currency: typeof data.currency === 'string' ? data.currency.toUpperCase() : undefined,
       metadata:
         data.metadata && typeof data.metadata === 'object'
@@ -398,20 +403,21 @@ export async function getSasPayCheckoutSessionStatus(sessionId: string): Promise
       { method: 'GET' }
     );
     const status = String(data.status || 'PENDING').toUpperCase();
+    const txStatus = typeof data.transaction_status === 'string' ? data.transaction_status.toUpperCase() : '';
     const paymentObj =
       data.payment && typeof data.payment === 'object'
         ? (data.payment as Record<string, unknown>)
         : null;
-    const rawPaymentId = data.payment_id || paymentObj?.id;
+    const rawPaymentId = data.transaction_id || data.payment_id || paymentObj?.id;
     const paymentId = typeof rawPaymentId === 'string' && rawPaymentId.trim() ? rawPaymentId.trim() : undefined;
 
     return {
-      ok: status === 'SUCCESS' || status === 'COMPLETED' || status === 'PAID',
+      ok: status === 'SUCCESS' || status === 'COMPLETED' || status === 'PAID' || txStatus === 'SUCCESS',
       sessionId: String(data.id || sessionId),
       paymentId,
       status,
-      amount: parseSasPayDecimal(paymentObj?.amount ?? data.amount),
-      charged: parseSasPayDecimal(paymentObj?.charged ?? data.charged),
+      amount: parseSasPayDecimal(paymentObj?.requested_amount ?? paymentObj?.amount ?? data.requested_amount ?? data.amount),
+      charged: parseSasPayDecimal(paymentObj?.debited_amount ?? paymentObj?.charged ?? data.debited_amount ?? data.charged),
       netAmount: parseSasPayDecimal(paymentObj?.net_amount ?? data.net_amount),
       currency: typeof data.currency === 'string' ? data.currency.toUpperCase() : undefined,
       metadata:

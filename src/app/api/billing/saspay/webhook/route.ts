@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
       data.metadata && typeof data.metadata === 'object'
         ? (data.metadata as Record<string, unknown>)
         : {};
-    const saspayPaymentId = String(data.id || data.payment_id || '');
+    const saspayPaymentId = String(data.transaction_id || data.id || data.payment_id || '');
     let reference = String(metadata.reference || data.reference || saspayPaymentId || '');
     let workspaceId = String(metadata.workspace_id || metadata.workspaceId || '');
     let rawPlan = String(metadata.plan || '').toLowerCase();
@@ -91,11 +91,11 @@ export async function POST(req: NextRequest) {
       const currency: BillingCurrency =
         rawCurrency === 'EUR' || rawCurrency === 'USD' ? rawCurrency : 'XOF';
 
-      const chargedAmount = parseSasPayDecimal(data.charged);
+      const chargedAmount = parseSasPayDecimal(data.debited_amount ?? data.charged);
+      const nominalAmount = parseSasPayDecimal(data.requested_amount ?? data.amount);
       const netAmount = parseSasPayDecimal(data.net_amount);
-      const nominalAmount = parseSasPayDecimal(data.amount);
-      const payerTotal = chargedAmount ?? nominalAmount ?? 0;
-      const netAccounting = netAmount ?? payerTotal;
+      const payerTotal = chargedAmount ?? nominalAmount ?? netAmount ?? 0;
+      const netAccounting = netAmount ?? nominalAmount ?? payerTotal;
 
       if (reference && isPaidPlanId(planToApply)) {
         const expectedAmount = getServerPlanPrice(planToApply, currency);

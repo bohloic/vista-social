@@ -28,6 +28,7 @@ playwright-report/
 
 # Media / test artifacts
 *.png
+!public/icons/*.png
 
 # TypeScript
 *.tsbuildinfo

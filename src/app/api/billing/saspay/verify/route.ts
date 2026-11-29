@@ -196,16 +196,21 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const dbPlanRaw = typeof verification.dbTx?.plan === 'string' ? verification.dbTx.plan : undefined;
     const metaPlanRaw = typeof verification.metadata?.plan === 'string' ? verification.metadata.plan : undefined;
-    const normalizedMetaPlan = metaPlanRaw ? normalizePlanId(metaPlanRaw) : plan;
+    const normalizedMetaPlan = metaPlanRaw || dbPlanRaw ? normalizePlanId(metaPlanRaw || dbPlanRaw || plan) : plan;
     const effectivePlan: PaidPlanId = normalizedMetaPlan === 'free' ? plan : normalizedMetaPlan;
+    const dbCurrencyRaw =
+      typeof verification.dbTx?.currency === 'string' ? verification.dbTx.currency.toUpperCase() : undefined;
     const effectiveCurrency: BillingCurrency =
-      verification.currency === 'EUR' || verification.currency === 'USD'
-        ? verification.currency
-        : currency;
+      verification.currency === 'EUR' || verification.currency === 'USD' || verification.currency === 'XOF'
+        ? (verification.currency as BillingCurrency)
+        : dbCurrencyRaw === 'EUR' || dbCurrencyRaw === 'USD' || dbCurrencyRaw === 'XOF'
+          ? (dbCurrencyRaw as BillingCurrency)
+          : currency;
     const expectedPrice = getServerPlanPrice(effectivePlan, effectiveCurrency);
-    // Use charged (what payer debited) or amount for verification threshold, net_amount for accounting metadata
-    const paidAmount = verification.charged ?? verification.amount ?? 0;
+    // Use debited/charged amount or nominal/net amount for verification threshold, net_amount for accounting metadata
+    const paidAmount = verification.charged ?? verification.amount ?? verification.netAmount ?? 0;
 
     if (paidAmount < expectedPrice) {
       return NextResponse.redirect(`${origin}/billing?payment=failed&reason=amount_mismatch`, {
@@ -314,16 +319,20 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const normalizedPlan = normalizePlanId(
-      typeof verification.metadata?.plan === 'string' ? verification.metadata.plan : validated.plan
-    );
+    const dbPlanRaw = typeof verification.dbTx?.plan === 'string' ? verification.dbTx.plan : undefined;
+    const metaPlanRaw = typeof verification.metadata?.plan === 'string' ? verification.metadata.plan : undefined;
+    const normalizedPlan = normalizePlanId(metaPlanRaw || dbPlanRaw || validated.plan);
     const effectivePlan: PaidPlanId = normalizedPlan === 'free' ? 'pro' : normalizedPlan;
+    const dbCurrencyRaw =
+      typeof verification.dbTx?.currency === 'string' ? verification.dbTx.currency.toUpperCase() : undefined;
     const effectiveCurrency: BillingCurrency =
-      verification.currency === 'EUR' || verification.currency === 'USD'
-        ? verification.currency
-        : validated.currency;
+      verification.currency === 'EUR' || verification.currency === 'USD' || verification.currency === 'XOF'
+        ? (verification.currency as BillingCurrency)
+        : dbCurrencyRaw === 'EUR' || dbCurrencyRaw === 'USD' || dbCurrencyRaw === 'XOF'
+          ? (dbCurrencyRaw as BillingCurrency)
+          : validated.currency;
     const expectedPrice = getServerPlanPrice(effectivePlan, effectiveCurrency);
-    const paidAmount = verification.charged ?? verification.amount ?? 0;
+    const paidAmount = verification.charged ?? verification.amount ?? verification.netAmount ?? 0;
 
     if (paidAmount < expectedPrice) {
       return NextResponse.json(

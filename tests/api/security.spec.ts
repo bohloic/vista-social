@@ -330,9 +330,18 @@ test('17. [SW-01] Service Worker sw.js never caches /api/*, RSC or requests with
   assert.ok(swContent.includes("STATIC_CACHE_NAME"), 'SW must have static cache');
   assert.ok(swContent.includes("OFFLINE_URL"), 'SW must provide offline fallback');
   assert.ok(
-    swContent.includes("pulsesocial-v5.0-prod"),
-    'SW must have updated v5.0 production cache name'
+    swContent.includes("pulsesocial-v5.1-prod"),
+    'SW must have updated v5.1 production cache name'
   );
+  assert.ok(
+    swContent.includes('Promise.allSettled'),
+    'SW must use resilient Promise.allSettled precaching'
+  );
+  assert.equal(swContent.includes('cache.addAll('), false, 'SW must not use fragile atomic cache.addAll()');
+  assert.ok(fs.existsSync(path.resolve('public/icons/icon-192.png')), 'PWA 192px icon must exist on disk');
+  assert.ok(fs.existsSync(path.resolve('public/icons/icon-512.png')), 'PWA 512px icon must exist on disk');
+  const gitignoreSrc = fs.readFileSync(path.resolve('.gitignore'), 'utf-8');
+  assert.ok(gitignoreSrc.includes('!public/icons/*.png'), '.gitignore must explicitly un-ignore public/icons/*.png');
   assert.ok(
     swContent.includes('url.origin !== self.location.origin'),
     'SW must bypass all cross-origin requests natively'
@@ -586,12 +595,19 @@ test('31. [BILLING-SUBSCRIPTIONS-SASPAY] Server pricing, SasPay decimal amounts,
 
   assert.ok(saspayLib.includes("'Idempotency-Key'") && saspayLib.includes('timingSafeEqual'), 'SasPay SDK must enforce Idempotency-Key and timingSafeEqual');
   assert.ok(saspayLib.includes('/payments/${encodeURIComponent(paymentId)}/verify/') && saspayLib.includes("status === 'SUCCESS'"), 'SasPay verification must query /payments/{id}/verify/ and require SUCCESS');
+  assert.ok(
+    saspayLib.includes('data.transaction_id') &&
+      saspayLib.includes('data.debited_amount') &&
+      saspayLib.includes('data.requested_amount'),
+    'SasPay SDK must parse OpenAPI transaction_id, debited_amount, and requested_amount'
+  );
 
   assert.ok(initRoute.includes('getServerPlanPrice') && initRoute.includes('formatSasPayAmount'), 'SasPay initialize must compute authoritative server price and decimal string amount');
   assert.equal(initRoute.includes('mock_instant_confirmation'), false, 'SasPay initialize must never return fake mock confirmation');
   assert.ok(verifyRoute.includes("verification.status !== 'SUCCESS'") && verifyRoute.includes('recordSubscriptionPayment'), 'SasPay verify must activate subscription only on SUCCESS');
 
   assert.ok(webhookRoute.includes('x-webhook-signature') && webhookRoute.includes('x-webhook-timestamp') && webhookRoute.includes('verifySasPayWebhookSignature'), 'SasPay webhook must verify raw-body HMAC-SHA256 signature and timestamp');
+  assert.ok(webhookRoute.includes('data.debited_amount'), 'SasPay webhook must parse OpenAPI debited_amount');
   assert.ok(subRoute.includes('requireUser') && subRoute.includes('requireWorkspaceRole'), 'Subscription endpoint must enforce auth and workspace role');
 
   assert.ok(billingPage.includes("fetch('/api/billing/subscription'"), '/billing must fetch live subscription & usage');

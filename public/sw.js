@@ -1,5 +1,5 @@
 /**
- * PulseSocial PWA Service Worker (v5.0 Production)
+ * PulseSocial PWA Service Worker (v5.1 Production)
  * Strict Cache-Invalidation & Multi-Tenant Zero-Leak Strategy:
  * 1. Never intercept cross-origin requests (e.g. Google Fonts, extensions, OAuth providers).
  * 2. NetworkOnly for all non-GET, authenticated requests (Authorization or session cookies), /api/*, and Next.js RSC/prefetch traffic.
@@ -9,7 +9,7 @@
  * 5. Immediate cache purge of all previous versions on activate.
  */
 
-const STATIC_CACHE_NAME = 'pulsesocial-v5.0-prod';
+const STATIC_CACHE_NAME = 'pulsesocial-v5.1-prod';
 const OFFLINE_URL = '/offline.html';
 
 // Only immutable offline fallback assets are pre-cached. NEVER pre-cache '/' or HTML pages!
@@ -24,7 +24,13 @@ const STATIC_ASSETS = [
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(STATIC_CACHE_NAME).then((cache) => {
-      return cache.addAll(STATIC_ASSETS);
+      return Promise.allSettled(
+        STATIC_ASSETS.map((asset) =>
+          cache.add(asset).catch((err) => {
+            console.warn('[SW] Skipping precache asset:', asset, err?.message || err);
+          })
+        )
+      );
     })
   );
   // Force immediate activation
