@@ -330,9 +330,18 @@ test('17. [SW-01] Service Worker sw.js never caches /api/*, RSC or requests with
   assert.ok(swContent.includes("STATIC_CACHE_NAME"), 'SW must have static cache');
   assert.ok(swContent.includes("OFFLINE_URL"), 'SW must provide offline fallback');
   assert.ok(
-    swContent.includes("pulsesocial-v4.0-prod") || swContent.includes("pulsesocial-v4.1-prod"),
-    'SW must have updated v4.0 production cache name'
+    swContent.includes("pulsesocial-v5.0-prod"),
+    'SW must have updated v5.0 production cache name'
   );
+  assert.ok(
+    swContent.includes('url.origin !== self.location.origin'),
+    'SW must bypass all cross-origin requests natively'
+  );
+  assert.ok(
+    swContent.includes('next-router-prefetch'),
+    'SW must bypass Next.js RSC prefetch traffic'
+  );
+  assert.equal(swContent.includes('status: 408'), false, 'SW must never return synthetic 408 Request Timeout');
   assert.ok(!swContent.includes("'/images/3d-dashboard-cm.jpg'"), 'SW must not pre-cache legacy dashboard image');
 });
 

@@ -1,14 +1,15 @@
 /**
- * PulseSocial PWA Service Worker (v4.0 Production)
+ * PulseSocial PWA Service Worker (v5.0 Production)
  * Strict Cache-Invalidation & Multi-Tenant Zero-Leak Strategy:
- * 1. NetworkOnly for all non-GET, authenticated requests (Authorization or session cookies), /api/*, and RSC data.
- * 2. NetworkFirst for ALL HTML navigations (request.mode === 'navigate') with /offline.html fallback.
+ * 1. Never intercept cross-origin requests (e.g. Google Fonts, extensions, OAuth providers).
+ * 2. NetworkOnly for all non-GET, authenticated requests (Authorization or session cookies), /api/*, and Next.js RSC/prefetch traffic.
+ * 3. NetworkFirst for ALL HTML navigations (request.mode === 'navigate') with /offline.html fallback.
  *    (HTML pages are NEVER stored in cache to guarantee fresh state and immediate middleware redirections).
- * 3. CacheFirst ONLY for immutable hashed static assets (/_next/static/*, /icons/*).
- * 4. Immediate cache purge of all previous versions on activate.
+ * 4. CacheFirst ONLY for immutable hashed static assets (/_next/static/*, /icons/*).
+ * 5. Immediate cache purge of all previous versions on activate.
  */
 
-const STATIC_CACHE_NAME = 'pulsesocial-v4.0-prod';
+const STATIC_CACHE_NAME = 'pulsesocial-v5.0-prod';
 const OFFLINE_URL = '/offline.html';
 
 // Only immutable offline fallback assets are pre-cached. NEVER pre-cache '/' or HTML pages!
@@ -51,25 +52,31 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
-  // 1. NON-GET requests or Chrome only-if-cached bug -> NetworkOnly
+  // 1. NON-GET requests, Chrome only-if-cached bug, or ANY cross-origin request -> native browser fetch
   if (request.method !== 'GET') {
     return;
   }
   if (request.cache === 'only-if-cached' && request.mode !== 'same-origin') {
     return;
   }
+  if (url.origin !== self.location.origin) {
+    return;
+  }
 
-  // 2. CRITICAL SECURITY: Never cache /api/*, authenticated requests, or Next.js RSC data
+  // 2. CRITICAL SECURITY & ROUTING: Never intercept /api/*, authenticated requests, or Next.js RSC/prefetch traffic
   const hasAuthHeader = request.headers.has('authorization');
   const isAuthOrApiOrRsc =
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/_next/data/') ||
     url.pathname.includes('.rsc') ||
     url.searchParams.has('_rsc') ||
+    request.headers.has('rsc') ||
+    request.headers.has('next-router-prefetch') ||
+    request.headers.has('next-router-state-tree') ||
     hasAuthHeader;
 
   if (isAuthOrApiOrRsc) {
-    // NetworkOnly: bypass service worker cache completely (let browser perform native network fetch)
+    // NetworkOnly: bypass service worker completely (let browser perform native network fetch)
     return;
   }
 
@@ -114,13 +121,5 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Default: Network fetch with error handling
-  event.respondWith(
-    fetch(request).catch(() => {
-      if (request.mode === 'navigate') {
-        return caches.match(OFFLINE_URL);
-      }
-      return new Response('', { status: 408, statusText: 'Request Timeout' });
-    })
-  );
+  // Let any remaining same-origin requests use native browser fetch without synthetic 408 fallbacks
 });
