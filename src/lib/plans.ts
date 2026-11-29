@@ -360,7 +360,7 @@ export async function recordSubscriptionPayment(params: {
       .update({
         status: 'successful',
         provider: validProvider,
-        provider_ref: providerRef || `PAYSTACK-${reference}`,
+        provider_ref: providerRef || `SASPAY-${reference}`,
         verified_at: nowIso,
       })
       .eq('id', existingTx.id);
@@ -375,7 +375,7 @@ export async function recordSubscriptionPayment(params: {
       plan: effectivePlan,
       status: 'successful',
       transaction_ref: reference,
-      provider_ref: providerRef || `PAYSTACK-${reference}`,
+      provider_ref: providerRef || `SASPAY-${reference}`,
       verified_at: nowIso,
     });
   }

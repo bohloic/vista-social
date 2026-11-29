@@ -136,8 +136,9 @@ export default function CRMPage() {
     const handleUpdate = () => loadProspects(activeWs);
     window.addEventListener('crm-updated', handleUpdate);
 
-    const handlePaystackMsg = async (event: MessageEvent) => {
-      if (event.data?.type === 'PAYSTACK_PAYMENT_SUCCESS' && event.data?.prospectId) {
+    const handleSasPayMsg = async (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type === 'SASPAY_PAYMENT_SUCCESS' && event.data?.prospectId) {
         try {
           const res = await fetch('/api/crm/prospects', {
             method: 'PATCH',
@@ -153,7 +154,7 @@ export default function CRMPage() {
             setPaymentModalOpen(false);
             showToast(
               'success',
-              `✓ Paiement Paystack reçu (${Number(event.data.amount).toLocaleString('fr-FR')} FCFA) ! Prospect passé en Payé ✅`
+              `✓ Paiement SasPay reçu (${Number(event.data.amount).toLocaleString('fr-FR')} FCFA) ! Prospect passé en Payé ✅`
             );
           } else {
             const err = await res.json().catch(() => ({}));
@@ -165,10 +166,10 @@ export default function CRMPage() {
       }
     };
 
-    window.addEventListener('message', handlePaystackMsg);
+    window.addEventListener('message', handleSasPayMsg);
     return () => {
       window.removeEventListener('crm-updated', handleUpdate);
-      window.removeEventListener('message', handlePaystackMsg);
+      window.removeEventListener('message', handleSasPayMsg);
     };
   }, []);
 
@@ -275,45 +276,47 @@ export default function CRMPage() {
   // Copy payment link
   const copyPaymentLink = () => {
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://vista-social-app.vercel.app';
-    const ref = `PSTK-${selectedProspectForPayment?.id || Date.now()}`;
-    const link = `${origin}/oauth-popup?provider=paystack&reference=${encodeURIComponent(ref)}&amount=${paymentAmount}&currency=XOF&plan=commande_client&channel=${encodeURIComponent(paymentOperator)}&customer=${encodeURIComponent(selectedProspectForPayment?.name || 'Client')}&prospectId=${encodeURIComponent(selectedProspectForPayment?.id || '')}`;
+    const ref = `SASP-${selectedProspectForPayment?.id || Date.now()}`;
+    const link = `${origin}/oauth-popup?provider=saspay&reference=${encodeURIComponent(ref)}&amount=${paymentAmount}&currency=XOF&plan=commande_client&channel=${encodeURIComponent(paymentOperator)}&customer=${encodeURIComponent(selectedProspectForPayment?.name || 'Client')}&prospectId=${encodeURIComponent(selectedProspectForPayment?.id || '')}`;
     navigator.clipboard.writeText(link);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 3000);
-    showToast('success', '✓ Lien de paiement Paystack sécurisé copié dans le presse-papier !');
+    showToast('success', '✓ Lien de paiement SasPay sécurisé copié dans le presse-papier !');
   };
 
-  const openLivePaystackWindow = async () => {
+  const openLiveSasPayWindow = async () => {
     if (!selectedProspectForPayment) return;
     try {
-      const res = await fetch('/api/billing/paystack/initialize', {
+      const res = await fetch('/api/billing/saspay/initialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           amount: paymentAmount,
           currency: 'XOF',
           plan: 'starter',
-          provider: paymentOperator,
+          provider: paymentOperator === 'orange' ? 'orange_money' : paymentOperator === 'saspay' ? 'wave' : paymentOperator,
+          flow: 'checkout',
           customerName: selectedProspectForPayment.name,
           prospectId: selectedProspectForPayment.id,
         }),
       });
-      const data = await res.json();
-      if (data.authorization_url) {
+      const data = await res.json().catch(() => ({}));
+      const checkoutUrl = data?.checkout_url || data?.authorization_url;
+      if (res.ok && checkoutUrl) {
         const width = 540;
         const height = 720;
         const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
         const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
         window.open(
-          data.authorization_url,
-          'PaystackCRMWindow',
+          checkoutUrl,
+          'SasPayCRMWindow',
           `width=${width},height=${height},left=${left},top=${top}`
         );
-        const errData = await res.json().catch(() => ({}));
-        showToast('error', errData.error || 'Erreur lors de l’initialisation Paystack');
+      } else {
+        showToast('error', data.error || 'Erreur lors de l’initialisation SasPay');
       }
     } catch {
-      showToast('error', 'Erreur lors de l’ouverture de la fenêtre Paystack');
+      showToast('error', 'Erreur lors de l’ouverture de la fenêtre SasPay');
     }
   };
 
@@ -739,7 +742,7 @@ export default function CRMPage() {
                     { id: 'wave', label: 'Wave' },
                     { id: 'orange', label: 'Orange Money' },
                     { id: 'cinetpay', label: 'CinetPay' },
-                    { id: 'paystack', label: 'Paystack' },
+                    { id: 'saspay', label: 'SasPay' },
                     { id: 'stripe', label: 'Stripe' },
                   ].map((op) => (
                     <button
@@ -769,7 +772,7 @@ export default function CRMPage() {
               </div>
 
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[11px] text-cyan-300 break-all select-all">
-                https://checkout.paystack.com/PSTK-{selectedProspectForPayment.id}?amount={paymentAmount}&amp;channel={paymentOperator}&amp;currency=XOF
+                https://api.saspay.me/checkout/SASP-{selectedProspectForPayment.id}?amount={paymentAmount}&amp;channel={paymentOperator}&amp;currency=XOF
               </div>
             </div>
 
@@ -783,11 +786,11 @@ export default function CRMPage() {
               </button>
               <button
                 type="button"
-                onClick={openLivePaystackWindow}
+                onClick={openLiveSasPayWindow}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-md cursor-pointer"
               >
                 <CreditCard className="w-3.5 h-3.5" />
-                <span>Ouvrir Fenêtre Paystack</span>
+                <span>Ouvrir Fenêtre SasPay</span>
               </button>
               <button
                 type="button"

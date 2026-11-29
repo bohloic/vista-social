@@ -167,7 +167,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 4. Strict Public Routes (NO dangerous wildcards like /api/billing/paystack/*)
+  // 4. Strict Public Routes (NO dangerous wildcards like /api/billing/saspay/*)
   const isStrictPublicRoute =
     pathname === '/setup' ||
     pathname === '/login/mfa' ||
@@ -182,7 +182,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/auth/') ||
     pathname.startsWith('/api/composio/callback') ||
     pathname.startsWith('/api/social/oauth/callback') ||
-    pathname === '/api/billing/paystack/webhook' ||
+    pathname === '/api/billing/saspay/webhook' ||
     pathname === '/api/webhooks/mobile-money';
 
   if (isStrictPublicRoute) {

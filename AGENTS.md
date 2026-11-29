@@ -6,7 +6,7 @@ Plateforme SaaS B2B de Community Management, Social Selling & Facturation Mobile
 - **Auth & Session** : Cookie HttpOnly `pulsesocial_session` signé HMAC-SHA256 (Web Crypto à l'Edge) + Supabase Auth.
 - **Défense en profondeur** : `requireUser` + `requireWorkspaceRole` sur 100 % des routes `/api/*` protégées. Dériver toujours `workspace_id` de la session (anti-BOLA/IDOR).
 - **Base de données & RLS** : RLS obligatoire sur toutes les tables via `supabase/migrations/`. Chiffrement AES-256-GCM des tokens sociaux au repos.
-- **Paiements** : Webhooks Mobile Money & Paystack avec validation HMAC `timingSafeEqual`.
+- **Paiements** : SasPay (`https://api.saspay.me/api/v1` — Checkout Sessions & Softpay avec `Idempotency-Key`, vérification `GET /payments/{id}/verify/` uniquement `SUCCESS`) + Webhooks SasPay HMAC-SHA256 (`X-Webhook-Signature` sur `${timestamp}.${rawBody}`, fenêtre 300s, `timingSafeEqual`).
 - **Copilote IA (Gemini 2.0 Flash)** : Clé injectée via header `x-goog-api-key` (jamais d'URL param), validation Zod stricte des sorties.
 
 ## 2. PWA & Optimisations Mobiles

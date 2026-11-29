@@ -555,7 +555,7 @@ async function executeServerTool(
       return { executed: true, success: true, output: `Membre ${email} invité avec succès.` };
     }
 
-    // Client-side navigation / Paystack actions
+    // Client-side navigation / SasPay actions
     return {
       executed: false,
       success: true,

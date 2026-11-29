@@ -43,7 +43,7 @@ interface ChatMessage {
   connectUrl?: string;
   connectPlatform?: string;
   isError?: boolean;
-  paystackUrl?: string;
+  saspayUrl?: string;
   timestamp: string;
 }
 
@@ -63,7 +63,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       id: 'welcome',
       role: 'assistant',
       content:
-        'Bonjour ! Je suis PulseAI, votre copilote exécutif et Directeur Stratégie Social Media. Je peux concevoir vos publications, enrichir votre CRM, gérer vos avis et générer vos liens de paiement Paystack en direct. Échangez avec moi par écrit ou directement à la voix !',
+        'Bonjour ! Je suis PulseAI, votre copilote exécutif et Directeur Stratégie Social Media. Je peux concevoir vos publications, enrichir votre CRM, gérer vos avis et générer vos liens de paiement SasPay en direct. Échangez avec moi par écrit ou directement à la voix !',
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -449,22 +449,23 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       return undefined;
     }
 
-    // 9. Paystack Payment Link
-    if (action.type === 'generate_paystack_link') {
+    // 9. SasPay Payment Link
+    if (action.type === 'generate_saspay_link') {
       try {
-        const res = await fetch('/api/billing/paystack/initialize', {
+        const res = await fetch('/api/billing/saspay/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             amount: Number(action.payload.amount || 15000),
             currency: String(action.payload.currency || 'XOF'),
             provider: String(action.payload.provider || 'wave'),
+            flow: 'checkout',
             customerName: String(action.payload.customerName || 'Client PulseSocial'),
             plan: 'pro',
           }),
         });
         const data = await res.json();
-        if (data?.authorization_url) return data.authorization_url;
+        if (data?.checkout_url || data?.authorization_url) return data.checkout_url || data.authorization_url;
       } catch {
         // ignore
       }
@@ -545,10 +546,10 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       }
 
       const replyText = data.reply || 'Réponse reçue.';
-      let paystackUrl: string | undefined;
+      let saspayUrl: string | undefined;
 
       if (data.action && !data.pendingConfirmation) {
-        paystackUrl = await executeClientAction(data.action);
+        saspayUrl = await executeClientAction(data.action);
       }
 
       if (data.updatedMemory) {
@@ -563,7 +564,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
         pendingConfirmation: data.pendingConfirmation || null,
         connectUrl: data.connectUrl || undefined,
         connectPlatform: data.connectPlatform || undefined,
-        paystackUrl,
+        saspayUrl,
         timestamp: new Date().toISOString(),
       };
 
@@ -707,7 +708,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
               </span>
             </h3>
             <p className="text-[10px] text-slate-300 leading-snug whitespace-normal">
-              Contexte : <span className="font-mono text-violet-400">{pathname}</span> • Actions directes sur Posts, CRM, Pages &amp; Paystack
+              Contexte : <span className="font-mono text-violet-400">{pathname}</span> • Actions directes sur Posts, CRM, Pages &amp; SasPay
             </p>
           </div>
         </div>
@@ -845,16 +846,16 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
                     {msg.action.label}
                   </span>
 
-                  {msg.paystackUrl && (
+                  {msg.saspayUrl && (
                     <button
                       type="button"
                       onClick={() =>
-                        window.open(msg.paystackUrl, 'PaystackCopilot', 'width=540,height=720')
+                        window.open(msg.saspayUrl, 'SasPayCopilot', 'width=540,height=720')
                       }
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[10px] font-bold cursor-pointer"
                     >
                       <ExternalLink className="w-3 h-3" />
-                      Ouvrir Paystack
+                      Ouvrir SasPay
                     </button>
                   )}
                 </div>

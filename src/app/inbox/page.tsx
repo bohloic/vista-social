@@ -363,17 +363,17 @@ export default function InboxPage() {
     }
   };
 
-  // Insert Payment Link (Paystack Official Checkout URL)
+  // Insert Payment Link (SasPay Official Checkout URL)
   const handleInsertPaymentLink = () => {
     const formattedAmount = paymentAmount.toLocaleString();
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://vista-social-app.vercel.app';
-    const ref = `PSTK-${activeConv?.id || Date.now()}`;
-    const link = `${origin}/oauth-popup?provider=paystack&reference=${encodeURIComponent(ref)}&amount=${paymentAmount}&currency=${encodeURIComponent(paymentCurrency)}&plan=commande_social_selling&channel=${encodeURIComponent(paymentOperator)}&customer=${encodeURIComponent(activeConv?.customer_name || 'Client')}`;
-    const insertText = `🛒 Voici votre lien sécurisé de paiement Paystack • ${paymentOperator.toUpperCase()} (${formattedAmount} ${paymentCurrency}) :\n${link}\n\nValidation automatique instantanée dès réception !`;
+    const ref = `SASP-${activeConv?.id || Date.now()}`;
+    const link = `${origin}/oauth-popup?provider=saspay&reference=${encodeURIComponent(ref)}&amount=${paymentAmount}&currency=${encodeURIComponent(paymentCurrency)}&plan=commande_social_selling&channel=${encodeURIComponent(paymentOperator)}&customer=${encodeURIComponent(activeConv?.customer_name || 'Client')}`;
+    const insertText = `🛒 Voici votre lien sécurisé de paiement SasPay • ${paymentOperator.toUpperCase()} (${formattedAmount} ${paymentCurrency}) :\n${link}\n\nValidation automatique dès confirmation !`;
 
     setReplyText((prev) => (prev ? `${prev}\n\n${insertText}` : insertText));
     setPaymentModalOpen(false);
-    showToast(`✓ Lien de paiement Paystack (${paymentOperator.toUpperCase()}) inséré !`);
+    showToast(`✓ Lien de paiement SasPay (${paymentOperator.toUpperCase()}) inséré !`);
   };
 
   // Insert Cal.com appointment link (configured in /settings)
@@ -903,7 +903,7 @@ export default function InboxPage() {
                     { id: 'wave', label: 'Wave Money' },
                     { id: 'orange', label: 'Orange Money' },
                     { id: 'cinetpay', label: 'CinetPay' },
-                    { id: 'paystack', label: 'Paystack' },
+                    { id: 'saspay', label: 'SasPay' },
                     { id: 'stripe', label: 'Stripe' },
                   ].map((op) => (
                     <button

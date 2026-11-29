@@ -167,7 +167,7 @@ export default function SettingsPage() {
   // Real API Tokens form
   const [tokens, setTokens] = useState({
     composioApiKey: '',
-    paystackSecretKey: '',
+    saspayApiKey: '',
     calComUrl: 'https://cal.com/pulsesocial/rdv-15min',
     metaToken: '',
     xBearerToken: '',
@@ -1043,14 +1043,14 @@ export default function SettingsPage() {
               <div className="flex items-center justify-between">
                 <span className="text-xs font-extrabold text-cyan-950 flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  Passerelle Paystack (Mobile Money &amp; Cartes XOF)
+                  Passerelle SasPay (Mobile Money &amp; Cartes XOF)
                 </span>
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
                   Sécurisé Serveur
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 leading-snug">
-                Paiements Wave, Orange Money, MTN et cartes bancaires. La clé secrète est protégée côté serveur (<code className="text-cyan-700 font-mono text-[10px]">PAYSTACK_SECRET_KEY</code>) et ne transite jamais dans le navigateur.
+                Paiements Wave, Orange Money, MTN MoMo, Moov et cartes bancaires. Les secrets (<code className="text-cyan-700 font-mono text-[10px]">SASPAY_API_KEY</code> et <code className="text-cyan-700 font-mono text-[10px]">SASPAY_WEBHOOK_SECRET</code>) sont protégés exclusivement côté serveur et ne transitent jamais dans le navigateur.
               </p>
             </div>
 

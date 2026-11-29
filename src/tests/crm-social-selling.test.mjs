@@ -76,17 +76,18 @@ test('5. Composio OAuth 2.0 Initiate & Callback Contract', () => {
   assert.ok(validPlatforms.includes(samplePayload.platform), 'Platform must be supported by Composio gateway');
 });
 
-test('6. Paystack Initialize & Verify Transaction Contract', () => {
+test('6. SasPay Checkout, Softpay & Verify Transaction Contract', () => {
   const txInit = {
     email: 'client@pulsesocial.ci',
-    amount: 15000,
+    amount: '15000.00',
     currency: 'XOF',
     plan: 'pro',
     provider: 'wave',
+    flow: 'checkout',
   };
-  assert.ok(txInit.amount > 0, 'Amount must be positive');
+  assert.match(txInit.amount, /^\d+\.\d{2}$/, 'SasPay amount must be a 2-decimal string');
   assert.equal(txInit.currency, 'XOF');
-  assert.ok(['wave', 'orange_money', 'mtn_momo', 'card'].includes(txInit.provider));
+  assert.ok(['wave', 'orange_money', 'mtn_momo', 'moov', 'card'].includes(txInit.provider));
 });
 
 test('7. PulseAI Copilot Multimodal Attachment Limit (Max 10 Files)', () => {

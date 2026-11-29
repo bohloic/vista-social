@@ -179,24 +179,32 @@ test('8. [M6] Rate limit: 61st consecutive request -> 429', () => {
   assert.equal(rejected, true, '61st request must trigger 429 rate limit');
 });
 
-test('9. Paystack webhook with invalid signature -> 401', () => {
-  const secret = 'sk_test_mock_paystack_secret_key';
-  const rawBody = JSON.stringify({ event: 'charge.success', data: { reference: 'ref_12345' } });
-  const forgedSignature = '0123456789abcdef0123456789abcdef0123456789abcdef';
+test('9. SasPay webhook rejects forged signature and expired timestamp (>300s) with 401 behavior', async () => {
+  const { verifySasPayWebhookSignature } = await import('../../src/lib/saspay.ts');
+  const secret = 'whsec_mock_saspay_secret_key';
+  const rawBody = JSON.stringify({ event: 'transaction.success', data: { id: 'pay_123', status: 'SUCCESS' } });
+  const nowSec = 1_795_900_000;
+  const freshTs = String(nowSec - 30);
+  const expiredTs = String(nowSec - 450);
 
-  const expectedSignature = crypto.createHmac('sha512', secret).update(rawBody).digest('hex');
+  const validSig = crypto.createHmac('sha256', secret).update(`${freshTs}.${rawBody}`).digest('hex');
+  const forgedSig = '0'.repeat(64);
 
-  let isValid = false;
-  try {
-    isValid = crypto.timingSafeEqual(
-      Buffer.from(forgedSignature, 'hex'),
-      Buffer.from(expectedSignature, 'hex')
-    );
-  } catch {
-    isValid = false;
-  }
-
-  assert.equal(isValid, false, 'Forged signature must fail timingSafeEqual comparison');
+  assert.equal(
+    verifySasPayWebhookSignature({ rawBody, signature: validSig, timestamp: freshTs, secret, nowSeconds: nowSec }).valid,
+    true,
+    'Valid raw-body HMAC-SHA256 within 300s window must pass'
+  );
+  assert.equal(
+    verifySasPayWebhookSignature({ rawBody, signature: forgedSig, timestamp: freshTs, secret, nowSeconds: nowSec }).valid,
+    false,
+    'Forged signature must fail timingSafeEqual verification'
+  );
+  assert.equal(
+    verifySasPayWebhookSignature({ rawBody, signature: validSig, timestamp: expiredTs, secret, nowSeconds: nowSec }).valid,
+    false,
+    'Expired timestamp (>300s) must be rejected'
+  );
 });
 
 test('10. [C4] OAuth token encryption at rest (AES-256-GCM)', () => {
@@ -480,15 +488,15 @@ test('27. [BUG4-FLYERS-LOCAL] CURATED_FLYER_PRESETS uses 6 valid local SVG asset
   }
 });
 
-test('28. [BUG5-BILLING-CARD] /billing hides USSD phone input and shows Paystack Checkout email flow for card payments', async () => {
+test('28. [BUG5-BILLING-CARD] /billing hides USSD phone input and shows SasPay Checkout email flow for card payments', async () => {
   const fs = await import('node:fs');
   const billingPage = fs.readFileSync('src/app/billing/page.tsx', 'utf-8');
-  const paystackInit = fs.readFileSync('src/app/api/billing/paystack/initialize/route.ts', 'utf-8');
+  const saspayInit = fs.readFileSync('src/app/api/billing/saspay/initialize/route.ts', 'utf-8');
 
   assert.ok(billingPage.includes("const isCardProvider = selectedProvider === 'card'"), 'Billing modal must detect card provider');
-  assert.ok(billingPage.includes('isCardProvider ?'), 'Billing modal must conditionally swap USSD phone for Paystack email');
-  assert.ok(billingPage.includes('Paystack Checkout (Visa / Mastercard'), 'Billing modal must explain Paystack Checkout flow');
-  assert.ok(paystackInit.includes("validated.provider === 'card' ? ['card']"), 'Paystack initialize must pass card channel when provider=card');
+  assert.ok(billingPage.includes('isCardProvider ?'), 'Billing modal must conditionally swap USSD phone for SasPay card email');
+  assert.ok(billingPage.includes('SasPay Checkout (Visa / Mastercard'), 'Billing modal must explain SasPay Checkout flow');
+  assert.ok(saspayInit.includes('createSasPayCheckoutSession') && saspayInit.includes("validated.provider !== 'card'"), 'SasPay initialize must route card payments through Checkout Session');
 });
 
 test('29. [COMPOSIO-MULTI-TENANT] /api/composio/connect, /api/composio/callback & middleware enforce session user.id, ownership & zero client secret exposure', async () => {
@@ -546,30 +554,37 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
   assert.ok(loginPage.includes("hashParams.get('access_token')"), '/login must handle implicit #access_token hash fallback');
 });
 
-test('31. [BILLING-SUBSCRIPTIONS-PAYSTACK] Server pricing, Paystack verify/webhook HMAC, quotas, and /billing subscription status work end-to-end', async () => {
+test('31. [BILLING-SUBSCRIPTIONS-SASPAY] Server pricing, SasPay decimal amounts, Idempotency-Key, verify SUCCESS guard, and webhook HMAC work end-to-end', async () => {
   const fs = await import('node:fs');
   const { getServerPlanPrice, normalizePlanId } = await import('../../src/lib/plans.ts');
+  const { formatSasPayAmount } = await import('../../src/lib/saspay.ts');
 
   assert.equal(getServerPlanPrice('starter', 'XOF'), 5000);
   assert.equal(getServerPlanPrice('pro', 'XOF'), 15000);
   assert.equal(getServerPlanPrice('agency', 'XOF'), 35000);
   assert.equal(normalizePlanId('enterprise'), 'agency');
+  assert.equal(formatSasPayAmount(15000), '15000.00');
 
-  const initRoute = fs.readFileSync('src/app/api/billing/paystack/initialize/route.ts', 'utf-8');
-  const webhookRoute = fs.readFileSync('src/app/api/billing/paystack/webhook/route.ts', 'utf-8');
+  const saspayLib = fs.readFileSync('src/lib/saspay.ts', 'utf-8');
+  const initRoute = fs.readFileSync('src/app/api/billing/saspay/initialize/route.ts', 'utf-8');
+  const verifyRoute = fs.readFileSync('src/app/api/billing/saspay/verify/route.ts', 'utf-8');
+  const webhookRoute = fs.readFileSync('src/app/api/billing/saspay/webhook/route.ts', 'utf-8');
   const subRoute = fs.readFileSync('src/app/api/billing/subscription/route.ts', 'utf-8');
   const billingPage = fs.readFileSync('src/app/billing/page.tsx', 'utf-8');
 
-  assert.ok(initRoute.includes('getServerPlanPrice'), 'Paystack initialize must compute authoritative server price');
-  assert.equal(initRoute.includes('mock_instant_confirmation'), false, 'Paystack initialize must never return fake mock confirmation');
-  assert.ok(initRoute.includes('authoritativeAmount * 100'), 'Paystack initialize must convert amounts to subunits');
+  assert.ok(saspayLib.includes("'Idempotency-Key'") && saspayLib.includes('timingSafeEqual'), 'SasPay SDK must enforce Idempotency-Key and timingSafeEqual');
+  assert.ok(saspayLib.includes('/payments/${encodeURIComponent(paymentId)}/verify/') && saspayLib.includes("status === 'SUCCESS'"), 'SasPay verification must query /payments/{id}/verify/ and require SUCCESS');
 
-  assert.ok(webhookRoute.includes('x-paystack-signature') && webhookRoute.includes('timingSafeEqual'), 'Paystack webhook must verify HMAC-SHA512 signature');
+  assert.ok(initRoute.includes('getServerPlanPrice') && initRoute.includes('formatSasPayAmount'), 'SasPay initialize must compute authoritative server price and decimal string amount');
+  assert.equal(initRoute.includes('mock_instant_confirmation'), false, 'SasPay initialize must never return fake mock confirmation');
+  assert.ok(verifyRoute.includes("verification.status !== 'SUCCESS'") && verifyRoute.includes('recordSubscriptionPayment'), 'SasPay verify must activate subscription only on SUCCESS');
+
+  assert.ok(webhookRoute.includes('x-webhook-signature') && webhookRoute.includes('x-webhook-timestamp') && webhookRoute.includes('verifySasPayWebhookSignature'), 'SasPay webhook must verify raw-body HMAC-SHA256 signature and timestamp');
   assert.ok(subRoute.includes('requireUser') && subRoute.includes('requireWorkspaceRole'), 'Subscription endpoint must enforce auth and workspace role');
 
   assert.ok(billingPage.includes("fetch('/api/billing/subscription'"), '/billing must fetch live subscription & usage');
-  assert.ok(billingPage.includes('window.location.href = data.authorization_url'), '/billing must redirect cleanly to Paystack Checkout');
-  assert.ok(billingPage.includes("paymentStatus === 'success'"), '/billing must display confirmation banner after Paystack callback');
+  assert.ok(billingPage.includes("fetch('/api/billing/saspay/initialize'") && billingPage.includes('window.location.href = checkoutUrl'), '/billing must initialize and redirect cleanly to SasPay Checkout');
+  assert.ok(billingPage.includes("paymentStatus === 'success'"), '/billing must display confirmation banner after SasPay callback');
 });
 
 

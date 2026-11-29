@@ -310,7 +310,7 @@ export type CopilotActionType =
   | 'send_inbox_reply'
   | 'create_pulse_page'
   | 'invite_team_member'
-  | 'generate_paystack_link'
+  | 'generate_saspay_link'
   | 'navigate'
   | 'open_composer';
 
@@ -367,7 +367,7 @@ POSTURE ET CAPACITÉS EXÉCUTIVES :
    - "execute_composio_action" : exécute une action Composio sur un toolkit ACTIF de cet utilisateur. Toolkits Composio actuellement ACTIVE : ${JSON.stringify(params.projectStats.activeToolkits || [])}. Payload : { "toolkit": "...", "tool_slug": "EX: GMAIL_FETCH_EMAILS | LINKEDIN_CREATE_LINKED_IN_POST | INSTAGRAM_GET_USER_INFO", "arguments": { ... }, "is_write": true | false }. Si le toolkit demandé n'est PAS dans la liste active, propose plutôt "create_composio_connect_link" pour le connecter en 1 clic !
    - "create_draft_post" (écriture — confirmation utilisateur requise avant enregistrement) : prépare un brouillon de post dans la base Supabase. Payload : { "content": "...", "post_type": "post" | "reel" | "story" | "carousel", "scheduled_for": "ISO8601" }.
    - "create_pulse_page" (écriture — confirmation utilisateur requise avant création) : prépare une page bio PulseSocial. Payload : { "title": "...", "slug": "...", "bio": "..." }.
-   - Autres actions : "create_post", "delete_post", "update_post", "create_crm_prospect", "update_crm_prospect_stage", "delete_crm_prospect", "invite_team_member", "generate_paystack_link", "navigate".
+   - Autres actions : "create_post", "delete_post", "update_post", "create_crm_prospect", "update_crm_prospect_stage", "delete_crm_prospect", "invite_team_member", "generate_saspay_link", "navigate".
 3. RÈGLE DE CONFIRMATION : Lorsque tu proposes une action d'écriture (create_draft_post, create_post, create_pulse_page, create_crm_prospect, update_crm_prospect_stage, delete_post, delete_crm_prospect, invite_team_member, ou execute_composio_action avec is_write=true), décris clairement dans "reply" ce que l'action va créer/modifier et demande explicitement à l'utilisateur de cliquer sur le bouton de confirmation.
 4. GESTION DE LA MÉMOIRE : Mémoire actuelle = ${JSON.stringify(currentMemory)}.
 5. INTERDICTION ABSOLUE de répondre par une salutation générique figée ou de répéter des slogans vides. Si le contexte outil précédent (previousToolResult) contient des données réelles du workspace, synthétise-les clairement.
@@ -376,7 +376,7 @@ RÉPONSE STRICTEMENT AU FORMAT JSON SUIVANT (aucun texte hors du JSON) :
 {
   "reply": "Ta réponse humaine et précise en français",
   "action": null OU {
-    "type": "get_workspace_summary" | "create_composio_connect_link" | "execute_composio_action" | "create_draft_post" | "create_pulse_page" | "create_post" | "delete_post" | "update_post" | "create_crm_prospect" | "update_crm_prospect_stage" | "delete_crm_prospect" | "send_inbox_reply" | "invite_team_member" | "generate_paystack_link" | "navigate",
+    "type": "get_workspace_summary" | "create_composio_connect_link" | "execute_composio_action" | "create_draft_post" | "create_pulse_page" | "create_post" | "delete_post" | "update_post" | "create_crm_prospect" | "update_crm_prospect_stage" | "delete_crm_prospect" | "send_inbox_reply" | "invite_team_member" | "generate_saspay_link" | "navigate",
     "label": "Libellé clair de l'action",
     "payload": { ... }
   },
@@ -568,6 +568,7 @@ Message: ${params.message}${params.projectStats.activeToolkits?.length ? `\n[Too
 
   if (
     lower.includes('lien de paiement') ||
+    lower.includes('saspay') ||
     lower.includes('paystack') ||
     lower.includes('encaisser') ||
     lower.includes('facturer')
@@ -575,10 +576,10 @@ Message: ${params.message}${params.projectStats.activeToolkits?.length ? `\n[Too
     const amountMatch = params.message.match(/(\d[\d\s]{2,})/);
     const amount = amountMatch ? Number(amountMatch[1].replace(/\s/g, '')) : 15000;
     return {
-      reply: `Lien Paystack de ${amount.toLocaleString('fr-FR')} FCFA généré.`,
+      reply: `Lien SasPay de ${amount.toLocaleString('fr-FR')} FCFA généré.`,
       action: {
-        type: 'generate_paystack_link',
-        label: `Lien Paystack (${amount.toLocaleString('fr-FR')} FCFA)`,
+        type: 'generate_saspay_link',
+        label: `Lien SasPay (${amount.toLocaleString('fr-FR')} FCFA)`,
         payload: { amount, currency: 'XOF', provider: 'wave', customerName: 'Client PulseSocial' },
       },
     };

@@ -13,7 +13,9 @@ const serverEnvSchema = clientEnvSchema.extend({
     .regex(/^[0-9a-fA-F]+$/, 'OAUTH_ENCRYPTION_KEY doit être au format hexadécimal')
     .optional(),
   SESSION_SECRET: z.string().min(16).optional(),
-  PAYSTACK_SECRET_KEY: z.string().startsWith('sk_').optional(),
+  SASPAY_API_KEY: z.string().startsWith('sk_').optional(),
+  SASPAY_WEBHOOK_SECRET: z.string().min(8).optional(),
+  APP_URL: z.string().url().optional(),
   GEMINI_API_KEY: z.string().min(1).optional(),
   COMPOSIO_API_KEY: z.string().min(1).optional(),
 });
@@ -27,6 +29,8 @@ function assertNoSecretLeaks(): void {
     'SERVICE_ROLE',
     'PRIVATE_KEY',
     'SECRET_KEY',
+    'WEBHOOK_SECRET',
+    'SASPAY_API_KEY',
     'OAUTH_ENCRYPTION',
     'SESSION_SECRET',
   ];

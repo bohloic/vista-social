@@ -9,13 +9,12 @@ export async function POST(req: NextRequest) {
     const rawBody = await req.text();
     const signature =
       req.headers.get('x-webhook-signature') ||
-      req.headers.get('x-paystack-signature') ||
       req.headers.get('x-cinetpay-signature') ||
       '';
 
     const secret =
       process.env.MOMO_WEBHOOK_SECRET?.trim() ||
-      process.env.PAYSTACK_SECRET_KEY?.trim();
+      process.env.SASPAY_WEBHOOK_SECRET?.trim();
 
     if (!secret) {
       console.error('Webhook secret non configuré');

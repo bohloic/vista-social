@@ -51,7 +51,7 @@ export default function ConfidentialitePage() {
                 Zéro stockage en clair dans le navigateur
               </p>
               <p className="text-[11px] text-slate-400">
-                Aucune clé secrète de paiement (Paystack) ni clé API (Composio) n&apos;est accessible dans l&apos;inspecteur du navigateur ni stockée dans le LocalStorage de votre poste. Toutes les requêtes sensibles sont signées sur nos serveurs d&apos;Edge computing.
+                Aucune clé secrète de paiement (SasPay) ni clé API (Composio) n&apos;est accessible dans l&apos;inspecteur du navigateur ni stockée dans le LocalStorage de votre poste. Toutes les requêtes sensibles sont signées sur nos serveurs d&apos;Edge computing.
               </p>
             </div>
           </section>
@@ -99,7 +99,7 @@ export default function ConfidentialitePage() {
                 <strong className="text-white">Jetons OAuth des réseaux sociaux :</strong> chiffrés en AES-256-GCM pendant l&apos;utilisation et <strong>révoqués / purgés immédiatement</strong> dès la déconnexion d&apos;un réseau social par l&apos;utilisateur.
               </li>
               <li>
-                <strong className="text-white">Factures et transactions Mobile Money / Paystack :</strong> conservées pendant <strong>10 ans</strong> conformément aux obligations légales et comptables en vigueur dans l&apos;espace OHADA.
+                <strong className="text-white">Factures et transactions Mobile Money / SasPay :</strong> conservées pendant <strong>10 ans</strong> conformément aux obligations légales et comptables en vigueur dans l&apos;espace OHADA.
               </li>
               <li>
                 <strong className="text-white">Journaux de sécurité et traces d&apos;accès (Logs) :</strong> conservés pendant <strong>12 mois</strong> à des fins d&apos;audit de sécurité et de prévention des intrusions.

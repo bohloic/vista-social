@@ -70,7 +70,7 @@ test.describe('Security & RBAC E2E Test Suite [Playwright]', () => {
   test('8. [M6] Spamming de requêtes API rapides -> Rejeté par le rate limiter (429)', async ({ request }) => {
     const statuses: number[] = [];
     for (let i = 0; i < 20; i++) {
-      const res = await request.get('/api/billing/paystack/verify?reference=test_spam&workspaceId=invalid');
+      const res = await request.get('/api/billing/saspay/verify?reference=test_spam&workspaceId=invalid');
       statuses.push(res.status());
     }
     // Expected either 400 (bad params) or 429 (rate limit triggered)

@@ -83,9 +83,11 @@ export default function BillingPage() {
   } | null>(null);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [pageBanner, setPageBanner] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'error' | 'pending';
     message: string;
   } | null>(null);
+  const [pendingRef, setPendingRef] = useState<string | null>(null);
+  const [verifyingPending, setVerifyingPending] = useState(false);
 
   const [paymentResult, setPaymentResult] = useState<{
     success: boolean;
@@ -139,13 +141,21 @@ export default function BillingPage() {
         const planLabel = paidPlan ? PLAN_CATALOG[paidPlan as PlanId]?.name || paidPlan.toUpperCase() : 'PRO';
         setPageBanner({
           type: 'success',
-          message: `Paiement confirmé (${amount ? `${Number(amount).toLocaleString('fr-FR')} ${cur || 'XOF'}` : 'Validé'}) ! Votre formule ${planLabel} est maintenant active${ref ? ` (Réf : ${ref})` : ''}.`,
+          message: `Paiement confirmé via SasPay (${amount ? `${Number(amount).toLocaleString('fr-FR')} ${cur || 'XOF'}` : 'Validé'}) ! Votre formule ${planLabel} est maintenant active${ref ? ` (Réf : ${ref})` : ''}.`,
+        });
+        setPendingRef(null);
+        window.history.replaceState({}, '', '/billing');
+      } else if (paymentStatus === 'pending') {
+        setPendingRef(ref || null);
+        setPageBanner({
+          type: 'pending',
+          message: `Paiement SasPay en attente de confirmation opérateur${ref ? ` (Réf : ${ref})` : ''}. Cliquez sur « Vérifier maintenant » une fois votre code validé.`,
         });
         window.history.replaceState({}, '', '/billing');
       } else if (paymentStatus === 'failed') {
         setPageBanner({
           type: 'error',
-          message: `Le paiement n'a pas été confirmé (${reason || 'annulé ou refusé'}). Aucun montant n'a été facturé sur votre abonnement.`,
+          message: `Le paiement SasPay n'a pas été confirmé (${reason || 'annulé ou refusé'}). Aucun montant n'a été facturé sur votre abonnement.`,
         });
         window.history.replaceState({}, '', '/billing');
       }
@@ -166,13 +176,13 @@ export default function BillingPage() {
 
     loadSubscriptionState();
 
-    const handlePaystackMessage = (event: MessageEvent) => {
+    const handleSasPayMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
-      if (event.data?.type === 'PAYSTACK_PAYMENT_SUCCESS') {
+      if (event.data?.type === 'SASPAY_PAYMENT_SUCCESS') {
         setPaymentResult({
           success: true,
-          message: `Paiement Paystack (${Number(event.data.amount || activePrice.amount).toLocaleString('fr-FR')} ${event.data.currency || currency}) validé ! Votre abonnement PulseSocial est actif.`,
-          instruction: 'Transaction certifiée via le guichet officiel Paystack.',
+          message: `Paiement SasPay (${Number(event.data.amount || activePrice.amount).toLocaleString('fr-FR')} ${event.data.currency || currency}) validé ! Votre abonnement PulseSocial est actif.`,
+          instruction: 'Transaction certifiée via la passerelle SasPay.',
           ref: event.data.reference,
         });
         setLoading(false);
@@ -180,9 +190,54 @@ export default function BillingPage() {
       }
     };
 
-    window.addEventListener('message', handlePaystackMessage);
-    return () => window.removeEventListener('message', handlePaystackMessage);
+    window.addEventListener('message', handleSasPayMessage);
+    return () => window.removeEventListener('message', handleSasPayMessage);
   }, [activePrice.amount, currency, loadSubscriptionState]);
+
+  const handleVerifyPending = async () => {
+    if (!pendingRef || verifyingPending) return;
+    setVerifyingPending(true);
+    try {
+      const res = await fetch('/api/billing/saspay/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reference: pendingRef,
+          workspaceId: workspaceId || undefined,
+          plan: selectedPlan,
+          currency,
+          provider: selectedProvider,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.verified) {
+        setPendingRef(null);
+        setPageBanner({
+          type: 'success',
+          message: `Paiement SasPay vérifié et confirmé (${Number(data.charged || activePrice.amount).toLocaleString('fr-FR')} ${data.currency || currency}) ! Votre abonnement est actif.`,
+        });
+        loadSubscriptionState();
+      } else {
+        setPageBanner({
+          type: data?.status === 'PENDING' ? 'pending' : 'error',
+          message:
+            data?.status === 'PENDING'
+              ? `Transaction ${pendingRef} toujours en attente (PENDING). Réessayez dans quelques secondes.`
+              : data?.error || `Paiement non confirmé (${data?.status || 'FAILED'}).`,
+        });
+        if (data?.status && data.status !== 'PENDING') {
+          setPendingRef(null);
+        }
+      }
+    } catch {
+      setPageBanner({
+        type: 'error',
+        message: 'Erreur réseau lors de la vérification SasPay.',
+      });
+    } finally {
+      setVerifyingPending(false);
+    }
+  };
 
   const handleOpenCheckout = (planId: string) => {
     setSelectedPlan(planId);
@@ -203,6 +258,8 @@ export default function BillingPage() {
         workspaceId: workspaceId || undefined,
         plan: selectedPlan,
         provider: selectedProvider,
+        flow: 'checkout',
+        country: 'CI',
         currency,
         amount: activePrice.amount,
       };
@@ -210,23 +267,37 @@ export default function BillingPage() {
         payload.phoneNumber = phoneNumber.trim() || '+2250700000000';
       }
 
-      const res = await fetch('/api/billing/paystack/initialize', {
+      const res = await fetch('/api/billing/saspay/initialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
       const data = await res.json();
-      if (!res.ok || !data.authorization_url) {
-        throw new Error(data.error || 'Erreur lors de l’initialisation Paystack');
+      const checkoutUrl = data?.checkout_url || data?.authorization_url;
+      if (!res.ok) {
+        throw new Error(data.error || 'Erreur lors de l’initialisation SasPay');
       }
 
-      // Direct browser redirect to Paystack Checkout so callback cleanly returns to /billing?payment=success
-      window.location.href = data.authorization_url;
+      if (checkoutUrl) {
+        // Direct browser redirect to SasPay Checkout so callback cleanly verifies and returns to /billing
+        window.location.href = checkoutUrl;
+        return;
+      }
+
+      setPaymentResult({
+        success: false,
+        message: 'Session SasPay créée en attente de validation téléphone.',
+        instruction:
+          data.instructions ||
+          'Validez le prompt Mobile Money sur votre téléphone puis rechargez la page.',
+        ref: data.reference,
+      });
+      setLoading(false);
     } catch (err: unknown) {
       setPaymentResult({
         success: false,
-        message: err instanceof Error ? err.message : 'Échec de l’initialisation Paystack',
+        message: err instanceof Error ? err.message : 'Échec de l’initialisation SasPay',
       });
       setLoading(false);
     }
@@ -250,27 +321,45 @@ export default function BillingPage() {
       {pageBanner && (
         <div
           role={pageBanner.type === 'error' ? 'alert' : 'status'}
-          className={`p-4 rounded-2xl border flex items-center justify-between gap-3 text-xs font-semibold shadow-sm ${
+          className={`p-4 rounded-2xl border flex items-center justify-between gap-3 text-xs font-semibold shadow-sm flex-wrap ${
             pageBanner.type === 'success'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-rose-50 border-rose-200 text-rose-800'
+              : pageBanner.type === 'pending'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
           <div className="flex items-center gap-2.5">
             {pageBanner.type === 'success' ? (
               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
             ) : (
-              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+              <AlertCircle className={`w-5 h-5 shrink-0 ${pageBanner.type === 'pending' ? 'text-amber-600' : 'text-rose-600'}`} />
             )}
             <span>{pageBanner.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setPageBanner(null)}
-            className="text-slate-500 hover:text-slate-800 px-2 py-1 cursor-pointer"
-          >
-            Fermer
-          </button>
+          <div className="flex items-center gap-2">
+            {pageBanner.type === 'pending' && pendingRef && (
+              <button
+                type="button"
+                onClick={handleVerifyPending}
+                disabled={verifyingPending}
+                className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                {verifyingPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Vérifier maintenant</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setPageBanner(null);
+                setPendingRef(null);
+              }}
+              className="text-slate-500 hover:text-slate-800 px-2 py-1 cursor-pointer"
+            >
+              Fermer
+            </button>
+          </div>
         </div>
       )}
 
@@ -651,7 +740,7 @@ export default function BillingPage() {
                   <div className="space-y-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                        Email de facturation (Paystack Checkout • Visa / Mastercard)
+                        Email de facturation (SasPay Checkout • Visa / Mastercard)
                       </label>
                       <div className="relative">
                         <Mail className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
@@ -666,7 +755,7 @@ export default function BillingPage() {
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-indigo-950/50 border border-indigo-500/30 text-[11px] text-indigo-200 leading-relaxed">
-                      💳 Vous serez redirigé vers le guichet sécurisé <strong>Paystack Checkout (Visa / Mastercard • 3D-Secure)</strong>. Aucun code USSD n&apos;est requis ; votre reçu officiel sera envoyé à cet email.
+                      💳 Vous serez redirigé vers le guichet sécurisé <strong>SasPay Checkout (Visa / Mastercard • 3D-Secure)</strong>. Aucun code USSD n&apos;est requis ; votre reçu officiel sera envoyé à cet email.
                     </div>
                   </div>
                 ) : (
@@ -686,7 +775,7 @@ export default function BillingPage() {
                       />
                     </div>
                     <p className="text-[10px] text-slate-500 mt-1">
-                      Un prompt de confirmation Paystack Mobile Money sera déclenché pour ce numéro.
+                      Un règlement sécurisé SasPay Mobile Money sera déclenché pour ce numéro.
                     </p>
                   </div>
                 )}
@@ -700,14 +789,14 @@ export default function BillingPage() {
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Redirection vers Paystack...</span>
+                        <span>Redirection vers SasPay...</span>
                       </>
                     ) : (
                       <>
                         <Sparkles className="w-4 h-4 text-yellow-300" />
                         <span>
                           {isCardProvider
-                            ? `Payer par Carte (${activePrice.amount.toLocaleString()} ${activePrice.symbol}) via Paystack`
+                            ? `Payer par Carte (${activePrice.amount.toLocaleString()} ${activePrice.symbol}) via SasPay`
                             : `Valider le paiement de ${activePrice.amount.toLocaleString()} ${activePrice.symbol}`}
                         </span>
                       </>

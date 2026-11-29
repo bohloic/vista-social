@@ -48,7 +48,7 @@ export default function CGUPage() {
             <ul className="list-disc list-inside space-y-1 pl-2 text-slate-400">
               <li>La planification et publication multi-plateformes (Instagram, Facebook, LinkedIn, TikTok, X, WhatsApp).</li>
               <li>L&apos;unification de la boîte de réception (Inbox) et la gestion CRM des prospects de vente sociale.</li>
-              <li>La génération de liens de paiement directs en FCFA via Mobile Money (Wave, Orange Money, MTN MoMo, Moov) et Paystack.</li>
+              <li>La génération de liens de paiement directs en FCFA via Mobile Money (Wave, Orange Money, MTN MoMo, Moov) et SasPay.</li>
               <li>L&apos;assistance conversationnelle par intelligence artificielle (Gemini 2.0 Flash).</li>
             </ul>
           </section>
@@ -74,10 +74,10 @@ export default function CGUPage() {
               Article 3 — Transactions &amp; Facturation Mobile Money (XOF / FCFA)
             </h2>
             <p>
-              Les règlements d&apos;abonnements et encaissements clients s&apos;effectuent en Franc CFA (XOF / FCFA) via des passerelles agréées par la BCEAO (Paystack, Wave, Orange Money, MTN MoMo).
+              Les règlements d&apos;abonnements et encaissements clients s&apos;effectuent en Franc CFA (XOF / FCFA) via des passerelles agréées (SasPay, Wave, Orange Money, MTN MoMo, Moov).
             </p>
             <p>
-              La sécurité des transactions est assurée par chiffrement TLS 1.3 de bout en bout et signature cryptographique HMAC-SHA512 des webhooks de notification. PulseSocial ne conserve aucun numéro de carte bancaire ni code secret Mobile Money.
+              La sécurité des transactions est assurée par chiffrement TLS 1.3 de bout en bout et signature cryptographique HMAC-SHA256 des webhooks de notification SasPay. PulseSocial ne conserve aucun numéro de carte bancaire ni code secret Mobile Money.
             </p>
           </section>
 

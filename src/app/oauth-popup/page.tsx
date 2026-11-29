@@ -147,8 +147,8 @@ function OAuthPopupContent() {
   const platform = searchParams.get('platform') || 'instagram';
   const workspaceId = searchParams.get('workspaceId') || '';
 
-  // Paystack parameters
-  const reference = searchParams.get('reference') || `PSTK-${Date.now()}`;
+  // SasPay parameters
+  const reference = searchParams.get('reference') || `SASP-${Date.now()}`;
   const amount = Number(searchParams.get('amount') || 15000);
   const currency = searchParams.get('currency') || 'XOF';
   const initialChannel = searchParams.get('channel') || 'wave';
@@ -157,45 +157,42 @@ function OAuthPopupContent() {
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [customHandle, setCustomHandle] = useState('');
-  const [paystackChannel, setPaystackChannel] = useState(initialChannel);
-  const [paystackPhone, setPaystackPhone] = useState(initialPhone);
+  const [saspayChannel, setSaspayChannel] = useState(initialChannel);
+  const [saspayPhone, setSaspayPhone] = useState(initialPhone);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
 
-  // 1. PAYSTACK SECURE PAYMENT MODAL
-  if (provider === 'paystack') {
-    const handlePaystackPayment = async (e: React.FormEvent) => {
+  // 1. SASPAY SECURE PAYMENT MODAL (Redirects cleanly to hosted SasPay Checkout)
+  if (provider === 'saspay') {
+    const handleSasPayPayment = async (e: React.FormEvent) => {
       e.preventDefault();
       setSubmitting(true);
+      setPaymentError(null);
       try {
-        const res = await fetch('/api/billing/webhook', {
+        const res = await fetch('/api/billing/saspay/initialize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            event: 'charge.success',
-            data: {
-              reference,
-              amount: amount * 100,
-              currency,
-              status: 'success',
-              metadata: {
-                workspaceId,
-                paymentMethod: paystackChannel,
-                phoneNumber: paystackPhone,
-              },
-            },
+            amount,
+            currency: currency === 'EUR' || currency === 'USD' ? currency : 'XOF',
+            plan: 'starter',
+            provider: ['orange_money', 'mtn_momo', 'wave', 'moov', 'card'].includes(saspayChannel)
+              ? saspayChannel
+              : 'wave',
+            flow: 'checkout',
+            phoneNumber: saspayChannel === 'card' ? undefined : saspayPhone,
+            workspaceId: workspaceId || undefined,
           }),
         });
 
-        if (res.ok) {
-          setSuccess(true);
-          try {
-            if (window.opener) {
-              window.opener.postMessage({ type: 'PAYSTACK_PAYMENT_SUCCESS', reference }, '*');
-            }
-          } catch {}
-          setTimeout(() => window.close(), 1200);
+        const data = await res.json().catch(() => ({}));
+        const checkoutUrl = data?.checkout_url || data?.authorization_url;
+        if (res.ok && checkoutUrl) {
+          window.location.href = checkoutUrl;
+          return;
         }
+        setPaymentError(data?.error || 'Impossible d’initialiser la session SasPay.');
       } catch {
-        // ignore
+        setPaymentError('Erreur réseau lors de la connexion à SasPay.');
       } finally {
         setSubmitting(false);
       }
@@ -206,12 +203,12 @@ function OAuthPopupContent() {
         <div className="max-w-md w-full mx-auto space-y-6 pt-4">
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900 border border-slate-800 text-[11px] text-slate-400">
             <Lock className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span className="truncate font-mono">checkout.paystack.com • Chiffrement SSL 256-bit</span>
+            <span className="truncate font-mono">api.saspay.me • Chiffrement SSL 256-bit • {reference}</span>
           </div>
 
           <div className="text-center space-y-2">
             <h1 className="text-2xl font-black text-white">
-              Guichet de Paiement <span className="text-cyan-400">Paystack</span>
+              Guichet de Paiement <span className="text-cyan-400">SasPay</span>
             </h1>
             <p className="text-xs text-slate-400">
               Règlement sécurisé de <strong className="text-emerald-400 font-bold">{amount.toLocaleString('fr-FR')} {currency}</strong>
@@ -225,7 +222,12 @@ function OAuthPopupContent() {
               <p className="text-xs text-slate-400">Fermeture automatique de cette fenêtre...</p>
             </div>
           ) : (
-            <form onSubmit={handlePaystackPayment} className="space-y-4">
+            <form onSubmit={handleSasPayPayment} className="space-y-4">
+              {paymentError && (
+                <p className="text-xs text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded-xl p-3">
+                  {paymentError}
+                </p>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 {[
                   { id: 'wave', label: 'Wave Côte d’Ivoire', badge: 'QR / App Wave' },
@@ -236,9 +238,9 @@ function OAuthPopupContent() {
                   <button
                     key={ch.id}
                     type="button"
-                    onClick={() => setPaystackChannel(ch.id)}
+                    onClick={() => setSaspayChannel(ch.id)}
                     className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                      paystackChannel === ch.id
+                      saspayChannel === ch.id
                         ? 'bg-cyan-500/20 border-cyan-400 text-white'
                         : 'bg-slate-950 border-slate-800 text-slate-400'
                     }`}
@@ -251,10 +253,10 @@ function OAuthPopupContent() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  {paystackChannel === 'card' ? 'Numéro de carte bancaire' : 'Numéro Mobile Money'}
+                  {saspayChannel === 'card' ? 'Email ou référence client' : 'Numéro Mobile Money'}
                 </label>
                 <div className="relative">
-                  {paystackChannel === 'card' ? (
+                  {saspayChannel === 'card' ? (
                     <CreditCard className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
                   ) : (
                     <Smartphone className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
@@ -262,8 +264,8 @@ function OAuthPopupContent() {
                   <input
                     type="text"
                     required
-                    value={paystackPhone}
-                    onChange={(e) => setPaystackPhone(e.target.value)}
+                    value={saspayPhone}
+                    onChange={(e) => setSaspayPhone(e.target.value)}
                     className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white font-mono"
                   />
                 </div>
@@ -277,12 +279,12 @@ function OAuthPopupContent() {
                 {submitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Validation Paystack en cours...</span>
+                    <span>Initialisation SasPay en cours...</span>
                   </>
                 ) : (
                   <>
                     <ShieldCheck className="w-4 h-4" />
-                    <span>Payer {amount.toLocaleString('fr-FR')} {currency} maintenant</span>
+                    <span>Payer {amount.toLocaleString('fr-FR')} {currency} via SasPay</span>
                   </>
                 )}
               </button>
