@@ -90,7 +90,7 @@ export async function GET(req: NextRequest) {
     if (supabase) {
       const { data: profile } = await supabase
         .from('user_profiles')
-        .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, workspaces(id, name, slug)')
+        .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, workspaces(id, name, slug, plan)')
         .eq('id', userId)
         .maybeSingle();
 
@@ -100,13 +100,16 @@ export async function GET(req: NextRequest) {
 
         // Auto-assign default workspace if user has none
         if (!wsId) {
-          const { data: defaultWs } = await supabase.from('workspaces').select('id, name, slug').limit(1).maybeSingle();
+          const { data: defaultWs } = await supabase.from('workspaces').select('id, name, slug, plan').limit(1).maybeSingle();
           if (defaultWs) {
             workspace = defaultWs;
             wsId = defaultWs.id;
             await supabase.from('user_profiles').update({ workspace_id: defaultWs.id }).eq('id', profile.id);
           }
         }
+
+        const wsObj = Array.isArray(workspace) ? workspace[0] : workspace;
+        const workspacePlan = wsObj?.plan || (profile.is_lifetime_free ? 'agency' : 'free');
 
         return NextResponse.json({
           authenticated: true,
@@ -116,8 +119,9 @@ export async function GET(req: NextRequest) {
             fullName: profile.full_name || userFullName || 'Utilisateur',
             role: profile.role || userRole,
             isLifetimeFree: profile.is_lifetime_free ?? isLifetimeFree,
-            workspace: workspace || { id: wsId, name: 'Pulse Social Studio' },
+            workspace: wsObj || { id: wsId, name: 'Pulse Social Studio', plan: workspacePlan },
             workspaceId: wsId,
+            workspacePlan,
           },
         });
       }

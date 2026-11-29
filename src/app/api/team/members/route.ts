@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { checkWorkspaceQuota } from '@/lib/plans';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -183,6 +184,25 @@ export async function POST(req: NextRequest) {
     // Non-super_admin cannot grant super_admin role
     if (role === 'super_admin' && user.role !== 'super_admin') {
       throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut attribuer le rôle Super Admin', 403);
+    }
+
+    const quota = await checkWorkspaceQuota({
+      supabase,
+      workspaceId: targetWsId,
+      resource: 'team_members',
+      isLifetimeFree: user.isLifetimeFree,
+      role: user.role,
+    });
+    if (!quota.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'PLAN_LIMIT_REACHED',
+          error: quota.message,
+          upgradeUrl: quota.upgradeUrl,
+        },
+        { status: 402 }
+      );
     }
 
     // Check if user already exists in user_profiles

@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
       .insert({
         name: `Espace ${userDisplayName}`,
         slug: `ws-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        plan: 'starter', // Standard user default: starter plan requiring upgrade for unlimited features
+        plan: 'free', // Self-registered workspace starts on Free plan requiring paid upgrade in /billing
       })
       .select('id, name')
       .maybeSingle();
@@ -66,12 +66,12 @@ export async function POST(req: NextRequest) {
     const workspaceId = workspace?.id || null;
     const workspaceName = workspace?.name || `Espace ${userDisplayName}`;
 
-    // 4. Create user profile with strictly NON-ADMIN client role
+    // 4. Create user profile as workspace owner (admin of their own workspace, NOT lifetime free)
     const profilePayload: Record<string, any> = {
       email: cleanEmail,
       full_name: userDisplayName,
-      role: 'client', // Strictly standard client / user (requires subscription for unlimited access)
-      is_lifetime_free: false, // Standard client does NOT have lifetime free access
+      role: 'admin',
+      is_lifetime_free: false,
       password_hash: hash,
       salt,
     };
@@ -93,13 +93,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Link workspace member if workspace exists
+    // Link workspace member as workspace admin
     if (workspaceId) {
       try {
         await supabase.from('workspace_members').insert({
           workspace_id: workspaceId,
           user_id: createdUser.id,
-          role: 'client',
+          role: 'admin',
         });
       } catch {
         // ignore member link if table not present
@@ -110,7 +110,7 @@ export async function POST(req: NextRequest) {
     const sessionToken = createSignedSession({
       id: createdUser.id,
       email: createdUser.email,
-      role: 'client',
+      role: 'admin',
       workspaceId: createdUser.workspace_id,
       isLifetimeFree: false,
       exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
@@ -123,10 +123,11 @@ export async function POST(req: NextRequest) {
         id: createdUser.id,
         email: createdUser.email,
         fullName: createdUser.full_name,
-        role: 'client',
+        role: 'admin',
         isLifetimeFree: false,
         workspaceId: createdUser.workspace_id,
         workspaceName,
+        workspacePlan: 'free',
       },
     });
 

@@ -79,9 +79,9 @@ export async function resolveOrCreateOAuthUser(params: {
   const avatar = (params.avatarUrl || '').trim();
 
   const isAdmin = isAdminEmail(cleanEmail);
-  const defaultRole = isAdmin ? 'super_admin' : 'client';
+  const defaultRole = isAdmin ? 'super_admin' : 'admin';
   const isLifetimeFree = isAdmin;
-  const initialPlan = isAdmin ? 'agency' : 'starter';
+  const initialPlan = isAdmin ? 'agency' : 'free';
 
   const fallbackUser: PersistedOAuthUser = {
     id: isUuid(params.authUserId) ? params.authUserId : `${provider}-${Date.now()}`,

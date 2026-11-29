@@ -10,6 +10,15 @@ import {
   safeJsonForScript,
 } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { resolveAppOrigin } from '@/lib/composio';
+import {
+  BillingCurrency,
+  PaidPlanId,
+  getServerPlanPrice,
+  isPaidPlanId,
+  normalizePlanId,
+  recordSubscriptionPayment,
+} from '@/lib/plans';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -22,7 +31,7 @@ const verifyPostSchema = z
   .object({
     reference: z.string().min(3).max(128),
     plan: z.enum(['starter', 'pro', 'agency', 'enterprise']).default('pro'),
-    amount: z.number().positive().max(100_000_000),
+    amount: z.number().positive().max(100_000_000).optional(),
     currency: z.enum(['XOF', 'EUR', 'USD']).default('XOF'),
     provider: z.enum(['orange_money', 'mtn_momo', 'wave', 'moov', 'card']).default('wave'),
     phoneNumber: z.string().max(32).optional(),
@@ -30,133 +39,155 @@ const verifyPostSchema = z
   })
   .strict();
 
-async function recordPaystackPayment(params: {
-  reference: string;
-  plan: string;
-  amount: number;
-  currency: string;
-  provider: string;
-  phoneNumber?: string;
-  workspaceId: string;
-}) {
-  const { reference, plan, amount, currency, provider, phoneNumber, workspaceId } = params;
-  const supabase = getAdminSupabase();
-  if (!supabase) throw new ApiError('DATABASE_UNAVAILABLE', 'Database unreachable', 503);
-
-  // Check idempotency: if reference already recorded as successful, avoid duplicate crediting
-  const { data: existingTx } = await supabase
-    .from('mobile_money_transactions')
-    .select('id, status')
-    .eq('transaction_ref', reference)
-    .maybeSingle();
-
-  if (existingTx && existingTx.status === 'successful') {
-    return { alreadyProcessed: true };
+async function verifyPaystackReference(reference: string): Promise<{
+  ok: boolean;
+  amountMajor?: number;
+  currency?: BillingCurrency;
+  channel?: string;
+  plan?: string;
+  providerRef?: string;
+  error?: string;
+}> {
+  const secretKey = process.env.PAYSTACK_SECRET_KEY?.trim();
+  if (!secretKey || !secretKey.startsWith('sk_')) {
+    return { ok: false, error: 'PAYSTACK_SECRET_KEY non configurée' };
   }
 
-  const validPlan = ['starter', 'pro', 'agency', 'enterprise'].includes(plan) ? plan : 'pro';
-  const validProvider = ['orange_money', 'mtn_momo', 'wave', 'moov', 'card'].includes(provider)
-    ? provider
-    : 'wave';
+  try {
+    const res = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+      {
+        headers: { Authorization: `Bearer ${secretKey}` },
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      status?: boolean;
+      message?: string;
+      data?: {
+        id?: number | string;
+        status?: string;
+        amount?: number;
+        currency?: string;
+        channel?: string;
+        metadata?: Record<string, unknown>;
+      };
+    };
 
-  if (existingTx) {
-    await supabase
-      .from('mobile_money_transactions')
-      .update({
-        status: 'successful',
-        verified_at: new Date().toISOString(),
-      })
-      .eq('id', existingTx.id);
-  } else {
-    await supabase.from('mobile_money_transactions').insert({
-      workspace_id: workspaceId,
-      provider: validProvider,
-      phone_number: phoneNumber || '+2250700000000',
-      country_code: 'CI',
-      currency: ['XOF', 'EUR', 'USD'].includes(currency) ? currency : 'XOF',
-      amount,
-      plan: validPlan,
-      status: 'successful',
-      transaction_ref: reference,
-      provider_ref: `PAYSTACK-${reference}`,
-      verified_at: new Date().toISOString(),
-    });
+    if (!res.ok || !json.status || json.data?.status !== 'success') {
+      return {
+        ok: false,
+        error: json.message || `Statut Paystack non confirmé (${json.data?.status || 'failed'})`,
+      };
+    }
+
+    const rawCur = String(json.data.currency || 'XOF').toUpperCase();
+    const cur: BillingCurrency = rawCur === 'EUR' || rawCur === 'USD' ? rawCur : 'XOF';
+    const metaPlan =
+      typeof json.data.metadata?.plan === 'string' ? json.data.metadata.plan : undefined;
+
+    return {
+      ok: true,
+      amountMajor: Math.round(Number(json.data.amount || 0)) / 100,
+      currency: cur,
+      channel: json.data.channel,
+      plan: metaPlan,
+      providerRef: json.data.id ? `PAYSTACK-${String(json.data.id)}` : `PAYSTACK-${reference}`,
+    };
+  } catch {
+    return { ok: false, error: 'Impossible de contacter Paystack pour vérifier la transaction' };
   }
-
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-  await supabase.from('subscriptions').insert({
-    workspace_id: workspaceId,
-    plan: validPlan,
-    status: 'active',
-    currency: ['XOF', 'EUR', 'USD'].includes(currency) ? currency : 'XOF',
-    amount,
-    billing_cycle: 'monthly',
-    expires_at: expiresAt,
-  });
-
-  await supabase.from('workspaces').update({ plan: validPlan }).eq('id', workspaceId);
-  return { alreadyProcessed: false };
 }
 
 export async function GET(req: NextRequest) {
+  const origin = resolveAppOrigin(req);
+  const url = new URL(req.url);
+  const popup = url.searchParams.get('popup') === '1';
+  const reference = (url.searchParams.get('reference') || url.searchParams.get('trxref') || '').trim();
+  const rawPlan = (url.searchParams.get('plan') || 'pro').toLowerCase();
+  const normalizedUrlPlan = normalizePlanId(rawPlan);
+  const plan: PaidPlanId = normalizedUrlPlan === 'free' ? 'pro' : normalizedUrlPlan;
+  const rawCurrency = (url.searchParams.get('currency') || 'XOF').toUpperCase();
+  const currency: BillingCurrency =
+    rawCurrency === 'EUR' || rawCurrency === 'USD' ? rawCurrency : 'XOF';
+  const rawProvider = url.searchParams.get('provider') || 'wave';
+  const provider = ['orange_money', 'mtn_momo', 'wave', 'moov', 'card'].includes(rawProvider)
+    ? rawProvider
+    : 'wave';
+  const prospectId = url.searchParams.get('prospectId') || undefined;
+
+  let user;
   try {
-    // [STRIX-05 Fix]: Require authenticated session & workspace admin role for payment confirmation callback
-    const user = await requireUser(req);
+    user = await requireUser(req);
+  } catch {
+    return NextResponse.redirect(`${origin}/login?redirect=${encodeURIComponent('/billing')}`, {
+      status: 302,
+    });
+  }
+
+  try {
     const ip = getClientIp(req);
-    const rateLimitResult = checkRateLimit(`paystack_verify_get:${user.id}:${ip}`, { maxTokens: 20, refillRate: 1 });
+    const rateLimitResult = checkRateLimit(`paystack_verify_get:${user.id}:${ip}`, {
+      maxTokens: 20,
+      refillRate: 1,
+    });
     if (!rateLimitResult.allowed) {
-      return NextResponse.json(
-        { error: 'Rate limit exceeded', retryAfter: rateLimitResult.retryAfter },
-        { status: 429, headers: { 'Retry-After': String(rateLimitResult.retryAfter) } }
-      );
+      return NextResponse.redirect(`${origin}/billing?payment=failed&reason=rate_limit`, {
+        status: 302,
+      });
     }
 
-    const url = new URL(req.url);
-    const reference = (url.searchParams.get('reference') || url.searchParams.get('trxref') || '').trim();
-    const rawPlan = url.searchParams.get('plan') || 'pro';
-    const plan = ['starter', 'pro', 'agency', 'enterprise'].includes(rawPlan) ? rawPlan : 'pro';
-    const amount = Number(url.searchParams.get('amount') || 15000);
-    const rawCurrency = (url.searchParams.get('currency') || 'XOF').toUpperCase();
-    const currency = ['XOF', 'EUR', 'USD'].includes(rawCurrency) ? rawCurrency : 'XOF';
-    const rawProvider = url.searchParams.get('provider') || 'wave';
-    const provider = ['orange_money', 'mtn_momo', 'wave', 'moov', 'card'].includes(rawProvider) ? rawProvider : 'wave';
     const workspaceId = url.searchParams.get('workspaceId') || user.workspaceId || user.workspace_id || '';
-    const prospectId = url.searchParams.get('prospectId') || undefined;
-
-    if (!reference || reference.length > 128 || !isUuid(workspaceId) || !Number.isFinite(amount) || amount <= 0) {
-      return new NextResponse('Paramètres de transaction manquants ou invalides', { status: 400 });
+    if (!reference || reference.length > 128 || !isUuid(workspaceId)) {
+      return NextResponse.redirect(`${origin}/billing?payment=failed&reason=invalid_reference`, {
+        status: 302,
+      });
     }
 
     await requireWorkspaceRole(user.id, workspaceId, ['super_admin', 'admin'], user.role);
 
-    const secretKey = process.env.PAYSTACK_SECRET_KEY?.trim();
-    if (secretKey && secretKey.startsWith('sk_')) {
-      try {
-        const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-          headers: { Authorization: `Bearer ${secretKey}` },
-        });
-        const verifyData = await verifyRes.json();
-        if (!verifyData.status || verifyData.data?.status !== 'success') {
-          return new NextResponse('Échec de la validation Paystack', { status: 400 });
-        }
-      } catch {
-        return new NextResponse('Impossible de vérifier la transaction auprès de Paystack', { status: 502 });
-      }
+    const verification = await verifyPaystackReference(reference);
+    if (!verification.ok) {
+      return NextResponse.redirect(
+        `${origin}/billing?payment=failed&reason=${encodeURIComponent(verification.error || 'verification_failed')}`,
+        { status: 302 }
+      );
     }
 
-    await recordPaystackPayment({
+    const normalizedMetaPlan = verification.plan ? normalizePlanId(verification.plan) : plan;
+    const effectivePlan: PaidPlanId = normalizedMetaPlan === 'free' ? plan : normalizedMetaPlan;
+    const effectiveCurrency = verification.currency || currency;
+    const expectedPrice = getServerPlanPrice(effectivePlan, effectiveCurrency);
+    const paidAmount = verification.amountMajor || 0;
+
+    if (paidAmount < expectedPrice) {
+      return NextResponse.redirect(`${origin}/billing?payment=failed&reason=amount_mismatch`, {
+        status: 302,
+      });
+    }
+
+    const supabase = getAdminSupabase();
+    if (!supabase) {
+      return NextResponse.redirect(`${origin}/billing?payment=failed&reason=database_unavailable`, {
+        status: 302,
+      });
+    }
+
+    await recordSubscriptionPayment({
+      supabase,
       reference,
-      plan,
-      amount,
-      currency,
+      plan: effectivePlan,
+      amount: paidAmount,
+      currency: effectiveCurrency,
       provider,
       workspaceId,
+      providerRef: verification.providerRef,
     });
 
-    const safeAmountText = escapeHtml(`${amount.toLocaleString()} ${currency}`);
-    const safeRefText = escapeHtml(reference);
-
-    const html = `<!DOCTYPE html>
+    if (popup) {
+      const safeAmountText = escapeHtml(`${paidAmount.toLocaleString()} ${effectiveCurrency}`);
+      const safeRefText = escapeHtml(reference);
+      const html = `<!DOCTYPE html>
 <html lang="fr">
 <head><meta charset="utf-8"><title>Paiement Paystack Confirmé</title></head>
 <body style="background:#07090E;color:#fff;font-family:system-ui;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
@@ -170,9 +201,9 @@ export async function GET(req: NextRequest) {
         window.opener.postMessage({
           type: 'PAYSTACK_PAYMENT_SUCCESS',
           reference: ${safeJsonForScript(reference)},
-          plan: ${safeJsonForScript(plan)},
-          amount: ${safeJsonForScript(amount)},
-          currency: ${safeJsonForScript(currency)},
+          plan: ${safeJsonForScript(effectivePlan)},
+          amount: ${safeJsonForScript(paidAmount)},
+          currency: ${safeJsonForScript(effectiveCurrency)},
           provider: ${safeJsonForScript(provider)},
           prospectId: ${safeJsonForScript(prospectId || '')}
         }, window.location.origin);
@@ -182,13 +213,20 @@ export async function GET(req: NextRequest) {
   </script>
 </body>
 </html>`;
+      return new NextResponse(html, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    }
 
-    return new NextResponse(html, {
-      status: 200,
-      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    return NextResponse.redirect(
+      `${origin}/billing?payment=success&plan=${encodeURIComponent(effectivePlan)}&ref=${encodeURIComponent(reference)}&amount=${encodeURIComponent(String(paidAmount))}&currency=${encodeURIComponent(effectiveCurrency)}`,
+      { status: 302 }
+    );
+  } catch {
+    return NextResponse.redirect(`${origin}/billing?payment=failed&reason=server_error`, {
+      status: 302,
     });
-  } catch (err) {
-    return handleApiError(err);
   }
 }
 
@@ -211,10 +249,9 @@ export async function POST(req: NextRequest) {
 
       let isValid = false;
       try {
-        isValid = crypto.timingSafeEqual(
-          Buffer.from(signature, 'hex'),
-          Buffer.from(expectedSignature, 'hex')
-        );
+        const sigBuf = Buffer.from(signature, 'hex');
+        const expBuf = Buffer.from(expectedSignature, 'hex');
+        isValid = sigBuf.length === expBuf.length && crypto.timingSafeEqual(sigBuf, expBuf);
       } catch {
         isValid = false;
       }
@@ -224,23 +261,30 @@ export async function POST(req: NextRequest) {
       }
 
       const event = JSON.parse(rawBody);
-      if (event.event === 'charge.success') {
+      const supabase = getAdminSupabase();
+      if (event.event === 'charge.success' && supabase) {
         const data = event.data;
         const reference = data.reference;
-        const amount = data.amount / 100;
-        const currency = data.currency || 'XOF';
+        const amount = Math.round(Number(data.amount || 0)) / 100;
+        const rawCur = String(data.currency || 'XOF').toUpperCase();
+        const currency: BillingCurrency = rawCur === 'EUR' || rawCur === 'USD' ? rawCur : 'XOF';
         const workspaceId = data.metadata?.workspace_id || data.metadata?.workspaceId;
+        const rawPlan = String(data.metadata?.plan || 'pro').toLowerCase();
 
-        if (isUuid(workspaceId)) {
-          await recordPaystackPayment({
-            reference,
-            plan: data.metadata?.plan || 'pro',
-            amount,
-            currency,
-            provider: data.channel || 'card',
-            phoneNumber: data.customer?.phone,
-            workspaceId,
-          });
+        if (isUuid(workspaceId) && isPaidPlanId(rawPlan)) {
+          const expectedPrice = getServerPlanPrice(rawPlan, currency);
+          if (amount >= expectedPrice) {
+            await recordSubscriptionPayment({
+              supabase,
+              reference,
+              plan: rawPlan,
+              amount,
+              currency,
+              provider: data.metadata?.provider || data.channel || 'card',
+              phoneNumber: data.customer?.phone,
+              workspaceId,
+            });
+          }
         }
       }
 
@@ -250,7 +294,10 @@ export async function POST(req: NextRequest) {
     // Direct Authenticated Verification Mode
     const user = await requireUser(req);
     const ip = getClientIp(req);
-    const rateLimit = checkRateLimit(`paystack_verify_post:${user.id}:${ip}`, { maxTokens: 10, refillRate: 1 });
+    const rateLimit = checkRateLimit(`paystack_verify_post:${user.id}:${ip}`, {
+      maxTokens: 10,
+      refillRate: 1,
+    });
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Rate limit exceeded', retryAfter: rateLimit.retryAfter },
@@ -275,21 +322,47 @@ export async function POST(req: NextRequest) {
 
     await requireWorkspaceRole(user.id, parsed.data.workspaceId, ['super_admin', 'admin'], user.role);
 
-    await recordPaystackPayment({
+    const verification = await verifyPaystackReference(parsed.data.reference);
+    if (!verification.ok) {
+      return NextResponse.json(
+        { success: false, error: verification.error || 'Transaction Paystack non confirmée.' },
+        { status: 400 }
+      );
+    }
+
+    const effectiveCurrency = verification.currency || parsed.data.currency;
+    const expectedPrice = getServerPlanPrice(parsed.data.plan, effectiveCurrency);
+    const paidAmount = verification.amountMajor || 0;
+    if (paidAmount < expectedPrice) {
+      return NextResponse.json(
+        { success: false, error: 'Montant payé inférieur au tarif de la formule sélectionnée.' },
+        { status: 400 }
+      );
+    }
+
+    const supabase = getAdminSupabase();
+    if (!supabase) {
+      throw new ApiError('DATABASE_UNAVAILABLE', 'Database unreachable', 503);
+    }
+
+    await recordSubscriptionPayment({
+      supabase,
       reference: parsed.data.reference,
       plan: parsed.data.plan,
-      amount: parsed.data.amount,
-      currency: parsed.data.currency,
+      amount: paidAmount,
+      currency: effectiveCurrency,
       provider: parsed.data.provider,
       phoneNumber: parsed.data.phoneNumber,
       workspaceId: parsed.data.workspaceId,
+      providerRef: verification.providerRef,
     });
 
     return NextResponse.json({
       success: true,
       reference: parsed.data.reference,
       status: 'successful',
-      message: `Paiement Paystack (${parsed.data.amount.toLocaleString()} ${parsed.data.currency}) confirmé !`,
+      plan: parsed.data.plan,
+      message: `Paiement Paystack (${paidAmount.toLocaleString()} ${effectiveCurrency}) confirmé !`,
     });
   } catch (err) {
     return handleApiError(err);

@@ -2,9 +2,10 @@
 
 export const dynamic = 'force-dynamic';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { LegalModal } from '@/components/LegalModals';
 import { getRoleCapabilities, normalizeRole, ROLE_LABELS, UserRole } from '@/lib/permissions';
+import { BillingCurrency, PAID_PLANS, PLAN_CATALOG, PlanId } from '@/lib/plans';
 import {
   CreditCard,
   CheckCircle2,
@@ -15,88 +16,40 @@ import {
   ArrowRight,
   Loader2,
   Lock,
-  Globe2,
   Mail,
+  AlertCircle,
+  Receipt,
+  CalendarClock,
+  Crown,
 } from 'lucide-react';
 
-interface PlanPrice {
-  amount: number;
-  symbol: string;
-  period: string;
+interface UsageMetric {
+  current: number;
+  limit: number | null;
 }
 
-interface Plan {
+interface SubscriptionInfo {
   id: string;
-  name: string;
-  badge: string;
-  description: string;
-  price: Record<string, PlanPrice>;
-  features: string[];
-  popular: boolean;
+  plan: string;
+  status: string;
+  currency: string;
+  amount: number;
+  billing_cycle: string;
+  expires_at?: string;
+  isExpired?: boolean;
 }
 
-const PLANS: Plan[] = [
-  {
-    id: 'starter',
-    name: 'Starter Solo',
-    badge: 'Idéal Débutant & Créateur',
-    description: 'Pour les indépendants et créateurs gérant jusqu\'à 3 réseaux sociaux.',
-    price: {
-      XOF: { amount: 5000, symbol: 'FCFA', period: '/mois' },
-      EUR: { amount: 9, symbol: '€', period: '/mois' },
-      USD: { amount: 10, symbol: '$', period: '/mois' },
-    },
-    features: [
-      'Jusqu\'à 3 comptes sociaux connectés',
-      'Planificateur & Calendrier mensuel interactif',
-      'Génération de légendes IA Gemini (50/mois)',
-      'Boîte de réception unifiée (DMs & Commentaires)',
-      '1 Pulse Page (Link-in-bio dynamique)',
-    ],
-    popular: false,
-  },
-  {
-    id: 'pro',
-    name: 'Pro Community Manager',
-    badge: 'Le Plus Populaire 🔥',
-    description: 'Pour les CMs et PME cherchant à développer une audience engagée.',
-    price: {
-      XOF: { amount: 15000, symbol: 'FCFA', period: '/mois' },
-      EUR: { amount: 25, symbol: '€', period: '/mois' },
-      USD: { amount: 28, symbol: '$', period: '/mois' },
-    },
-    features: [
-      'Jusqu\'à 10 comptes sociaux connectés',
-      'Publications illimitées & Carrousels HD',
-      'Réponses intelligentes IA Gemini illimitées',
-      'Social Listening & Veille de réputation de marque',
-      'Hub complet de gestion des avis clients (Google, Yelp)',
-      'Pulse Pages illimitées avec thèmes avancés',
-      'Export de rapports d\'audience & Analytics PDF',
-    ],
-    popular: true,
-  },
-  {
-    id: 'agency',
-    name: 'Agence & Entreprise',
-    badge: 'Multi-Équipes & Haute Performance',
-    description: 'Pour les agences digitales gérant plusieurs marques et clients.',
-    price: {
-      XOF: { amount: 35000, symbol: 'FCFA', period: '/mois' },
-      EUR: { amount: 55, symbol: '€', period: '/mois' },
-      USD: { amount: 60, symbol: '$', period: '/mois' },
-    },
-    features: [
-      'Comptes sociaux illimités',
-      'Gestion multi-espaces de travail & Rôles d\'équipe',
-      'Workflow d\'approbation client avant publication',
-      'IA Gemini 2.0 Flash personnalisée au ton de marque',
-      'Support prioritaire WhatsApp & Mobile Money dédié',
-      'Accès API développeur & Webhooks en temps réel',
-    ],
-    popular: false,
-  },
-];
+interface TransactionItem {
+  id: string;
+  provider: string;
+  currency: string;
+  amount: number;
+  plan: string;
+  status: string;
+  transaction_ref: string;
+  created_at: string;
+  verified_at?: string;
+}
 
 const PROVIDERS = [
   { id: 'orange_money', name: 'Orange Money', icon: '🟠', code: 'CI', hint: 'Prompt USSD #144#' },
@@ -107,9 +60,9 @@ const PROVIDERS = [
 ];
 
 export default function BillingPage() {
-  const [currency, setCurrency] = useState<'XOF' | 'EUR' | 'USD'>('XOF');
+  const [currency, setCurrency] = useState<BillingCurrency>('XOF');
   const [selectedPlan, setSelectedPlan] = useState<string>('pro');
-  const [selectedProvider, setSelectedProvider] = useState<string>('orange_money');
+  const [selectedProvider, setSelectedProvider] = useState<string>('wave');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [billingEmail, setBillingEmail] = useState('');
   const [loading, setLoading] = useState(false);
@@ -118,6 +71,22 @@ export default function BillingPage() {
   const [userRole, setUserRole] = useState<UserRole>('client');
   const [isLifetimeFree, setIsLifetimeFree] = useState<boolean>(false);
   const [legalModalType, setLegalModalType] = useState<'rgpd' | 'cgu' | null>(null);
+
+  // Real subscription & quota status from /api/billing/subscription
+  const [currentPlan, setCurrentPlan] = useState<PlanId>('free');
+  const [subscription, setSubscription] = useState<SubscriptionInfo | null>(null);
+  const [usage, setUsage] = useState<{
+    socialAccounts: UsageMetric;
+    pulsePages: UsageMetric;
+    teamMembers: UsageMetric;
+    monthlyPosts: UsageMetric;
+  } | null>(null);
+  const [transactions, setTransactions] = useState<TransactionItem[]>([]);
+  const [pageBanner, setPageBanner] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
   const [paymentResult, setPaymentResult] = useState<{
     success: boolean;
     message: string;
@@ -125,8 +94,26 @@ export default function BillingPage() {
     ref?: string;
   } | null>(null);
 
-  const activePlanObj = PLANS.find((p) => p.id === selectedPlan) || PLANS[1];
+  const activePlanObj = PAID_PLANS.find((p) => p.id === selectedPlan) || PAID_PLANS[1];
   const activePrice = activePlanObj.price[currency];
+
+  const loadSubscriptionState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/billing/subscription', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.success) {
+        if (data.plan) setCurrentPlan(data.plan);
+        if (data.subscription !== undefined) setSubscription(data.subscription);
+        if (data.usage) setUsage(data.usage);
+        if (Array.isArray(data.transactions)) setTransactions(data.transactions);
+        if (data.workspaceId) setWorkspaceId(data.workspaceId);
+        if (typeof data.isLifetimeFree === 'boolean') setIsLifetimeFree(data.isLifetimeFree);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -137,6 +124,31 @@ export default function BillingPage() {
       }
     } catch {
       // ignore
+    }
+
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      const paymentStatus = sp.get('payment');
+      const paidPlan = sp.get('plan');
+      const ref = sp.get('ref');
+      const amount = sp.get('amount');
+      const cur = sp.get('currency');
+      const reason = sp.get('reason');
+
+      if (paymentStatus === 'success') {
+        const planLabel = paidPlan ? PLAN_CATALOG[paidPlan as PlanId]?.name || paidPlan.toUpperCase() : 'PRO';
+        setPageBanner({
+          type: 'success',
+          message: `Paiement confirmé (${amount ? `${Number(amount).toLocaleString('fr-FR')} ${cur || 'XOF'}` : 'Validé'}) ! Votre formule ${planLabel} est maintenant active${ref ? ` (Réf : ${ref})` : ''}.`,
+        });
+        window.history.replaceState({}, '', '/billing');
+      } else if (paymentStatus === 'failed') {
+        setPageBanner({
+          type: 'error',
+          message: `Le paiement n'a pas été confirmé (${reason || 'annulé ou refusé'}). Aucun montant n'a été facturé sur votre abonnement.`,
+        });
+        window.history.replaceState({}, '', '/billing');
+      }
     }
 
     fetch('/api/auth/me', { cache: 'no-store' })
@@ -152,21 +164,25 @@ export default function BillingPage() {
       })
       .catch(() => {});
 
+    loadSubscriptionState();
+
     const handlePaystackMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       if (event.data?.type === 'PAYSTACK_PAYMENT_SUCCESS') {
         setPaymentResult({
           success: true,
           message: `Paiement Paystack (${Number(event.data.amount || activePrice.amount).toLocaleString('fr-FR')} ${event.data.currency || currency}) validé ! Votre abonnement PulseSocial est actif.`,
-          instruction: 'Transaction certifiée via le guichet officiel Paystack Côte d’Ivoire.',
+          instruction: 'Transaction certifiée via le guichet officiel Paystack.',
           ref: event.data.reference,
         });
         setLoading(false);
+        loadSubscriptionState();
       }
     };
 
     window.addEventListener('message', handlePaystackMessage);
     return () => window.removeEventListener('message', handlePaystackMessage);
-  }, [activePrice.amount, currency]);
+  }, [activePrice.amount, currency, loadSubscriptionState]);
 
   const handleOpenCheckout = (planId: string) => {
     setSelectedPlan(planId);
@@ -205,48 +221,64 @@ export default function BillingPage() {
         throw new Error(data.error || 'Erreur lors de l’initialisation Paystack');
       }
 
-      const width = 540;
-      const height = 720;
-      const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
-      const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
-
-      const popup = window.open(
-        data.authorization_url,
-        'PaystackCheckoutPopup',
-        `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=yes,status=yes`
-      );
-
-      if (!popup) {
-        window.location.href = data.authorization_url;
-        return;
-      }
-
-      const timer = setInterval(() => {
-        try {
-          if (popup.closed) {
-            clearInterval(timer);
-            setLoading(false);
-          }
-        } catch {
-          // ignore cross-origin COOP check errors
-        }
-      }, 600);
+      // Direct browser redirect to Paystack Checkout so callback cleanly returns to /billing?payment=success
+      window.location.href = data.authorization_url;
     } catch (err: unknown) {
       setPaymentResult({
         success: false,
-        message: err instanceof Error ? err.message : 'Échec de l’ouverture Paystack',
+        message: err instanceof Error ? err.message : 'Échec de l’initialisation Paystack',
       });
       setLoading(false);
     }
   };
 
+  const currentPlanDef = PLAN_CATALOG[currentPlan] || PLAN_CATALOG.free;
+  const planRank: Record<PlanId, number> = { free: 0, starter: 1, pro: 2, agency: 3 };
+
+  const usageBars: Array<{ label: string; metric: UsageMetric }> = usage
+    ? [
+        { label: 'Comptes sociaux', metric: usage.socialAccounts },
+        { label: 'Pulse Pages', metric: usage.pulsePages },
+        { label: "Membres d'équipe", metric: usage.teamMembers },
+        { label: 'Posts ce mois', metric: usage.monthlyPosts },
+      ]
+    : [];
+
   return (
-    <div className="space-y-10 max-w-7xl mx-auto pb-16">
+    <div className="space-y-8 max-w-7xl mx-auto pb-16">
+      {/* Payment Return Banner */}
+      {pageBanner && (
+        <div
+          role={pageBanner.type === 'error' ? 'alert' : 'status'}
+          className={`p-4 rounded-2xl border flex items-center justify-between gap-3 text-xs font-semibold shadow-sm ${
+            pageBanner.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {pageBanner.type === 'success' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            )}
+            <span>{pageBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPageBanner(null)}
+            className="text-slate-500 hover:text-slate-800 px-2 py-1 cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       {/* Header */}
       <div className="text-center max-w-3xl mx-auto space-y-4 pt-4">
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-violet-950/60 border border-violet-800/40 text-violet-300 text-xs font-semibold shadow-inner">
           <Zap className="w-3.5 h-3.5 text-violet-400 fill-violet-400" />
-          <span>Abonnements & Monétisation PulseSocial</span>
+          <span>Abonnements &amp; Monétisation PulseSocial</span>
         </div>
 
         <h1 className="text-3xl sm:text-5xl font-black font-fredoka text-[#1E1B4B] tracking-tight">
@@ -257,15 +289,15 @@ export default function BillingPage() {
         </h1>
 
         <p className="text-sm text-slate-600 font-medium font-jakarta leading-relaxed">
-          Activez votre abonnement en direct avec Orange Money, MTN MoMo, Wave ou Carte Bancaire. 
-          Les devises s&apos;adaptent automatiquement à vos clients.
+          Débloquez plus de réseaux sociaux, de pages bio, d&apos;équipes et l&apos;IA Gemini 3.5 Flash Lite illimitée en direct via Orange Money, MTN MoMo, Wave, Moov ou Carte Bancaire.
         </p>
 
         {/* Currency Switcher */}
         <div className="inline-flex items-center p-1 rounded-2xl bg-white border border-violet-100 shadow-sm font-jakarta">
           <button
+            type="button"
             onClick={() => setCurrency('XOF')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               currency === 'XOF'
                 ? 'bg-[#7C3AED] text-white shadow-md shadow-violet-600/25'
                 : 'text-slate-600 hover:text-[#1E1B4B]'
@@ -274,8 +306,9 @@ export default function BillingPage() {
             🇨🇮 FCFA (XOF)
           </button>
           <button
+            type="button"
             onClick={() => setCurrency('EUR')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               currency === 'EUR'
                 ? 'bg-[#7C3AED] text-white shadow-md shadow-violet-600/25'
                 : 'text-slate-600 hover:text-[#1E1B4B]'
@@ -284,8 +317,9 @@ export default function BillingPage() {
             🇪🇺 Euros (€)
           </button>
           <button
+            type="button"
             onClick={() => setCurrency('USD')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
               currency === 'USD'
                 ? 'bg-[#7C3AED] text-white shadow-md shadow-violet-600/25'
                 : 'text-slate-600 hover:text-[#1E1B4B]'
@@ -297,24 +331,34 @@ export default function BillingPage() {
       </div>
 
       {/* Pricing Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8 pt-4">
-        {PLANS.map((plan) => {
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8 pt-2">
+        {PAID_PLANS.map((plan) => {
           const priceObj = plan.price[currency];
           const isPop = plan.popular;
+          const isCurrent = currentPlan === plan.id;
+          const isUpgrade = planRank[plan.id] > planRank[currentPlan];
 
           return (
             <div
               key={plan.id}
               className={`rounded-3xl p-6 sm:p-8 flex flex-col justify-between transition-all duration-300 relative ${
-                isPop
-                  ? 'bg-white border-2 border-[#7C3AED] shadow-xl shadow-violet-500/10 scale-[1.02]'
-                  : 'bg-white border border-violet-100/90 shadow-sm hover:border-violet-200'
+                isCurrent
+                  ? 'bg-white border-2 border-emerald-500 shadow-xl shadow-emerald-500/10'
+                  : isPop
+                    ? 'bg-white border-2 border-[#7C3AED] shadow-xl shadow-violet-500/10 scale-[1.02]'
+                    : 'bg-white border border-violet-100/90 shadow-sm hover:border-violet-200'
               }`}
             >
-              {isPop && (
-                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-gradient-to-r from-[#FF4D6D] to-[#7C3AED] text-white text-[11px] font-extrabold font-fredoka uppercase tracking-wider shadow-lg shadow-violet-600/30 whitespace-nowrap inline-flex items-center gap-1">
-                  {plan.badge}
+              {isCurrent ? (
+                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold font-fredoka uppercase tracking-wider shadow-lg whitespace-nowrap inline-flex items-center gap-1">
+                  <Crown className="w-3.5 h-3.5" /> Formule Actuelle
                 </div>
+              ) : (
+                isPop && (
+                  <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-4 py-1 rounded-full bg-gradient-to-r from-[#FF4D6D] to-[#7C3AED] text-white text-[11px] font-extrabold font-fredoka uppercase tracking-wider shadow-lg shadow-violet-600/30 whitespace-nowrap inline-flex items-center gap-1">
+                    {plan.badge}
+                  </div>
+                )
               )}
 
               <div>
@@ -351,14 +395,23 @@ export default function BillingPage() {
 
               {getRoleCapabilities(userRole).canSubscribeOrPayBilling ? (
                 <button
+                  type="button"
                   onClick={() => handleOpenCheckout(plan.id)}
                   className={`w-full py-3.5 px-4 rounded-2xl text-xs font-bold font-jakarta flex items-center justify-center gap-2 transition-all active:scale-95 cursor-pointer ${
-                    isPop
-                      ? 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-xl shadow-violet-600/25'
-                      : 'bg-violet-50 hover:bg-violet-100 text-[#7C3AED] border border-violet-200/60'
+                    isCurrent
+                      ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                      : isPop
+                        ? 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-xl shadow-violet-600/25'
+                        : 'bg-violet-50 hover:bg-violet-100 text-[#7C3AED] border border-violet-200/60'
                   }`}
                 >
-                  <span>Choisir la formule {plan.name}</span>
+                  <span>
+                    {isCurrent
+                      ? 'Renouveler 30 jours'
+                      : isUpgrade
+                        ? `Passer à ${plan.name}`
+                        : `Choisir ${plan.name}`}
+                  </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               ) : (
@@ -371,7 +424,7 @@ export default function BillingPage() {
         })}
       </div>
 
-      {/* Role-Conditioned Subscription Status Banner (Never show privileged admin banner to non-admins) */}
+      {/* Live Subscription Status & Quota Bars */}
       {userRole === 'super_admin' || (userRole === 'admin' && isLifetimeFree) ? (
         <div className="p-6 rounded-3xl bg-white border border-violet-100 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4 font-jakarta">
           <div className="flex items-center gap-3">
@@ -390,25 +443,124 @@ export default function BillingPage() {
           </span>
         </div>
       ) : (
-        <div className="p-6 rounded-3xl bg-white border border-violet-100 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4 font-jakarta">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-violet-50 border border-violet-200 text-[#7C3AED] flex items-center justify-center shrink-0">
-              <CreditCard className="w-6 h-6" />
+        <div className="p-6 rounded-3xl bg-white border border-violet-100 shadow-sm space-y-5 font-jakarta">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-violet-50 border border-violet-200 text-[#7C3AED] flex items-center justify-center shrink-0">
+                <CreditCard className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold font-fredoka text-[#1E1B4B]">
+                  Formule active : {currentPlanDef.name}
+                </h3>
+                <p className="text-xs text-slate-600 font-jakarta">
+                  {subscription?.expires_at && !subscription.isExpired ? (
+                    <span className="inline-flex items-center gap-1">
+                      <CalendarClock className="w-3.5 h-3.5 text-emerald-600" />
+                      Valable jusqu&apos;au{' '}
+                      <strong>{new Date(subscription.expires_at).toLocaleDateString('fr-FR')}</strong>
+                    </span>
+                  ) : (
+                    'Souscrivez à une offre Starter, Pro ou Agence ci-dessus pour débloquer plus de comptes, pages et crédits IA.'
+                  )}
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-sm font-bold font-fredoka text-[#1E1B4B]">
-                Statut de votre Espace : Formule Découverte / Essai
-              </h3>
-              <p className="text-xs text-slate-600 font-jakarta">
-                {getRoleCapabilities(userRole).canSubscribeOrPayBilling
-                  ? 'Sélectionnez une formule ci-dessus pour activer votre abonnement via Mobile Money (Wave, Orange, MTN, Moov) ou Carte Bancaire.'
-                  : 'Seul le propriétaire ou administrateur de cet espace peut modifier ou résilier le forfait actif.'}
-              </p>
-            </div>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-bold font-jakarta border ${
+                currentPlan === 'free'
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+              }`}
+            >
+              {currentPlan === 'free' ? 'Gratuit (Limité)' : `${currentPlanDef.name} • Actif`}
+            </span>
           </div>
-          <span className="px-3 py-1 rounded-full bg-violet-50 border border-violet-200 text-[#7C3AED] text-xs font-bold font-jakarta">
-            {ROLE_LABELS[userRole]}
-          </span>
+
+          {usageBars.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+              {usageBars.map(({ label, metric }) => {
+                const limit = metric.limit;
+                const pct =
+                  limit === null ? 100 : Math.min(100, Math.round((metric.current / Math.max(1, limit)) * 100));
+                const reached = limit !== null && metric.current >= limit;
+                return (
+                  <div key={label} className="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700">{label}</span>
+                      <span className={`font-bold ${reached ? 'text-rose-600' : 'text-[#1E1B4B]'}`}>
+                        {metric.current} / {limit === null ? '∞' : limit}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          limit === null
+                            ? 'bg-emerald-500'
+                            : reached
+                              ? 'bg-rose-500'
+                              : 'bg-[#7C3AED]'
+                        }`}
+                        style={{ width: `${limit === null ? 35 : pct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Payment History Table */}
+      {transactions.length > 0 && (
+        <div className="p-6 rounded-3xl bg-white border border-violet-100 shadow-sm space-y-4 font-jakarta">
+          <div className="flex items-center gap-2">
+            <Receipt className="w-4 h-4 text-[#7C3AED]" />
+            <h3 className="text-sm font-bold font-fredoka text-[#1E1B4B]">
+              Historique des paiements &amp; factures
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-2 pr-4 font-semibold">Référence</th>
+                  <th className="py-2 pr-4 font-semibold">Formule</th>
+                  <th className="py-2 pr-4 font-semibold">Moyen</th>
+                  <th className="py-2 pr-4 font-semibold">Montant</th>
+                  <th className="py-2 pr-4 font-semibold">Statut</th>
+                  <th className="py-2 font-semibold">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {transactions.map((tx) => (
+                  <tr key={tx.id}>
+                    <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-700">{tx.transaction_ref}</td>
+                    <td className="py-2.5 pr-4 font-bold uppercase text-[#1E1B4B]">{tx.plan}</td>
+                    <td className="py-2.5 pr-4 text-slate-600">{tx.provider}</td>
+                    <td className="py-2.5 pr-4 font-semibold text-slate-800">
+                      {Number(tx.amount).toLocaleString('fr-FR')} {tx.currency}
+                    </td>
+                    <td className="py-2.5 pr-4">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          tx.status === 'successful'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                        }`}
+                      >
+                        {tx.status === 'successful' ? 'Payé' : 'En attente'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 text-slate-500">
+                      {new Date(tx.verified_at || tx.created_at).toLocaleDateString('fr-FR')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -427,8 +579,9 @@ export default function BillingPage() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setCheckoutModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center text-xs"
+                className="w-8 h-8 rounded-full bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center text-xs cursor-pointer"
               >
                 ✕
               </button>
@@ -459,8 +612,9 @@ export default function BillingPage() {
                 )}
 
                 <button
+                  type="button"
                   onClick={() => setCheckoutModalOpen(false)}
-                  className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-all"
+                  className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-all cursor-pointer"
                 >
                   Fermer
                 </button>
@@ -469,7 +623,7 @@ export default function BillingPage() {
               <form onSubmit={handleProcessPayment} className="space-y-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-2">
-                    Moyen de Paiement Mobile Money & Carte
+                    Moyen de Paiement Mobile Money &amp; Carte
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     {PROVIDERS.map((prov) => (
@@ -477,7 +631,7 @@ export default function BillingPage() {
                         key={prov.id}
                         type="button"
                         onClick={() => setSelectedProvider(prov.id)}
-                        className={`p-3 rounded-2xl border text-left flex items-center gap-2.5 transition-all ${
+                        className={`p-3 rounded-2xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
                           selectedProvider === prov.id
                             ? 'bg-violet-950/60 border-violet-500 text-white shadow-md shadow-violet-950'
                             : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:bg-slate-900'
@@ -532,7 +686,7 @@ export default function BillingPage() {
                       />
                     </div>
                     <p className="text-[10px] text-slate-500 mt-1">
-                      Un prompt de confirmation USSD sécurisé sera transmis à votre téléphone.
+                      Un prompt de confirmation Paystack Mobile Money sera déclenché pour ce numéro.
                     </p>
                   </div>
                 )}
@@ -546,7 +700,7 @@ export default function BillingPage() {
                     {loading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Génération de la transaction...</span>
+                        <span>Redirection vers Paystack...</span>
                       </>
                     ) : (
                       <>
@@ -567,7 +721,7 @@ export default function BillingPage() {
                     onClick={() => setLegalModalType('cgu')}
                     className="hover:underline hover:text-slate-300 cursor-pointer"
                   >
-                    Conditions & Mobile Money (FCFA)
+                    Conditions &amp; Mobile Money (FCFA)
                   </button>
                   <span>•</span>
                   <button
@@ -595,7 +749,7 @@ export default function BillingPage() {
             onClick={() => setLegalModalType('cgu')}
             className="hover:underline hover:text-violet-400 cursor-pointer"
           >
-            CGU & Mentions Légales Mobile Money
+            CGU &amp; Mentions Légales Mobile Money
           </button>
           <span>•</span>
           <button
@@ -603,7 +757,7 @@ export default function BillingPage() {
             onClick={() => setLegalModalType('rgpd')}
             className="hover:underline hover:text-violet-400 cursor-pointer"
           >
-            Politique de Confidentialité & RGPD
+            Politique de Confidentialité &amp; RGPD
           </button>
         </div>
       </div>

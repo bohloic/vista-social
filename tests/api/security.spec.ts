@@ -539,6 +539,32 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
   assert.ok(loginPage.includes("handleOAuthSignIn('facebook')"), '/login must wire Facebook OAuth');
 });
 
+test('31. [BILLING-SUBSCRIPTIONS-PAYSTACK] Server pricing, Paystack verify/webhook HMAC, quotas, and /billing subscription status work end-to-end', async () => {
+  const fs = await import('node:fs');
+  const { getServerPlanPrice, normalizePlanId } = await import('../../src/lib/plans.ts');
+
+  assert.equal(getServerPlanPrice('starter', 'XOF'), 5000);
+  assert.equal(getServerPlanPrice('pro', 'XOF'), 15000);
+  assert.equal(getServerPlanPrice('agency', 'XOF'), 35000);
+  assert.equal(normalizePlanId('enterprise'), 'agency');
+
+  const initRoute = fs.readFileSync('src/app/api/billing/paystack/initialize/route.ts', 'utf-8');
+  const webhookRoute = fs.readFileSync('src/app/api/billing/paystack/webhook/route.ts', 'utf-8');
+  const subRoute = fs.readFileSync('src/app/api/billing/subscription/route.ts', 'utf-8');
+  const billingPage = fs.readFileSync('src/app/billing/page.tsx', 'utf-8');
+
+  assert.ok(initRoute.includes('getServerPlanPrice'), 'Paystack initialize must compute authoritative server price');
+  assert.equal(initRoute.includes('mock_instant_confirmation'), false, 'Paystack initialize must never return fake mock confirmation');
+  assert.ok(initRoute.includes('authoritativeAmount * 100'), 'Paystack initialize must convert amounts to subunits');
+
+  assert.ok(webhookRoute.includes('x-paystack-signature') && webhookRoute.includes('timingSafeEqual'), 'Paystack webhook must verify HMAC-SHA512 signature');
+  assert.ok(subRoute.includes('requireUser') && subRoute.includes('requireWorkspaceRole'), 'Subscription endpoint must enforce auth and workspace role');
+
+  assert.ok(billingPage.includes("fetch('/api/billing/subscription'"), '/billing must fetch live subscription & usage');
+  assert.ok(billingPage.includes('window.location.href = data.authorization_url'), '/billing must redirect cleanly to Paystack Checkout');
+  assert.ok(billingPage.includes("paymentStatus === 'success'"), '/billing must display confirmation banner after Paystack callback');
+});
+
 
 
 

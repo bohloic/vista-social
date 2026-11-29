@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, requireWorkspaceRole, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { checkWorkspaceQuota } from '@/lib/plans';
 import {
   ComposioApiError,
   buildComposioCallbackUrl,
@@ -79,6 +81,41 @@ export async function POST(req: NextRequest) {
         { success: false, error: `Réseau ou toolkit non supporté : ${targetInput}` },
         { status: 400 }
       );
+    }
+
+    // Enforce plan quota only when adding a net-new social account (allow re-connecting existing ones)
+    if (workspaceId && isUuid(workspaceId)) {
+      const supabase = getAdminSupabase();
+      if (supabase) {
+        const { data: existingPlatformAcc } = await supabase
+          .from('social_accounts')
+          .select('id')
+          .eq('workspace_id', workspaceId)
+          .eq('platform', normalized.platform)
+          .limit(1)
+          .maybeSingle();
+
+        if (!existingPlatformAcc) {
+          const quota = await checkWorkspaceQuota({
+            supabase,
+            workspaceId,
+            resource: 'social_accounts',
+            isLifetimeFree: user.isLifetimeFree,
+            role: user.role,
+          });
+          if (!quota.allowed) {
+            return NextResponse.json(
+              {
+                success: false,
+                code: 'PLAN_LIMIT_REACHED',
+                error: quota.message,
+                upgradeUrl: quota.upgradeUrl,
+              },
+              { status: 402 }
+            );
+          }
+        }
+      }
     }
 
     const origin = resolveAppOrigin(req);
