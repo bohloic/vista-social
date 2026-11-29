@@ -74,7 +74,6 @@ async function callGeminiDirect(payload: Record<string, unknown>): Promise<{
       ...(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL.trim()] : []),
       'gemini-3.5-flash-lite',
       'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
     ])
   );
   let lastStatus = 502;

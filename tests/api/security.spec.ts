@@ -532,7 +532,7 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
   const oauthHelper = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
 
   assert.ok(geminiSrc.includes('gemini-3.5-flash-lite'), 'Gemini client must use gemini-3.5-flash-lite');
-  assert.equal(/gemini-2\.0-flash-lite|gemini-2\.0-flash/.test(geminiSrc), false, 'Deprecated gemini-2.0 models must be removed');
+  assert.equal(/gemini-2\.0-flash-lite|gemini-2\.0-flash|gemini-2\.5-flash-lite/.test(geminiSrc), false, 'Deprecated Gemini Flash-Lite models must be removed');
 
   assert.ok(oauthRoute.includes('createServerClient'), '/api/auth/oauth must use @supabase/ssr createServerClient PKCE');
   assert.ok(oauthRoute.includes('isSupportedAuthProvider') && oauthHelper.includes("'google'") && oauthHelper.includes("'facebook'") && oauthHelper.includes("'apple'"), '/api/auth/oauth must support google, facebook, apple');
