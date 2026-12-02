@@ -18,6 +18,7 @@ import {
   ChevronRight,
   ChevronLeft,
   Trash2,
+  Pencil,
   Calendar,
   Flame,
   Copy,
@@ -72,6 +73,13 @@ export default function CRMPage() {
   const [newDealValue, setNewDealValue] = useState<number>(100000);
   const [newStatus, setNewStatus] = useState<CRMStage>('lead');
   const [newNotes, setNewNotes] = useState('');
+
+  // Edit Prospect Modal
+  const [editingProspect, setEditingProspect] = useState<CRMProspect | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDealValue, setEditDealValue] = useState<number>(0);
+  const [editStatus, setEditStatus] = useState<CRMStage>('lead');
+  const [editNotes, setEditNotes] = useState('');
 
   // Payment Link Generator Modal
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
@@ -220,6 +228,48 @@ export default function CRMPage() {
       }
     } catch {
       showToast('error', 'Erreur réseau lors de la suppression.');
+    }
+  };
+
+  // Edit Prospect
+  const openEditModal = (prospect: CRMProspect) => {
+    setEditingProspect(prospect);
+    setEditName(prospect.name || '');
+    setEditDealValue(Number(prospect.deal_value || 0));
+    setEditStatus(prospect.status);
+    setEditNotes(prospect.notes || '');
+  };
+
+  const handleUpdateProspect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProspect || !editName.trim() || submitting) return;
+
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/crm/prospects', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: editingProspect.id,
+          name: editName.trim(),
+          deal_value: Number(editDealValue) || 0,
+          status: editStatus,
+          notes: editNotes.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        await loadProspects();
+        window.dispatchEvent(new Event('crm-updated'));
+        setEditingProspect(null);
+        showToast('success', `✓ Prospect ${editName.trim()} mis à jour !`);
+      } else {
+        showToast('error', data.error || `Impossible de modifier (${res.status})`);
+      }
+    } catch {
+      showToast('error', 'Erreur réseau lors de la mise à jour du prospect.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -557,6 +607,14 @@ export default function CRMPage() {
                           </button>
                           <button
                             type="button"
+                            onClick={() => openEditModal(p)}
+                            title="Modifier ce prospect"
+                            className="p-1 rounded hover:bg-violet-500/20 hover:text-violet-300 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleDelete(p.id, p.name)}
                             title="Supprimer ce prospect"
                             className="p-1 rounded hover:bg-rose-500/20 hover:text-rose-300 transition-colors cursor-pointer"
@@ -801,6 +859,94 @@ export default function CRMPage() {
                 <span>{copiedLink ? 'Lien Copié !' : 'Copier le Lien'}</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT PROSPECT MODAL */}
+      {editingProspect && (
+        <div className="fixed inset-0 z-50 bg-[#1E1B4B]/50 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="w-full max-w-md bg-white border border-violet-100 rounded-3xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-violet-100">
+              <h3 className="font-bold font-fredoka text-sm text-[#1E1B4B] flex items-center gap-2">
+                <Pencil className="w-4 h-4 text-[#7C3AED]" />
+                Modifier {editingProspect.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingProspect(null)}
+                className="text-slate-400 hover:text-[#1E1B4B] text-xs cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdateProspect} className="space-y-3 text-xs">
+              <div>
+                <label className="text-[#1E1B4B] font-bold block mb-1">Nom / Entreprise :</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-violet-50/50 border border-violet-200 text-[#1E1B4B] focus:outline-none focus:border-[#7C3AED]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[#1E1B4B] font-bold block mb-1">Valeur Estimée (FCFA) :</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editDealValue}
+                    onChange={(e) => setEditDealValue(Number(e.target.value))}
+                    className="w-full p-2.5 rounded-xl bg-violet-50/50 border border-violet-200 text-[#1E1B4B] font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[#1E1B4B] font-bold block mb-1">Étape :</label>
+                  <select
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value as CRMStage)}
+                    className="w-full p-2.5 rounded-xl bg-violet-50/50 border border-violet-200 text-[#1E1B4B]"
+                  >
+                    <option value="lead">Nouveau Contact</option>
+                    <option value="contacted">Discussion en cours</option>
+                    <option value="proposal">Devis / Lien envoyé</option>
+                    <option value="won">Payé ✅</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[#1E1B4B] font-bold block mb-1">Notes :</label>
+                <textarea
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-violet-50/50 border border-violet-200 text-[#1E1B4B] focus:outline-none focus:border-[#7C3AED]"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-violet-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingProspect(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200 cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-xs font-bold shadow-md cursor-pointer"
+                >
+                  {submitting ? 'Mise à jour...' : 'Enregistrer'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

@@ -683,6 +683,41 @@ test('33. [RESEND-TRANSACTIONAL-EMAILS] Resend client enforces Idempotency-Key, 
   assert.ok(envExample.includes('RESEND_API_KEY=') && envExample.includes('EMAIL_FROM='), '.env.example must document RESEND_API_KEY and EMAIL_FROM');
 });
 
+test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admin overview enforces role, Pulse Pages supports DELETE, Voice panel monitors audio & Google direct callback validates CSRF', async () => {
+  const fs = await import('node:fs');
+  const teamRoute = fs.readFileSync('src/app/api/team/members/route.ts', 'utf-8');
+  const adminOverviewRoute = fs.readFileSync('src/app/api/admin/overview/route.ts', 'utf-8');
+  const pulsePagesRoute = fs.readFileSync('src/app/api/pulse-pages/route.ts', 'utf-8');
+  const googleCbRoute = fs.readFileSync('src/app/api/auth/google/callback/route.ts', 'utf-8');
+  const copilotPanel = fs.readFileSync('src/components/PulseAICopilotPanel.tsx', 'utf-8');
+
+  // 1. Team DELETE detaches user_profiles.workspace_id so removed members do not reappear
+  assert.ok(teamRoute.includes('workspace_id: null') && teamRoute.includes('fullName'), 'Team API must support fullName PATCH and workspace_id detachment on DELETE');
+
+  // 2. Super-Admin overview strict BFLA guard + zero credential leakage
+  assert.ok(adminOverviewRoute.includes("user.role !== 'super_admin'") && adminOverviewRoute.includes('403'), 'Admin overview API must block non-super_admin with 403');
+  assert.ok(
+    adminOverviewRoute.includes(".select('id, full_name, email, role, workspace_id, is_lifetime_free, created_at')") &&
+      !adminOverviewRoute.includes(".select('*')"),
+    'Admin overview API must strictly allowlist non-sensitive profile columns'
+  );
+
+  // 3. Pulse Pages DELETE handler with workspace scoping
+  assert.ok(pulsePagesRoute.includes('export async function DELETE') && pulsePagesRoute.includes(".eq('workspace_id', targetWsId)"), 'Pulse Pages API must implement DELETE with workspace scoping');
+
+  // 4. Direct branded Google OAuth callback verifies signed CSRF state & email_verified
+  assert.ok(googleCbRoute.includes("parsedState.purpose !== 'google_oauth_direct'") && googleCbRoute.includes('parsedState.csrf !== stateParam'), 'Google direct callback must enforce signed CSRF state');
+
+  // 5. Voice copilot panel provides mic selector, AnalyserNode VU-meter, stopListening & Terminer & Envoyer
+  assert.ok(
+    copilotPanel.includes('enumerateDevices') &&
+      copilotPanel.includes('createAnalyser') &&
+      copilotPanel.includes('stopListening') &&
+      copilotPanel.includes('Terminer &amp; Envoyer'),
+    'PulseAICopilotPanel must include mic selector, audio analyser VU-meter, and stopListening flush'
+  );
+});
+
 
 
 

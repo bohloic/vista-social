@@ -244,3 +244,71 @@ export async function POST(req: NextRequest) {
     return handleApiError(err);
   }
 }
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const user = await requireUser(req);
+    const ip = getClientIp(req);
+    const rateLimit = checkRateLimit(`pulse_pages_delete:${user.id}:${ip}`, {
+      maxTokens: 15,
+      refillRate: 1,
+    });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Rate limit exceeded', retryAfter: rateLimit.retryAfter },
+        { status: 429, headers: { 'Retry-After': String(rateLimit.retryAfter) } }
+      );
+    }
+
+    const { searchParams } = new URL(req.url);
+    const id = (searchParams.get('id') || '').trim();
+    if (!id || !UUID_REGEX.test(id)) {
+      throw new ApiError('VALIDATION_ERROR', 'Identifiant UUID de Pulse Page requis.', 422);
+    }
+
+    const supabase = getAdminSupabase();
+    if (!supabase) {
+      throw new ApiError('DATABASE_UNAVAILABLE', 'Base de données non accessible', 503);
+    }
+
+    let targetWsId = user.workspace_id || user.workspaceId;
+    if (!targetWsId || !UUID_REGEX.test(targetWsId)) {
+      const { data: firstWs } = await supabase.from('workspaces').select('id').limit(1).maybeSingle();
+      if (firstWs?.id) targetWsId = firstWs.id;
+    }
+
+    if (!targetWsId || !UUID_REGEX.test(targetWsId)) {
+      throw new ApiError('VALIDATION_ERROR', 'Aucun espace de travail valide associé à votre session', 422);
+    }
+
+    await requireWorkspaceRole(
+      user.id,
+      targetWsId,
+      ['super_admin', 'admin', 'manager', 'editor'],
+      user.role
+    );
+
+    const { data: deleted, error } = await supabase
+      .from('pulse_pages')
+      .delete()
+      .eq('id', id)
+      .eq('workspace_id', targetWsId)
+      .select('id')
+      .maybeSingle();
+
+    if (error) {
+      throw new ApiError('INTERNAL_ERROR', error.message, 500);
+    }
+    if (!deleted) {
+      throw new ApiError('NOT_FOUND', 'Pulse Page introuvable dans cet espace de travail', 404);
+    }
+
+    return NextResponse.json({
+      success: true,
+      deletedId: deleted.id,
+      message: 'Pulse Page supprimée avec succès.',
+    });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}

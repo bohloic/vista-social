@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
+import { createSignedSession } from '@/lib/auth-crypto';
 import { resolveAppOrigin, sanitizeNextPath } from '@/lib/composio';
 import {
   AuthOAuthProvider,
@@ -47,9 +49,55 @@ async function startOAuthFlow(
   safeNext: string,
   usePopup = false
 ): Promise<
-  | { ok: true; url: string; pendingCookies: CapturedCookie[]; oauthState: string }
+  | {
+      ok: true;
+      url: string;
+      pendingCookies: CapturedCookie[];
+      oauthState: string;
+      googleDirectState?: string;
+    }
   | { ok: false; code: string; error: string; status: number }
 > {
+  const origin = resolveAppOrigin(req);
+
+  // Use branded Direct Google OAuth when GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET are configured
+  // so Google's consent screen displays PulseSocial / app domain instead of supabase.co
+  const googleClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const googleClientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  if (provider === 'google' && googleClientId && googleClientSecret) {
+    const csrf = crypto.randomBytes(24).toString('hex');
+    const signedGoogleState = createSignedSession({
+      purpose: 'google_oauth_direct',
+      csrf,
+      next: safeNext,
+      popup: usePopup,
+      exp: Date.now() + 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: googleClientId,
+      redirect_uri: `${origin}/api/auth/google/callback`,
+      response_type: 'code',
+      scope: 'openid email profile',
+      access_type: 'online',
+      prompt: 'select_account',
+      state: csrf,
+    });
+
+    const oauthState = Buffer.from(
+      JSON.stringify({ provider: 'google', next: safeNext, popup: usePopup }),
+      'utf8'
+    ).toString('base64url');
+
+    return {
+      ok: true,
+      url: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+      pendingCookies: [],
+      oauthState,
+      googleDirectState: signedGoogleState,
+    };
+  }
+
   const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
   const supabaseAnonKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 
@@ -72,7 +120,6 @@ async function startOAuthFlow(
     };
   }
 
-  const origin = resolveAppOrigin(req);
   const redirectTo = `${origin}/api/auth/callback`;
   const oauthState = Buffer.from(
     JSON.stringify({ provider, next: safeNext, popup: usePopup }),
@@ -141,6 +188,15 @@ export async function GET(req: NextRequest) {
     sameSite: 'lax',
     maxAge: 600,
   });
+  if (result.googleDirectState) {
+    res.cookies.set('pulsesocial_google_oauth_state', result.googleDirectState, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      path: '/',
+      sameSite: 'lax',
+      maxAge: 600,
+    });
+  }
   return res;
 }
 
@@ -171,7 +227,7 @@ export async function POST(req: NextRequest) {
         success: true,
         url: result.url,
         provider: rawProvider,
-        mode: 'supabase_oauth_pkce',
+        mode: result.googleDirectState ? 'google_oauth_direct' : 'supabase_oauth_pkce',
       }),
       result.pendingCookies
     );
@@ -182,6 +238,15 @@ export async function POST(req: NextRequest) {
       sameSite: 'lax',
       maxAge: 600,
     });
+    if (result.googleDirectState) {
+      res.cookies.set('pulsesocial_google_oauth_state', result.googleDirectState, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        path: '/',
+        sameSite: 'lax',
+        maxAge: 600,
+      });
+    }
     return res;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Erreur OAuth';

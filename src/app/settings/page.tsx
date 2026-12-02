@@ -15,6 +15,8 @@ import {
   RefreshCw,
   Plus,
   Trash2,
+  Pencil,
+  Shield,
   Sparkles,
   Database,
   Lock,
@@ -128,12 +130,13 @@ export default function SettingsPage() {
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [userRole, setUserRole] = useState<UserRole>('client');
   const [currentUser, setCurrentUser] = useState<{
+    id: string;
     fullName: string;
     email: string;
     workspaceName: string;
-  }>({ fullName: 'Utilisateur', email: '', workspaceName: 'Mon Espace' });
+  }>({ id: '', fullName: 'Utilisateur', email: '', workspaceName: 'Mon Espace' });
   const [activeTab, setActiveTab] = useState<
-    'oauth' | 'tokens' | 'accounts' | 'team' | 'api' | 'profile' | 'security'
+    'oauth' | 'tokens' | 'accounts' | 'team' | 'supervision' | 'api' | 'profile' | 'security'
   >('profile');
   const [connectingPlatform, setConnectingPlatform] = useState<string | null>(null);
   const [connectMessage, setConnectMessage] = useState<string | null>(null);
@@ -159,10 +162,40 @@ export default function SettingsPage() {
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [teamLoading, setTeamLoading] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [inviteWorkspaceId, setInviteWorkspaceId] = useState<string | null>(null);
   const [inviteFullName, setInviteFullName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'super_admin' | 'admin' | 'manager' | 'editor' | 'client'>('editor');
   const [inviteLoading, setInviteLoading] = useState(false);
+
+  // Edit team member modal state
+  const [editingMember, setEditingMember] = useState<(TeamMember & { workspace_id?: string | null }) | null>(null);
+  const [editMemberName, setEditMemberName] = useState('');
+  const [editMemberRole, setEditMemberRole] = useState<'super_admin' | 'admin' | 'manager' | 'editor' | 'client'>('editor');
+  const [editMemberLoading, setEditMemberLoading] = useState(false);
+
+  // Super-Admin global overview state
+  const [adminOverviewLoading, setAdminOverviewLoading] = useState(false);
+  const [adminSearch, setAdminSearch] = useState('');
+  const [adminOverview, setAdminOverview] = useState<{
+    summary: {
+      totalWorkspaces: number;
+      totalUsers: number;
+      totalAdmins: number;
+      totalSuperAdmins: number;
+    };
+    workspaces: Array<{
+      id: string;
+      name: string;
+      slug: string;
+      plan: string;
+      created_at?: string;
+      adminsCount: number;
+      membersCount: number;
+      members: Array<TeamMember & { workspace_id?: string | null }>;
+    }>;
+    unassignedUsers: Array<TeamMember & { workspace_id?: string | null }>;
+  } | null>(null);
 
   // Real API Tokens form
   const [tokens, setTokens] = useState({
@@ -217,6 +250,28 @@ export default function SettingsPage() {
       console.warn('Failed to fetch team members');
     } finally {
       setTeamLoading(false);
+    }
+  };
+
+  // Fetch global Super-Admin overview across all workspaces & admins
+  const fetchAdminOverview = async () => {
+    setAdminOverviewLoading(true);
+    try {
+      const res = await fetch('/api/admin/overview', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          setAdminOverview({
+            summary: data.summary,
+            workspaces: data.workspaces || [],
+            unassignedUsers: data.unassignedUsers || [],
+          });
+        }
+      }
+    } catch {
+      console.warn('Failed to fetch super-admin overview');
+    } finally {
+      setAdminOverviewLoading(false);
     }
   };
 
@@ -333,6 +388,7 @@ export default function SettingsPage() {
           initialRole = normalizeRole(parsed.role);
           setUserRole(initialRole);
           setCurrentUser({
+            id: parsed.id || parsed.userId || '',
             fullName: parsed.fullName || 'Utilisateur',
             email: parsed.email || '',
             workspaceName: parsed.workspaceName || parsed.workspace?.name || 'Mon Espace',
@@ -387,6 +443,7 @@ export default function SettingsPage() {
           const r = normalizeRole(data.user.role);
           setUserRole(r);
           setCurrentUser({
+            id: data.user.id || '',
             fullName: data.user.fullName || 'Utilisateur',
             email: data.user.email || '',
             workspaceName: data.user.workspace?.name || 'Mon Espace',
@@ -394,6 +451,9 @@ export default function SettingsPage() {
           if (r === 'super_admin' || r === 'admin') {
             fetchAccounts();
             fetchTeamMembers();
+            if (r === 'super_admin') {
+              fetchAdminOverview();
+            }
             setActiveTab((prev) =>
               requestedUrlTab || (prev === 'profile' && initialRole === 'client' ? 'oauth' : prev)
             );
@@ -518,6 +578,7 @@ export default function SettingsPage() {
           fullName: inviteFullName.trim(),
           email: inviteEmail.trim(),
           role: inviteRole,
+          ...(inviteWorkspaceId ? { workspaceId: inviteWorkspaceId } : {}),
         }),
       });
 
@@ -525,9 +586,11 @@ export default function SettingsPage() {
       if (res.ok && data.success) {
         setConnectMessage(`✓ Invitation envoyée à ${inviteEmail}`);
         setInviteModalOpen(false);
+        setInviteWorkspaceId(null);
         setInviteFullName('');
         setInviteEmail('');
         fetchTeamMembers();
+        if (userRole === 'super_admin') fetchAdminOverview();
       } else {
         alert(data.error || 'Erreur lors de l\'invitation');
       }
@@ -539,17 +602,22 @@ export default function SettingsPage() {
   };
 
   // Update member role
-  const handleUpdateRole = async (userId: string, newRole: any) => {
+  const handleUpdateRole = async (userId: string, newRole: any, targetWorkspaceId?: string | null) => {
     try {
       const res = await fetch('/api/team/members', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, role: newRole }),
+        body: JSON.stringify({
+          userId,
+          role: newRole,
+          ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
+        }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        setConnectMessage('Rôle mis à jour avec succès.');
+        setConnectMessage('✓ Rôle mis à jour avec succès.');
         fetchTeamMembers();
+        if (userRole === 'super_admin') fetchAdminOverview();
       } else {
         alert(data.error || 'Impossible de mettre à jour le rôle');
       }
@@ -558,18 +626,63 @@ export default function SettingsPage() {
     }
   };
 
+  // Open Edit member modal
+  const openEditMemberModal = (member: TeamMember & { workspace_id?: string | null }) => {
+    setEditingMember(member);
+    setEditMemberName(member.full_name || '');
+    setEditMemberRole(member.role);
+  };
+
+  // Save edited member name + role
+  const handleSaveEditedMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingMember || !editMemberName.trim()) return;
+    setEditMemberLoading(true);
+    try {
+      const res = await fetch('/api/team/members', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: editingMember.id,
+          fullName: editMemberName.trim(),
+          role: editMemberRole,
+          ...(editingMember.workspace_id ? { workspaceId: editingMember.workspace_id } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ Collaborateur ${editMemberName.trim()} mis à jour.`);
+        setEditingMember(null);
+        fetchTeamMembers();
+        if (userRole === 'super_admin') fetchAdminOverview();
+      } else {
+        alert(data.error || 'Impossible de modifier ce membre');
+      }
+    } catch {
+      alert('Erreur réseau lors de la modification');
+    } finally {
+      setEditMemberLoading(false);
+    }
+  };
+
   // Remove member
-  const handleRemoveMember = async (userId: string, name: string) => {
+  const handleRemoveMember = async (
+    userId: string,
+    name: string,
+    targetWorkspaceId?: string | null
+  ) => {
     if (!confirm(`Voulez-vous vraiment retirer ${name} de l'espace de travail ?`)) return;
 
     try {
-      const res = await fetch(`/api/team/members?userId=${encodeURIComponent(userId)}`, {
+      const wsQuery = targetWorkspaceId ? `&workspaceId=${encodeURIComponent(targetWorkspaceId)}` : '';
+      const res = await fetch(`/api/team/members?userId=${encodeURIComponent(userId)}${wsQuery}`, {
         method: 'DELETE',
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        setConnectMessage(`Membre ${name} retiré.`);
+        setConnectMessage(`✓ Membre ${name} retiré.`);
         fetchTeamMembers();
+        if (userRole === 'super_admin') fetchAdminOverview();
       } else {
         alert(data.error || 'Impossible de retirer le membre');
       }
@@ -656,6 +769,24 @@ export default function SettingsPage() {
           >
             <Users className="w-4 h-4 shrink-0" />
             <span>Équipe ({teamMembers.length})</span>
+          </button>
+        )}
+
+        {userRole === 'super_admin' && (
+          <button
+            type="button"
+            data-testid="tab-supervision"
+            onClick={() => {
+              setActiveTab('supervision');
+              fetchAdminOverview();
+            }}
+            className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'supervision'
+                ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+                : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+              }`}
+          >
+            <Shield className="w-4 h-4 text-purple-600 shrink-0" />
+            <span>Supervision Globale</span>
           </button>
         )}
 
@@ -982,14 +1113,26 @@ export default function SettingsPage() {
                       )}
 
                       {!isSuperAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveMember(m.id, m.full_name)}
-                          className="text-slate-500 hover:text-red-400 p-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
-                          title="Retirer ce membre"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditMemberModal(m)}
+                            className="text-slate-400 hover:text-violet-300 p-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                            title="Modifier ce membre"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          {m.id !== currentUser.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMember(m.id, m.full_name)}
+                              className="text-slate-500 hover:text-red-400 p-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                              title="Retirer ce membre"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -1480,6 +1623,266 @@ export default function SettingsPage() {
         </div>
       )}
 
+      {/* TAB: SUPERVISION GLOBALE SUPER-ADMIN */}
+      {activeTab === 'supervision' && userRole === 'super_admin' && (
+        <div className="pulse-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+            <div>
+              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <Shield className="w-4 h-4 text-purple-600" />
+                Supervision Globale — Tous les Workspaces, Admins &amp; Équipes
+              </h3>
+              <p className="text-xs text-slate-500 font-medium">
+                Vue réservée au Super-Admin : consultez chaque entreprise inscrite, ses administrateurs et gérez leurs membres (CRUD complet).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fetchAdminOverview}
+              disabled={adminOverviewLoading}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${adminOverviewLoading ? 'animate-spin' : ''}`} />
+              <span>Actualiser</span>
+            </button>
+          </div>
+
+          {adminOverview?.summary && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3 rounded-2xl bg-violet-50 border border-violet-200">
+                <p className="text-[10px] font-bold uppercase text-violet-700">Workspaces</p>
+                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalWorkspaces}</p>
+              </div>
+              <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200">
+                <p className="text-[10px] font-bold uppercase text-indigo-700">Utilisateurs Totaux</p>
+                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalUsers}</p>
+              </div>
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
+                <p className="text-[10px] font-bold uppercase text-emerald-700">Admins PME</p>
+                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalAdmins}</p>
+              </div>
+              <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200">
+                <p className="text-[10px] font-bold uppercase text-purple-700">Super-Admins</p>
+                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalSuperAdmins}</p>
+              </div>
+            </div>
+          )}
+
+          <input
+            type="text"
+            value={adminSearch}
+            onChange={(e) => setAdminSearch(e.target.value)}
+            placeholder="Filtrer par workspace, nom ou email..."
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
+          />
+
+          {adminOverviewLoading && !adminOverview ? (
+            <div className="py-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-violet-600" />
+              <span>Chargement de la supervision globale...</span>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {(adminOverview?.workspaces || [])
+                .filter((ws) => {
+                  const q = adminSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    ws.name.toLowerCase().includes(q) ||
+                    ws.members.some(
+                      (m) =>
+                        m.full_name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)
+                    )
+                  );
+                })
+                .map((ws) => (
+                  <div
+                    key={ws.id}
+                    className="rounded-2xl border border-slate-200 bg-slate-950 p-4 space-y-3 text-white"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="font-bold text-sm text-white">{ws.name}</h4>
+                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                            Plan {ws.plan}
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            {ws.membersCount} membre(s) • {ws.adminsCount} admin(s)
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 font-mono">ID : {ws.id}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInviteWorkspaceId(ws.id);
+                          setInviteModalOpen(true);
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer self-start sm:self-auto"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Inviter dans cet espace</span>
+                      </button>
+                    </div>
+
+                    {ws.members.length === 0 ? (
+                      <p className="text-xs text-slate-400 italic">Aucun membre actif dans cet espace.</p>
+                    ) : (
+                      <div className="space-y-2">
+                        {ws.members.map((m) => (
+                          <div
+                            key={`${ws.id}-${m.id}`}
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800"
+                          >
+                            <div>
+                              <p className="font-bold text-xs text-white flex items-center gap-2">
+                                <span>{m.full_name}</span>
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                                    ROLE_BADGE_STYLES[m.role as UserRole] || ROLE_BADGE_STYLES.client
+                                  }`}
+                                >
+                                  {ROLE_LABELS[m.role as UserRole] || m.role}
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-slate-400">{m.email}</p>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={m.role}
+                                disabled={m.id === currentUser.id}
+                                onChange={(e) => handleUpdateRole(m.id, e.target.value, ws.id)}
+                                className="px-2 py-1 text-[11px] rounded-lg border border-slate-700 bg-slate-800 text-slate-200 cursor-pointer disabled:opacity-50"
+                              >
+                                <option value="super_admin">Super-Admin</option>
+                                <option value="admin">Admin</option>
+                                <option value="manager">Manager</option>
+                                <option value="editor">Éditeur</option>
+                                <option value="client">Client</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => openEditMemberModal({ ...m, workspace_id: ws.id })}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-violet-300 hover:bg-slate-800 cursor-pointer"
+                                title="Modifier ce membre"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              {m.id !== currentUser.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveMember(m.id, m.full_name, ws.id)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
+                                  title="Retirer de cet espace"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+              {(adminOverview?.unassignedUsers || []).length > 0 && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2">
+                  <h4 className="font-bold text-xs text-amber-900">
+                    Comptes détachés / sans espace ({adminOverview?.unassignedUsers.length})
+                  </h4>
+                  <div className="space-y-1.5">
+                    {adminOverview?.unassignedUsers.map((u) => (
+                      <div key={u.id} className="text-[11px] text-amber-950 flex justify-between">
+                        <span>
+                          <strong>{u.full_name}</strong> ({u.email})
+                        </span>
+                        <span className="font-mono text-amber-700">{u.role}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* EDIT TEAM MEMBER MODAL */}
+      {editingMember && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <form
+            onSubmit={handleSaveEditedMember}
+            className="w-full max-w-md bg-slate-900 border border-violet-500/40 rounded-3xl shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950">
+              <div className="flex items-center gap-2">
+                <Pencil className="w-4 h-4 text-violet-400" />
+                <h3 className="font-bold text-sm text-white">Modifier {editingMember.full_name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingMember(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Nom complet :
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editMemberName}
+                  onChange={(e) => setEditMemberName(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-800 bg-slate-950 text-white text-xs focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Rôle attribué :
+                </label>
+                <select
+                  value={editMemberRole}
+                  onChange={(e) => setEditMemberRole(e.target.value as any)}
+                  className="w-full p-2.5 rounded-xl border border-slate-800 bg-slate-950 text-white text-xs focus:outline-none focus:border-violet-500"
+                >
+                  {userRole === 'super_admin' && <option value="super_admin">Super-Admin</option>}
+                  <option value="admin">Admin</option>
+                  <option value="manager">Manager</option>
+                  <option value="editor">Éditeur</option>
+                  <option value="client">Client (Lecture seule)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setEditingMember(null)}
+                className="text-xs text-slate-400 hover:text-white cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={editMemberLoading}
+                className="flex items-center gap-2 px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-lg cursor-pointer disabled:opacity-50"
+              >
+                {editMemberLoading ? 'Enregistrement...' : 'Enregistrer'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* INVITE TEAM MEMBER MODAL */}
       {inviteModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
@@ -1494,7 +1897,10 @@ export default function SettingsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setInviteModalOpen(false)}
+                onClick={() => {
+                  setInviteModalOpen(false);
+                  setInviteWorkspaceId(null);
+                }}
                 className="text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -1550,7 +1956,10 @@ export default function SettingsPage() {
             <div className="px-6 py-4 bg-slate-950 border-t border-slate-800 flex items-center justify-between">
               <button
                 type="button"
-                onClick={() => setInviteModalOpen(false)}
+                onClick={() => {
+                  setInviteModalOpen(false);
+                  setInviteWorkspaceId(null);
+                }}
                 className="text-xs text-slate-400 hover:text-white cursor-pointer"
               >
                 Annuler

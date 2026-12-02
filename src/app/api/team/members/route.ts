@@ -14,20 +14,28 @@ export const revalidate = 0;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (val?: string | null): val is string => Boolean(val && UUID_REGEX.test(val));
 
-const inviteSchema = z.object({
-  fullName: z.string().min(2, 'Nom requis (min. 2 caractères)').max(100),
-  email: z.string().email('Email valide requis').max(255),
-  role: z.enum(['super_admin', 'admin', 'manager', 'editor', 'client']).default('editor'),
-  workspaceId: z.string().optional(),
-  workspace_id: z.string().optional(),
-});
+const inviteSchema = z
+  .object({
+    fullName: z.string().trim().min(2, 'Nom requis (min. 2 caractères)').max(100),
+    email: z.string().email('Email valide requis').max(255),
+    role: z.enum(['super_admin', 'admin', 'manager', 'editor', 'client']).default('editor'),
+    workspaceId: z.string().optional(),
+    workspace_id: z.string().optional(),
+  })
+  .strict();
 
-const updateRoleSchema = z.object({
-  userId: z.string().uuid('User ID UUID valide requis'),
-  role: z.enum(['super_admin', 'admin', 'manager', 'editor', 'client']),
-  workspaceId: z.string().optional(),
-  workspace_id: z.string().optional(),
-});
+const updateRoleSchema = z
+  .object({
+    userId: z.string().uuid('User ID UUID valide requis'),
+    role: z.enum(['super_admin', 'admin', 'manager', 'editor', 'client']).optional(),
+    fullName: z.string().trim().min(2, 'Nom requis (min. 2 caractères)').max(100).optional(),
+    workspaceId: z.string().optional(),
+    workspace_id: z.string().optional(),
+  })
+  .strict()
+  .refine((data) => Boolean(data.role || data.fullName), {
+    message: 'Un rôle ou un nom complet à mettre à jour est requis.',
+  });
 
 async function resolveTargetWorkspaceId(
   explicitWsId: string | undefined | null,
@@ -346,47 +354,52 @@ export async function PATCH(req: NextRequest) {
     const supabase = getAdminSupabase();
     if (!supabase) throw new ApiError('DATABASE_UNAVAILABLE', 'Database unreachable', 503);
 
-    const { userId, role, workspaceId, workspace_id } = parsed.data;
+    const { userId, role, fullName, workspaceId, workspace_id } = parsed.data;
     const targetWsId = await resolveTargetWorkspaceId(workspaceId || workspace_id, user, supabase);
 
     if (!targetWsId) {
       throw new ApiError(422, 'MISSING_WORKSPACE', 'Aucun espace de travail actif trouvé');
     }
 
-    // RBAC: Only super_admin or admin can modify roles
+    // RBAC: Only super_admin or admin can modify roles / member profile
     await requireWorkspaceRole(user.id, targetWsId, ['super_admin', 'admin'], user.role);
 
     if (role === 'super_admin' && user.role !== 'super_admin') {
       throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut nommer un autre Super Admin', 403);
     }
 
-    const { data: updated, error } = await supabase
-      .from('workspace_members')
-      .upsert(
-        {
-          workspace_id: targetWsId,
-          user_id: userId,
-          role,
-        },
-        { onConflict: 'workspace_id,user_id' }
-      )
-      .select('id, workspace_id, user_id, role, created_at')
-      .single();
+    let updatedMember: Record<string, unknown> | null = null;
+    if (role) {
+      const { data: updated, error } = await supabase
+        .from('workspace_members')
+        .upsert(
+          {
+            workspace_id: targetWsId,
+            user_id: userId,
+            role,
+          },
+          { onConflict: 'workspace_id,user_id' }
+        )
+        .select('id, workspace_id, user_id, role, created_at')
+        .single();
 
-    if (error) {
-      throw new ApiError('INTERNAL_ERROR', error.message, 500);
+      if (error) {
+        throw new ApiError('INTERNAL_ERROR', error.message, 500);
+      }
+      updatedMember = updated;
     }
 
-    await supabase
-      .from('user_profiles')
-      .update({ role })
-      .eq('id', userId)
-      .eq('workspace_id', targetWsId);
+    const profileUpdates: Record<string, unknown> = {};
+    if (role) profileUpdates.role = role;
+    if (fullName) profileUpdates.full_name = fullName;
+    if (Object.keys(profileUpdates).length > 0) {
+      await supabase.from('user_profiles').update(profileUpdates).eq('id', userId);
+    }
 
     return NextResponse.json({
       success: true,
-      message: 'Rôle mis à jour avec succès.',
-      member: updated,
+      message: 'Membre mis à jour avec succès.',
+      member: updatedMember || { user_id: userId, workspace_id: targetWsId, ...profileUpdates },
     });
   } catch (err) {
     return handleApiError(err);
@@ -425,6 +438,17 @@ export async function DELETE(req: NextRequest) {
       throw new ApiError('BAD_REQUEST', 'Vous ne pouvez pas vous retirer vous-même de votre propre espace', 400);
     }
 
+    // Prevent non-super_admin from removing a super_admin
+    const { data: targetProfile } = await supabase
+      .from('user_profiles')
+      .select('role, workspace_id')
+      .eq('id', targetUserId)
+      .maybeSingle();
+
+    if (targetProfile?.role === 'super_admin' && user.role !== 'super_admin') {
+      throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut retirer un Super Admin', 403);
+    }
+
     const { error } = await supabase
       .from('workspace_members')
       .delete()
@@ -434,6 +458,13 @@ export async function DELETE(req: NextRequest) {
     if (error) {
       throw new ApiError('INTERNAL_ERROR', error.message, 500);
     }
+
+    // Detach primary workspace_id on user_profiles so GET /api/team/members does not re-include removed user
+    await supabase
+      .from('user_profiles')
+      .update({ workspace_id: null })
+      .eq('id', targetUserId)
+      .eq('workspace_id', targetWsId);
 
     return NextResponse.json({ success: true, message: 'Membre retiré avec succès.' });
   } catch (err) {

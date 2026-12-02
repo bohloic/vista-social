@@ -248,6 +248,36 @@ export default function PulsePagesBuilder() {
     }
   };
 
+  const isSavedDbPage = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    String(page.id || '')
+  );
+
+  const handleDeletePage = async () => {
+    if (!isSavedDbPage) return;
+    if (!confirm(`Supprimer définitivement la Pulse Page « ${page.title} » ?`)) return;
+    setSaving(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch(`/api/pulse-pages?id=${encodeURIComponent(page.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Impossible de supprimer la Pulse Page');
+      }
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem('pulsesocial_page_saved');
+        sessionStorage.removeItem('pulsesocial_page_draft');
+      }
+      setPage(DEFAULT_PAGE);
+      window.dispatchEvent(new Event('pulse-pages-updated'));
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Erreur lors de la suppression');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* Header */}
@@ -276,7 +306,7 @@ export default function PulsePagesBuilder() {
           <button
             onClick={handleSave}
             disabled={saving}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-white font-bold text-xs shadow-lg transition-all ${savedSuccess
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-white font-bold text-xs shadow-lg transition-all cursor-pointer ${savedSuccess
               ? 'bg-emerald-600 shadow-emerald-600/30'
               : 'bg-violet-600 hover:bg-violet-500 shadow-violet-600/30'
               }`}
@@ -290,6 +320,19 @@ export default function PulsePagesBuilder() {
             )}
             {savedSuccess ? 'Enregistré dans Supabase !' : saving ? 'Sauvegarde...' : 'Sauvegarder'}
           </button>
+
+          {isSavedDbPage && (
+            <button
+              type="button"
+              onClick={handleDeletePage}
+              disabled={saving}
+              title="Supprimer cette Pulse Page"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Supprimer</span>
+            </button>
+          )}
         </div>
       </div>
 
