@@ -331,9 +331,24 @@ export async function recordSubscriptionPayment(params: {
   phoneNumber?: string;
   workspaceId: string;
   providerRef?: string;
+  customerEmail?: string;
+  customerName?: string;
+  appOrigin?: string;
 }): Promise<{ alreadyProcessed: boolean }> {
-  const { supabase, reference, plan, amount, currency, provider, phoneNumber, workspaceId, providerRef } =
-    params;
+  const {
+    supabase,
+    reference,
+    plan,
+    amount,
+    currency,
+    provider,
+    phoneNumber,
+    workspaceId,
+    providerRef,
+    customerEmail,
+    customerName,
+    appOrigin,
+  } = params;
 
   const { data: existingTx } = await supabase
     .from('mobile_money_transactions')
@@ -398,5 +413,57 @@ export async function recordSubscriptionPayment(params: {
   });
 
   await supabase.from('workspaces').update({ plan: effectivePlan }).eq('id', workspaceId);
+
+  if ((process.env.RESEND_API_KEY || '').trim()) {
+    try {
+      const { isResendConfigured, sendSasPayReceiptEmail } = await import('@/lib/resend');
+      if (!isResendConfigured()) return { alreadyProcessed: false };
+      let recipientEmail = customerEmail?.trim();
+      let recipientName = customerName?.trim();
+
+      if (!recipientEmail) {
+        const { data: profiles } = await supabase
+          .from('user_profiles')
+          .select('email, full_name, role')
+          .eq('workspace_id', workspaceId)
+          .limit(10);
+
+        if (Array.isArray(profiles) && profiles.length > 0) {
+          const preferred =
+            profiles.find((p: { role?: string; email?: string }) => p.email && (p.role === 'super_admin' || p.role === 'admin')) ||
+            profiles.find((p: { email?: string }) => Boolean(p.email));
+          if (preferred?.email) {
+            recipientEmail = String(preferred.email).trim();
+            recipientName = recipientName || (preferred.full_name ? String(preferred.full_name) : undefined);
+          }
+        }
+      }
+
+      if (recipientEmail) {
+        const baseOrigin = (
+          appOrigin ||
+          process.env.APP_URL ||
+          process.env.NEXT_PUBLIC_APP_URL ||
+          'https://vista-social-app.vercel.app'
+        ).replace(/\/$/, '');
+
+        await sendSasPayReceiptEmail({
+          to: recipientEmail,
+          fullName: recipientName,
+          reference,
+          planName: PLAN_CATALOG[effectivePlan].name,
+          amount,
+          currency: validCurrency,
+          provider: validProvider,
+          paidAtIso: nowIso,
+          billingUrl: `${baseOrigin}/billing`,
+          idempotencyKey: `saspay-receipt-${reference}`,
+        });
+      }
+    } catch {
+      // Non-blocking: never prevent subscription activation if receipt delivery fails
+    }
+  }
+
   return { alreadyProcessed: false };
 }

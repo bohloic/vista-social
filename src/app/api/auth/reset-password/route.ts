@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
 import { hashPassword, createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { resolveAppOrigin } from '@/lib/composio';
+import { isResendConfigured, sendPasswordResetEmail } from '@/lib/resend';
 import crypto from 'crypto';
 import { z } from 'zod';
 
@@ -69,13 +71,23 @@ export async function POST(req: NextRequest) {
       const resetCode = crypto.randomInt(100000, 999999).toString();
       const codeHash = crypto.createHash('sha256').update(`${cleanEmail}:${resetCode}`).digest('hex');
 
-      // Trigger Supabase Auth reset email
-      try {
-        await supabase.auth.resetPasswordForEmail(cleanEmail, {
-          redirectTo: `${new URL(req.url).origin}/login?reset=1`,
+      // Send reset code via Resend (primary) or Supabase Auth (fallback)
+      if (isResendConfigured()) {
+        await sendPasswordResetEmail({
+          to: cleanEmail,
+          fullName: user.full_name || undefined,
+          resetCode,
+          origin: resolveAppOrigin(req),
+          idempotencyKey: `pwd-reset-${codeHash.slice(0, 24)}`,
         });
-      } catch {
-        // Continue with challenge cookie
+      } else {
+        try {
+          await supabase.auth.resetPasswordForEmail(cleanEmail, {
+            redirectTo: `${resolveAppOrigin(req)}/login?reset=1`,
+          });
+        } catch {
+          // Continue with challenge cookie
+        }
       }
 
       // [STRIX-02 Fix]: Store signed HMAC challenge in an HttpOnly cookie (never expose resetCode in JSON response!)

@@ -31,6 +31,9 @@ npm run build           # Compilation de production Next.js
 - Utiliser des recherches ciblées (`grep`, `find`) et des lectures partielles de lignes.
 - Privilégier les exécutions groupées et des rapports de synthèse concis.
 
+## 5. Rappels Lancement & Coûts Repoussés
+- Consulter [docs/DEFERRED_LAUNCH_CHECKLIST.md](docs/DEFERRED_LAUNCH_CHECKLIST.md) lors des revues ou jalons majeurs pour rappeler proactivement à l'utilisateur les éléments différés (achat d'un nom de domaine pour débloquer l'envoi Resend vers des tiers + `support@` + Broadcasts, bascule SasPay `sk_live_...`, et seuils des plans gratuits).
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

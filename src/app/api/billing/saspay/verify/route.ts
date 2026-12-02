@@ -228,6 +228,8 @@ export async function GET(req: NextRequest) {
       provider,
       workspaceId,
       providerRef: `SASPAY-${verification.paymentId}`,
+      customerEmail: user.email,
+      appOrigin: origin,
     });
 
     if (popup) {
@@ -358,6 +360,8 @@ export async function POST(req: NextRequest) {
         phoneNumber: validated.phoneNumber,
         workspaceId,
         providerRef: `SASPAY-${verification.paymentId}`,
+        customerEmail: user.email,
+        appOrigin: resolveAppOrigin(req),
       });
     }
 

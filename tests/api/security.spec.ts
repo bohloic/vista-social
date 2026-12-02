@@ -657,6 +657,32 @@ test('32. [AUTH-EMAIL-OTP-GATE] Email login & signup require 6-digit OTP verific
   assert.equal(badRes.ok, false, 'Wrong 6-digit OTP code must fail');
 });
 
+test('33. [RESEND-TRANSACTIONAL-EMAILS] Resend client enforces Idempotency-Key, retry-after backoff, HTML escaping and powers OTP, reset, SasPay receipts & team invites', async () => {
+  const fs = await import('node:fs');
+  const resendLib = fs.readFileSync('src/lib/resend.ts', 'utf-8');
+  const otpLib = fs.readFileSync('src/lib/email-otp.ts', 'utf-8');
+  const resetRoute = fs.readFileSync('src/app/api/auth/reset-password/route.ts', 'utf-8');
+  const plansLib = fs.readFileSync('src/lib/plans.ts', 'utf-8');
+  const teamRoute = fs.readFileSync('src/app/api/team/members/route.ts', 'utf-8');
+  const envExample = fs.readFileSync('.env.example', 'utf-8');
+
+  assert.ok(resendLib.includes("'Idempotency-Key'") && resendLib.includes('retry-after'), 'src/lib/resend.ts must enforce Idempotency-Key and retry-after backoff');
+  assert.ok(resendLib.includes('escapeHtml'), 'src/lib/resend.ts must escape HTML user inputs');
+  assert.ok(
+    resendLib.includes('sendOtpEmail') &&
+      resendLib.includes('sendPasswordResetEmail') &&
+      resendLib.includes('sendSasPayReceiptEmail') &&
+      resendLib.includes('sendTeamInviteEmail'),
+    'src/lib/resend.ts must export all 4 transactional email senders'
+  );
+
+  assert.ok(otpLib.includes('sendOtpEmail'), 'src/lib/email-otp.ts must delegate OTP sending to src/lib/resend.ts');
+  assert.ok(resetRoute.includes('sendPasswordResetEmail') && !resetRoute.includes('resetCode,\n        resetToken,'), 'reset-password route must send reset code via Resend without leaking resetCode');
+  assert.ok(plansLib.includes('sendSasPayReceiptEmail') && plansLib.includes('saspay-receipt-'), 'src/lib/plans.ts must send idempotent SasPay payment receipts');
+  assert.ok(teamRoute.includes('sendTeamInviteEmail') && teamRoute.includes('team-invite-'), 'src/app/api/team/members/route.ts must send idempotent team invitation emails');
+  assert.ok(envExample.includes('RESEND_API_KEY=') && envExample.includes('EMAIL_FROM='), '.env.example must document RESEND_API_KEY and EMAIL_FROM');
+});
+
 
 
 

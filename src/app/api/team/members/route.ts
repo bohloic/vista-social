@@ -4,6 +4,8 @@ import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { checkWorkspaceQuota } from '@/lib/plans';
+import { resolveAppOrigin } from '@/lib/composio';
+import { isResendConfigured, sendTeamInviteEmail } from '@/lib/resend';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -285,8 +287,32 @@ export async function POST(req: NextRequest) {
       { onConflict: 'workspace_id,user_id' }
     );
 
+    let emailSent = false;
+    if (isResendConfigured()) {
+      try {
+        const [{ data: wsRow }, { data: inviterRow }] = await Promise.all([
+          supabase.from('workspaces').select('name').eq('id', targetWsId).maybeSingle(),
+          supabase.from('user_profiles').select('full_name').eq('id', user.id).maybeSingle(),
+        ]);
+        const minuteBucket = Math.floor(Date.now() / 60000);
+        const inviteMail = await sendTeamInviteEmail({
+          to: cleanEmail,
+          inviteeName: fullName,
+          inviterName: inviterRow?.full_name || user.email,
+          workspaceName: wsRow?.name || 'PulseSocial',
+          role,
+          loginUrl: `${resolveAppOrigin(req)}/login`,
+          idempotencyKey: `team-invite-${targetWsId}-${targetUserId}-${minuteBucket}`,
+        });
+        emailSent = inviteMail.ok;
+      } catch {
+        // Non-blocking: team member is persisted even if email send fails
+      }
+    }
+
     return NextResponse.json({
       success: true,
+      emailSent,
       message: `Membre ${fullName} invité avec succès avec le rôle ${role}.`,
       member: { id: targetUserId, email: cleanEmail, full_name: fullName, role, workspace_id: targetWsId },
     });

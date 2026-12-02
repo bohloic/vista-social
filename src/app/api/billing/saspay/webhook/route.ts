@@ -116,6 +116,13 @@ export async function POST(req: NextRequest) {
                   : undefined,
             workspaceId,
             providerRef: saspayPaymentId ? `SASPAY-${saspayPaymentId}` : `SASPAY-${reference}`,
+            customerEmail:
+              typeof customer.email === 'string'
+                ? customer.email
+                : typeof metadata.email === 'string'
+                  ? metadata.email
+                  : undefined,
+            customerName: typeof customer.name === 'string' ? customer.name : undefined,
           });
         }
       }

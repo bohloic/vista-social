@@ -37,62 +37,27 @@ export async function sendEmailOtpCode(
   flow: EmailOtpFlow
 ): Promise<SendEmailOtpResult> {
   const cleanEmail = email.toLowerCase().trim();
-  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const { isResendConfigured, sendOtpEmail } = await import('@/lib/resend');
 
-  if (resendKey) {
+  if (isResendConfigured()) {
     const otpCode = crypto.randomInt(100000, 1000000).toString();
     const codeHash = hashEmailOtp(cleanEmail, otpCode);
-    const fromEmail = (process.env.EMAIL_FROM || 'PulseSocial <onboarding@resend.dev>').trim();
-    const actionLabel = flow === 'register' ? 'confirmer votre inscription' : 'valider votre connexion';
-    const subject =
-      flow === 'register'
-        ? `PulseSocial — Code de confirmation (${otpCode})`
-        : `PulseSocial — Votre code de connexion (${otpCode})`;
+    const result = await sendOtpEmail({
+      to: cleanEmail,
+      otpCode,
+      flow,
+      idempotencyKey: `otp-${flow}-${codeHash.slice(0, 24)}`,
+    });
 
-    try {
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${resendKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: [cleanEmail],
-          subject,
-          html: `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#0f172a;">
-            <h2 style="margin:0 0 12px;color:#4f46e5;">PulseSocial</h2>
-            <p style="font-size:14px;line-height:1.5;">Utilisez ce code à 6 chiffres pour ${actionLabel} :</p>
-            <div style="margin:20px 0;padding:16px;border-radius:12px;background:#f1f5f9;text-align:center;font-size:28px;font-weight:800;letter-spacing:8px;font-family:monospace;">${otpCode}</div>
-            <p style="font-size:12px;color:#64748b;">Ce code expire dans 10 minutes. Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail.</p>
-          </div>`,
-          text: `Votre code de confirmation PulseSocial pour ${actionLabel} est : ${otpCode} (valable 10 minutes).`,
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-
-      if (!res.ok) {
-        const errJson = (await res.json().catch(() => ({}))) as { message?: string };
-        return {
-          ok: false,
-          status: res.status || 502,
-          error:
-            errJson?.message ||
-            "Impossible d'envoyer l'e-mail de confirmation via Resend.",
-        };
-      }
-
-      return { ok: true, delivery: 'resend', codeHash };
-    } catch (err) {
+    if (!result.ok) {
       return {
         ok: false,
-        status: 502,
-        error:
-          err instanceof Error
-            ? `Erreur d'envoi e-mail Resend : ${err.message}`
-            : "Impossible d'envoyer le code de confirmation par e-mail.",
+        status: result.status || 502,
+        error: result.error || "Impossible d'envoyer l'e-mail de confirmation via Resend.",
       };
     }
+
+    return { ok: true, delivery: 'resend', codeHash };
   }
 
   const authClient = createStatelessSupabaseAuthClient();
