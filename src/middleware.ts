@@ -133,6 +133,8 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/_next') ||
     pathname.startsWith('/images/') ||
     pathname === '/favicon.ico' ||
+    pathname === '/robots.txt' ||
+    /^\/tiktok[a-zA-Z0-9_-]*\.txt$/.test(pathname) ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/manifest.json' ||
     pathname === '/sw.js' ||
