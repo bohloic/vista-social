@@ -55,6 +55,7 @@ export async function GET(req: NextRequest) {
       success: true,
       accounts: syncResult.accounts,
       activeToolkits: syncResult.activeToolkits,
+      diagnostics: syncResult.diagnostics,
     });
   } catch (err: unknown) {
     return handleApiError(err);

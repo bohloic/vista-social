@@ -28,6 +28,8 @@ import {
   MailOpen,
   ArrowLeft,
   MessageSquare,
+  Loader2,
+  KeyRound,
 } from 'lucide-react';
 
 const INITIAL_DEMO_CONVERSATIONS: InboxConversation[] = [
@@ -189,11 +191,29 @@ export default function InboxPage() {
   const [showAiSuggestions, setShowAiSuggestions] = useState(false);
   const [mobileShowThread, setMobileShowThread] = useState(false);
 
-  // Payment & Feedback
+  // Payment, Cal.com v2 & Feedback
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState<number>(150000);
   const [paymentOperator, setPaymentOperator] = useState<string>('wave');
   const [paymentCurrency, setPaymentCurrency] = useState<string>('XOF');
+  const [paymentGenerating, setPaymentGenerating] = useState(false);
+  const [calModalOpen, setCalModalOpen] = useState(false);
+  const [calSaving, setCalSaving] = useState(false);
+  const [calApiKeyInput, setCalApiKeyInput] = useState('');
+  const [calBookingUrlInput, setCalBookingUrlInput] = useState('');
+  const [calConfig, setCalConfig] = useState<{
+    configured: boolean;
+    source?: string;
+    username?: string | null;
+    bookingUrl: string;
+    eventTypes: Array<{
+      id: number;
+      title: string;
+      slug: string;
+      lengthInMinutes: number;
+      bookingUrl: string;
+    }>;
+  }>({ configured: false, bookingUrl: '', eventTypes: [] });
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [copiedScript, setCopiedScript] = useState(false);
   const [connectedPlatforms, setConnectedPlatforms] = useState<string[]>([]);
@@ -251,6 +271,22 @@ export default function InboxPage() {
         }
       })
       .catch(() => { });
+
+    fetch('/api/inbox/calcom', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success) {
+          setCalConfig({
+            configured: Boolean(data.configured),
+            source: data.source,
+            username: data.username || null,
+            bookingUrl: data.bookingUrl || '',
+            eventTypes: Array.isArray(data.eventTypes) ? data.eventTypes : [],
+          });
+          if (data.bookingUrl) setCalBookingUrlInput(data.bookingUrl);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const showToast = (msg: string, type: 'success' | 'error' = 'success') => {
@@ -407,39 +443,91 @@ export default function InboxPage() {
     }
   };
 
-  const handleInsertPaymentLink = () => {
-    const formattedAmount = paymentAmount.toLocaleString();
-    const origin =
-      typeof window !== 'undefined' ? window.location.origin : 'https://vista-social-app.vercel.app';
-    const ref = `SASP-${activeConv?.id || Date.now()}`;
-    const link = `${origin}/oauth-popup?provider=saspay&reference=${encodeURIComponent(
-      ref
-    )}&amount=${paymentAmount}&currency=${encodeURIComponent(
-      paymentCurrency
-    )}&plan=commande_social_selling&channel=${encodeURIComponent(
-      paymentOperator
-    )}&customer=${encodeURIComponent(activeConv?.customer_name || 'Client')}`;
-    const insertText = `Voici votre lien de paiement sécurisé (${paymentOperator.toUpperCase()} • ${formattedAmount} ${paymentCurrency}) :\n${link}`;
+  const handleInsertPaymentLink = async () => {
+    if (!activeConv || paymentGenerating) return;
+    setPaymentGenerating(true);
+    try {
+      const res = await fetch('/api/inbox/payment-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: Number(paymentAmount) || 5000,
+          currency: paymentCurrency,
+          operator: paymentOperator,
+          customerName: activeConv.customer_name,
+          customerPhone: activeConv.phone || '',
+          conversationId: activeConv.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.checkoutUrl) {
+        showToast(data?.error || 'Impossible de générer le lien SasPay.', 'error');
+        return;
+      }
 
-    setReplyText((prev) => (prev ? `${prev}\n\n${insertText}` : insertText));
-    setPaymentModalOpen(false);
-    showToast(`✓ Lien de paiement (${paymentOperator.toUpperCase()}) inséré.`);
+      const formattedAmount = (Number(paymentAmount) || 0).toLocaleString('fr-FR');
+      const insertText = `Voici votre lien de paiement sécurisé SasPay (${paymentOperator.toUpperCase()} • ${formattedAmount} ${paymentCurrency}) :\n${data.checkoutUrl}`;
+      setReplyText((prev) => (prev ? `${prev}\n\n${insertText}` : insertText));
+      setPaymentModalOpen(false);
+      showToast(`✓ Lien SasPay (${data.mode === 'sandbox' ? 'Sandbox' : 'Live'}) généré et inséré.`);
+    } catch {
+      showToast('Erreur réseau lors de la création du lien SasPay.', 'error');
+    } finally {
+      setPaymentGenerating(false);
+    }
+  };
+
+  const insertCalUrlIntoComposer = (url: string, label?: string) => {
+    const calText = `Réservez votre créneau${label ? ` (${label})` : ''} directement ici :\n${url}`;
+    setReplyText((prev) => (prev ? `${prev}\n\n${calText}` : calText));
+    setCalModalOpen(false);
+    showToast('✓ Lien de rendez-vous Cal.com inséré.');
   };
 
   const handleInsertCalLink = () => {
-    let calUrl = 'https://cal.com/pulsesocial/rdv-15min';
+    if (calConfig.configured && calConfig.eventTypes.length === 1) {
+      const ev = calConfig.eventTypes[0];
+      insertCalUrlIntoComposer(ev.bookingUrl, `${ev.lengthInMinutes} min`);
+      return;
+    }
+    setCalModalOpen(true);
+  };
+
+  const handleSaveCalConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!calApiKeyInput.trim() && !calBookingUrlInput.trim()) return;
+    setCalSaving(true);
     try {
-      const saved = localStorage.getItem('pulsesocial_manual_tokens');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.calComUrl && parsed.calComUrl.trim()) calUrl = parsed.calComUrl.trim();
+      const res = await fetch('/api/inbox/calcom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(calApiKeyInput.trim() ? { apiKey: calApiKeyInput.trim() } : {}),
+          ...(calBookingUrlInput.trim() ? { bookingUrl: calBookingUrlInput.trim() } : {}),
+          autoCreateDefaultEvent: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        showToast(data?.error || 'Configuration Cal.com refusée.', 'error');
+        return;
+      }
+      setCalConfig({
+        configured: Boolean(data.configured),
+        username: data.username || null,
+        bookingUrl: data.bookingUrl || '',
+        eventTypes: Array.isArray(data.eventTypes) ? data.eventTypes : [],
+      });
+      setCalApiKeyInput('');
+      showToast(`✓ ${data.message || 'Cal.com configuré !'}`);
+      if (data.bookingUrl) {
+        insertCalUrlIntoComposer(data.bookingUrl);
       }
     } catch {
-      // ignore
+      showToast('Erreur réseau lors de la configuration Cal.com.', 'error');
+    } finally {
+      setCalSaving(false);
     }
-    const calText = `Réservez un créneau de 15 min directement ici :\n${calUrl}`;
-    setReplyText((prev) => (prev ? `${prev}\n\n${calText}` : calText));
-    showToast('✓ Lien Cal.com inséré.');
   };
 
   const handleCopyLinkedInScript = () => {
@@ -860,7 +948,10 @@ export default function InboxPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPaymentModalOpen(true)}
+                    onClick={() => {
+                      setPaymentAmount(activeConv?.deal_value || 150000);
+                      setPaymentModalOpen(true);
+                    }}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer"
                   >
                     <CreditCard className="w-3.5 h-3.5" />
@@ -1029,10 +1120,10 @@ export default function InboxPage() {
               </div>
             </>
           ) : (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">
-            <Inbox className="w-10 h-10 text-slate-300 mb-2" />
-            <p className="text-sm font-semibold text-slate-600">Aucune conversation sélectionnée</p>
-          </div>
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">
+              <Inbox className="w-10 h-10 text-slate-300 mb-2" />
+              <p className="text-sm font-semibold text-slate-600">Aucune conversation sélectionnée</p>
+            </div>
           )}
         </section>
       </div>
@@ -1061,10 +1152,10 @@ export default function InboxPage() {
                 <div className="grid grid-cols-3 gap-2">
                   {[
                     { id: 'wave', label: 'Wave' },
-                    { id: 'orange', label: 'Orange Money' },
-                    { id: 'cinetpay', label: 'CinetPay' },
-                    { id: 'saspay', label: 'SasPay' },
-                    { id: 'stripe', label: 'Carte' },
+                    { id: 'orange_money', label: 'Orange Money' },
+                    { id: 'mtn_momo', label: 'MTN MoMo' },
+                    { id: 'moov', label: 'Moov Money' },
+                    { id: 'card', label: 'Carte (SasPay)' },
                   ].map((op) => (
                     <button
                       key={op.id}
@@ -1114,11 +1205,112 @@ export default function InboxPage() {
               <button
                 type="button"
                 onClick={handleInsertPaymentLink}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                disabled={paymentGenerating}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
-                Insérer le lien
+                {paymentGenerating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{paymentGenerating ? 'Génération SasPay...' : 'Générer le lien SasPay'}</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cal.com v2 Event Picker / Quick Setup Modal */}
+      {calModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-violet-600" />
+                <span>Prendre un Rendez-vous (Cal.com v2)</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCalModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 text-xs cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {calConfig.configured && calConfig.eventTypes.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold text-slate-600">
+                  Choisir un type d&apos;événement {calConfig.username ? `(@${calConfig.username})` : ''} :
+                </p>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                  {calConfig.eventTypes.map((ev) => (
+                    <button
+                      key={`${ev.id}-${ev.slug}`}
+                      type="button"
+                      onClick={() => insertCalUrlIntoComposer(ev.bookingUrl, `${ev.lengthInMinutes} min`)}
+                      className="w-full flex items-center justify-between p-3 rounded-xl bg-slate-50 hover:bg-violet-50 border border-slate-200 hover:border-violet-300 text-left cursor-pointer"
+                    >
+                      <div>
+                        <p className="text-xs font-bold text-slate-900">{ev.title}</p>
+                        <p className="text-[10px] text-slate-500 truncate">{ev.bookingUrl}</p>
+                      </div>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 shrink-0">
+                        {ev.lengthInMinutes} min
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveCalConfig} className="space-y-3 pt-2 border-t border-slate-100 text-xs">
+              <p className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5 text-violet-600" />
+                <span>
+                  {calConfig.configured
+                    ? 'Mettre à jour votre connexion Cal.com API v2 :'
+                    : 'Connecter Cal.com une seule fois (ou définir CAL_API_KEY) :'}
+                </span>
+              </p>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Clé API Cal.com v2 (Settings → Developer → API keys)
+                </label>
+                <input
+                  type="password"
+                  placeholder="cal_live_..."
+                  value={calApiKeyInput}
+                  onChange={(e) => setCalApiKeyInput(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-mono text-xs focus:outline-none focus:border-violet-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Ou lien direct Cal.com (optionnel si clé API fournie)
+                </label>
+                <input
+                  type="url"
+                  placeholder="https://cal.com/votre-nom/15min"
+                  value={calBookingUrlInput}
+                  onChange={(e) => setCalBookingUrlInput(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-900 font-mono text-xs focus:outline-none focus:border-violet-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCalModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  Fermer
+                </button>
+                <button
+                  type="submit"
+                  disabled={calSaving || (!calApiKeyInput.trim() && !calBookingUrlInput.trim())}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {calSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Enregistrer &amp; Synchroniser</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

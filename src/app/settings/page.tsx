@@ -183,6 +183,12 @@ export default function SettingsPage() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [syncingAccounts, setSyncingAccounts] = useState(false);
+  const [calApiKeyInput, setCalApiKeyInput] = useState('');
+  const [calSyncStatus, setCalSyncStatus] = useState<{ configured: boolean; username?: string | null; count: number }>({
+    configured: false,
+    count: 0,
+  });
+  const [calSaving, setCalSaving] = useState(false);
 
   // Interactive OAuth Modal state
   const [oauthModalProvider, setOauthModalProvider] = useState<typeof OAUTH_PROVIDERS[0] | null>(null);
@@ -491,16 +497,59 @@ export default function SettingsPage() {
     setSyncingAccounts(true);
     try {
       const res = await fetch('/api/composio/accounts', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
       await fetchAccounts();
       if (res.ok) {
-        setConnectMessage('✓ Profils sociaux synchronisés depuis Composio.');
+        const diags = Array.isArray(data?.diagnostics) ? data.diagnostics : [];
+        const summary = diags
+          .map((d: { platform: string; accountName: string; status: string }) => `${d.platform}: ${d.accountName} (${d.status})`)
+          .join(' • ');
+        setConnectMessage(
+          summary
+            ? `✓ Synchronisation Composio terminée — ${summary}`
+            : '✓ Profils sociaux synchronisés depuis Composio.'
+        );
       } else {
-        setConnectMessage('⚠️ Synchronisation Composio incomplète.');
+        setConnectMessage(`⚠️ Synchronisation Composio incomplète : ${data?.error || res.status}`);
       }
     } catch {
       setConnectMessage('Erreur réseau lors de la synchronisation.');
     } finally {
       setSyncingAccounts(false);
+    }
+  };
+
+  const handleSaveCalCom = async () => {
+    setCalSaving(true);
+    try {
+      const res = await fetch('/api/inbox/calcom', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(calApiKeyInput.trim() ? { apiKey: calApiKeyInput.trim() } : {}),
+          ...(tokens.calComUrl.trim() ? { bookingUrl: tokens.calComUrl.trim() } : {}),
+          autoCreateDefaultEvent: true,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.success) {
+        setCalSyncStatus({
+          configured: Boolean(data.configured),
+          username: data.username || null,
+          count: Array.isArray(data.eventTypes) ? data.eventTypes.length : 0,
+        });
+        if (data.bookingUrl) {
+          setTokens((prev) => ({ ...prev, calComUrl: data.bookingUrl }));
+        }
+        setCalApiKeyInput('');
+        setConnectMessage(`✓ ${data.message}`);
+      } else {
+        setConnectMessage(`Erreur Cal.com : ${data?.error || 'Vérifiez votre clé ou lien'}`);
+      }
+    } catch {
+      setConnectMessage('Erreur réseau Cal.com.');
+    } finally {
+      setCalSaving(false);
     }
   };
 
@@ -741,6 +790,21 @@ export default function SettingsPage() {
 
     fetchMfaStatus();
     fetchUserProfile();
+    fetch('/api/inbox/calcom', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.success) {
+          setCalSyncStatus({
+            configured: Boolean(d.configured),
+            username: d.username || null,
+            count: Array.isArray(d.eventTypes) ? d.eventTypes.length : 0,
+          });
+          if (d.bookingUrl) {
+            setTokens((prev) => ({ ...prev, calComUrl: d.bookingUrl }));
+          }
+        }
+      })
+      .catch(() => {});
 
     try {
       const saved = localStorage.getItem('pulsesocial_manual_tokens');
@@ -1540,18 +1604,44 @@ export default function SettingsPage() {
               </p>
             </div>
 
-            <div className="space-y-1.5 p-4 rounded-2xl bg-emerald-950/20 border border-emerald-500/30 md:col-span-2">
-              <label className="text-xs font-bold text-emerald-300 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                Lien d&apos;Agenda Cal.com (Prise de RDV automatique dans /inbox et /crm)
-              </label>
-              <input
-                type="url"
-                placeholder="https://cal.com/votre-entreprise/15min"
-                value={tokens.calComUrl}
-                onChange={(e) => setTokens({ ...tokens, calComUrl: e.target.value })}
-                className="w-full text-xs p-2.5 rounded-xl border border-slate-800 bg-slate-950 text-white focus:outline-none focus:border-emerald-500 font-mono"
-              />
+            <div className="space-y-3 p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 md:col-span-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-extrabold text-emerald-950 flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  Agenda Cal.com API v2 (Prise de RDV automatique dans /inbox)
+                </label>
+                <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-white text-emerald-700 border border-emerald-200">
+                  {calSyncStatus.configured
+                    ? `Connecté${calSyncStatus.username ? ` (@${calSyncStatus.username})` : ''} • ${calSyncStatus.count} événement(s)`
+                    : 'Non connecté'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="password"
+                  placeholder="Clé API Cal.com v2 (cal_live_...)"
+                  value={calApiKeyInput}
+                  onChange={(e) => setCalApiKeyInput(e.target.value)}
+                  className="w-full text-xs p-2.5 rounded-xl border border-emerald-200 bg-white text-slate-900 focus:outline-none focus:border-emerald-500 font-mono"
+                />
+                <input
+                  type="url"
+                  placeholder="https://cal.com/votre-entreprise/15min"
+                  value={tokens.calComUrl}
+                  onChange={(e) => setTokens({ ...tokens, calComUrl: e.target.value })}
+                  className="w-full text-xs p-2.5 rounded-xl border border-emerald-200 bg-white text-slate-900 focus:outline-none focus:border-emerald-500 font-mono"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleSaveCalCom}
+                  disabled={calSaving}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {calSaving ? 'Connexion Cal.com v2...' : 'Connecter & Synchroniser Cal.com'}
+                </button>
+              </div>
             </div>
 
             <div className="space-y-1.5 p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
@@ -2222,11 +2312,10 @@ export default function SettingsPage() {
                   key={st.id}
                   type="button"
                   onClick={() => setSuperSubTab(st.id as any)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                    superSubTab === st.id
-                      ? 'bg-[#7C3AED] text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${superSubTab === st.id
+                    ? 'bg-[#7C3AED] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
                   <span>{st.label}</span>
@@ -2284,11 +2373,10 @@ export default function SettingsPage() {
                   <form
                     onSubmit={handleSaveMaintenance}
                     data-testid="superadmin-maintenance-panel"
-                    className={`p-5 rounded-2xl border space-y-4 ${
-                      maintenanceForm.enabled
-                        ? 'bg-amber-50 border-amber-300'
-                        : 'bg-slate-50 border-slate-200'
-                    }`}
+                    className={`p-5 rounded-2xl border space-y-4 ${maintenanceForm.enabled
+                      ? 'bg-amber-50 border-amber-300'
+                      : 'bg-slate-50 border-slate-200'
+                      }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5">
@@ -2307,11 +2395,10 @@ export default function SettingsPage() {
                         type="button"
                         data-testid="maintenance-toggle-btn"
                         onClick={() => setMaintenanceForm((prev) => ({ ...prev, enabled: !prev.enabled }))}
-                        className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
-                          maintenanceForm.enabled
-                            ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                            : 'bg-slate-900 hover:bg-slate-800 text-white'
-                        }`}
+                        className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${maintenanceForm.enabled
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                          : 'bg-slate-900 hover:bg-slate-800 text-white'
+                          }`}
                       >
                         {maintenanceForm.enabled ? 'Maintenance ACTIVE (Cliquer pour couper)' : 'Site En Ligne (Activer maintenance)'}
                       </button>
@@ -2478,11 +2565,10 @@ export default function SettingsPage() {
                                         isLifetimeFree: !m.is_lifetime_free,
                                       })
                                     }
-                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
-                                      m.is_lifetime_free
-                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50'
-                                    }`}
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer disabled:opacity-40 ${m.is_lifetime_free
+                                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50'
+                                      }`}
                                     title="Basculer l'accès gratuit à vie"
                                   >
                                     <Crown className="w-3 h-3" />
@@ -2601,13 +2687,12 @@ export default function SettingsPage() {
                             </td>
                             <td className="px-4 py-3">
                               <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                  String(tx.status).toUpperCase() === 'SUCCESS'
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : String(tx.status).toUpperCase() === 'PENDING'
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${String(tx.status).toUpperCase() === 'SUCCESS'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : String(tx.status).toUpperCase() === 'PENDING'
                                     ? 'bg-amber-50 text-amber-800 border-amber-200'
                                     : 'bg-rose-50 text-rose-700 border-rose-200'
-                                }`}
+                                  }`}
                               >
                                 {tx.status}
                               </span>
@@ -2638,9 +2723,8 @@ export default function SettingsPage() {
                             {acc.platform}
                           </span>
                           <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                              acc.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
-                            }`}
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${acc.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                              }`}
                           >
                             {acc.status || 'active'}
                           </span>

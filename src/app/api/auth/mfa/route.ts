@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireUser, handleApiError } from '@/lib/security/guards';
 import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
 import { encryptToken, decryptToken } from '@/lib/security/encryption';
-import { generateTotpSecret, verifyTotpCode, buildTotpQrSvg } from '@/lib/totp';
+import { generateTotpSecret, verifyTotpCodeStrict, buildTotpQrSvg } from '@/lib/totp';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +14,7 @@ interface StoredFactor {
   factor_type: 'totp';
   status: 'unverified' | 'verified';
   encryptedSecret: string;
+  lastUsedStep?: number;
   created_at: string;
   updated_at: string;
 }
@@ -175,15 +176,20 @@ export async function POST(req: NextRequest) {
       }
 
       const rawSecret = decryptToken(target.encryptedSecret);
-      const isValid = verifyTotpCode(rawSecret, code.trim(), 1);
-      if (!isValid) {
+      const check = verifyTotpCodeStrict(rawSecret, code.trim(), target.lastUsedStep);
+      if (!check.valid) {
+        const errMessage =
+          check.reason === 'REPLAYED'
+            ? 'Ce code a déjà été utilisé. Attendez le prochain code à 6 chiffres.'
+            : 'Code Authenticator expiré ou invalide. Saisissez le code actuellement affiché.';
         return NextResponse.json(
-          { success: false, error: 'Code Authenticator invalide ou expiré.' },
+          { success: false, error: errMessage, reason: check.reason },
           { status: 401 }
         );
       }
 
       target.status = 'verified';
+      target.lastUsedStep = check.step;
       target.updated_at = new Date().toISOString();
 
       // Upgrade session cookie to AAL2

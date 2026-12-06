@@ -78,12 +78,13 @@ export function generateTotpCode(secretBase32: string, timestampMs = Date.now(),
 }
 
 /**
- * Verifies a 6-digit RFC 6238 TOTP code with ±window time steps in constant time.
+ * Verifies a 6-digit RFC 6238 TOTP code in constant time.
+ * Defaults to strict current-window validation (windowSteps = 0) so expired codes are rejected.
  */
 export function verifyTotpCode(
   secretBase32: string,
   token: string,
-  windowSteps = 1,
+  windowSteps = 0,
   timestampMs = Date.now()
 ): boolean {
   const cleanToken = String(token || '').trim();
@@ -98,6 +99,36 @@ export function verifyTotpCode(
     }
   }
   return false;
+}
+
+/**
+ * Strict TOTP verification with anti-replay (single use per 30s time step) and zero expired-window grace.
+ */
+export function verifyTotpCodeStrict(
+  secretBase32: string,
+  token: string,
+  lastUsedStep?: number,
+  timestampMs = Date.now()
+): { valid: boolean; step: number; reason?: 'INVALID_FORMAT' | 'REPLAYED' | 'EXPIRED_OR_INVALID' } {
+  const step = Math.floor(timestampMs / 1000 / 30);
+  const cleanToken = String(token || '').trim();
+  if (!/^\d{6}$/.test(cleanToken) || !secretBase32) {
+    return { valid: false, step, reason: 'INVALID_FORMAT' };
+  }
+
+  if (typeof lastUsedStep === 'number' && step <= lastUsedStep) {
+    return { valid: false, step, reason: 'REPLAYED' };
+  }
+
+  const candidate = generateTotpCode(secretBase32, timestampMs);
+  const tokenBuf = Buffer.from(cleanToken, 'utf8');
+  const candidateBuf = Buffer.from(candidate, 'utf8');
+
+  if (tokenBuf.length === candidateBuf.length && crypto.timingSafeEqual(tokenBuf, candidateBuf)) {
+    return { valid: true, step };
+  }
+
+  return { valid: false, step, reason: 'EXPIRED_OR_INVALID' };
 }
 
 /**

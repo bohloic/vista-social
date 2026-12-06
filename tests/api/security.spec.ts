@@ -785,6 +785,38 @@ test('36. [SUPERADMIN-MAINTENANCE-QR-PROFILE-SIDEBAR-INBOX] Real ISO QR, Mainten
   assert.equal(layoutSrc.includes('<Header'), false, 'RootLayout must remove the horizontal Header navbar');
 });
 
+test('37. [MFA-STRICT-ANTI-REPLAY-COMPOSIO-PROXY-SASPAY-CALCOM] TOTP rejects expired & replayed codes, Composio uses v3.1 proxy execute & Inbox integrates real SasPay + Cal.com v2', async () => {
+  const fs = await import('node:fs');
+  const { generateTotpSecret, generateTotpCode, verifyTotpCode, verifyTotpCodeStrict } = await import('../../src/lib/totp.ts');
+
+  const secret = generateTotpSecret();
+  const now = 1_700_000_000_000;
+  const expiredPrevCode = generateTotpCode(secret, now - 30_000);
+  const currentCode = generateTotpCode(secret, now);
+
+  assert.equal(verifyTotpCode(secret, expiredPrevCode, undefined, now), false, 'Default verifyTotpCode must reject expired previous-slot code');
+  const expiredRes = verifyTotpCodeStrict(secret, expiredPrevCode, undefined, now);
+  assert.equal(expiredRes.valid, false);
+  assert.equal(expiredRes.reason, 'EXPIRED_OR_INVALID');
+
+  const okRes = verifyTotpCodeStrict(secret, currentCode, undefined, now);
+  assert.equal(okRes.valid, true);
+
+  const replayRes = verifyTotpCodeStrict(secret, currentCode, okRes.step, now);
+  assert.equal(replayRes.valid, false);
+  assert.equal(replayRes.reason, 'REPLAYED');
+
+  const mfaRouteSrc = fs.readFileSync('src/app/api/auth/mfa/route.ts', 'utf-8');
+  const composioSrc = fs.readFileSync('src/lib/composio.ts', 'utf-8');
+  const payLinkSrc = fs.readFileSync('src/app/api/inbox/payment-link/route.ts', 'utf-8');
+  const calRouteSrc = fs.readFileSync('src/app/api/inbox/calcom/route.ts', 'utf-8');
+
+  assert.ok(mfaRouteSrc.includes('verifyTotpCodeStrict') && mfaRouteSrc.includes('lastUsedStep'), 'MFA API must enforce strict verification and anti-replay lastUsedStep');
+  assert.ok(composioSrc.includes('/tools/execute/proxy') && composioSrc.includes('api.linkedin.com/v2/userinfo'), 'Composio must use v3.1 proxy execute for LinkedIn & network profile enrichment');
+  assert.ok(payLinkSrc.includes('requireUser') && payLinkSrc.includes('.strict()') && payLinkSrc.includes('createSasPayCheckoutSession'), 'Inbox payment-link API must enforce auth, strict Zod and real SasPay session creation');
+  assert.ok(calRouteSrc.includes('requireUser') && calRouteSrc.includes('.strict()') && calRouteSrc.includes('loadWorkspaceCalComConfig'), 'Inbox calcom API must enforce auth, strict Zod and encrypted Cal.com v2 config');
+});
+
 
 
 

@@ -41,6 +41,8 @@ export interface NormalizedComposioAccount {
   accountName: string;
   username: string;
   avatarUrl?: string;
+  followersCount?: number;
+  syncDiagnostic?: string;
   createdAt?: string;
 }
 
@@ -571,6 +573,7 @@ export async function executeComposioTool(params: {
   userId: string;
   toolSlug: string;
   connectedAccountId?: string;
+  version?: string;
   arguments: Record<string, unknown>;
 }): Promise<{ ok: boolean; data?: unknown; error?: string; status: number }> {
   const cleanUserId = String(params.userId || '').trim();
@@ -578,18 +581,32 @@ export async function executeComposioTool(params: {
     return { ok: false, error: 'userId requis', status: 401 };
   }
 
-  const res = await composioFetch(
-    `/tools/execute/${encodeURIComponent(params.toolSlug)}`,
+  const bodyStr = JSON.stringify({
+    user_id: cleanUserId,
+    ...(params.connectedAccountId ? { connected_account_id: params.connectedAccountId } : {}),
+    version: params.version || 'latest',
+    arguments: params.arguments || {},
+  });
+
+  let res = await composioFetch(
+    `/api/v3.1/tools/execute/${encodeURIComponent(params.toolSlug)}`,
     {
       method: 'POST',
-      timeoutMs: 12000,
-      body: JSON.stringify({
-        user_id: cleanUserId,
-        ...(params.connectedAccountId ? { connected_account_id: params.connectedAccountId } : {}),
-        arguments: params.arguments || {},
-      }),
+      timeoutMs: 10000,
+      body: bodyStr,
     }
   );
+
+  if (res.status === 404) {
+    res = await composioFetch(
+      `/api/v3/tools/execute/${encodeURIComponent(params.toolSlug)}`,
+      {
+        method: 'POST',
+        timeoutMs: 10000,
+        body: bodyStr,
+      }
+    );
+  }
 
   if (!res.ok) {
     const errMsg = await extractComposioErrorMessage(
@@ -603,13 +620,67 @@ export async function executeComposioTool(params: {
   return { ok: true, data, status: res.status };
 }
 
+/**
+ * Executes a proxied HTTP GET/POST call against an upstream provider API using Composio's
+ * server-side OAuth token injection (`/api/v3.1/tools/execute/proxy`).
+ */
+export async function executeComposioProxy(params: {
+  userId: string;
+  connectedAccountId: string;
+  endpoint: string;
+  method?: 'GET' | 'POST';
+  body?: Record<string, unknown>;
+}): Promise<{ ok: boolean; data?: unknown; error?: string; status: number }> {
+  const cleanUserId = String(params.userId || '').trim();
+  const cleanAccountId = String(params.connectedAccountId || '').trim();
+  if (!cleanUserId || !cleanAccountId) {
+    return { ok: false, error: 'userId et connectedAccountId requis', status: 400 };
+  }
+
+  const bodyStr = JSON.stringify({
+    connected_account_id: cleanAccountId,
+    user_id: cleanUserId,
+    endpoint: params.endpoint,
+    method: params.method || 'GET',
+    ...(params.body ? { body: params.body } : {}),
+  });
+
+  let res = await composioFetch('/api/v3.1/tools/execute/proxy', {
+    method: 'POST',
+    timeoutMs: 10000,
+    body: bodyStr,
+  });
+
+  if (res.status === 404) {
+    res = await composioFetch('/api/v3/tools/execute/proxy', {
+      method: 'POST',
+      timeoutMs: 10000,
+      body: bodyStr,
+    });
+  }
+
+  if (!res.ok) {
+    const errMsg = await extractComposioErrorMessage(
+      res,
+      `Échec proxy Composio (${params.endpoint})`
+    );
+    return { ok: false, error: errMsg, status: res.status };
+  }
+
+  const data = await res.json();
+  return { ok: true, data, status: res.status };
+}
+
 function extractToolPayload(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
+  const dataObj = obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : undefined;
   const nested =
-    (obj.data as Record<string, unknown> | undefined)?.response_data ||
-    (obj.data as Record<string, unknown> | undefined) ||
-    obj.response_data ||
+    (dataObj?.response_data as Record<string, unknown> | undefined) ||
+    (dataObj?.body as Record<string, unknown> | undefined) ||
+    dataObj ||
+    (obj.response_data as Record<string, unknown> | undefined) ||
+    (obj.body as Record<string, unknown> | undefined) ||
     obj;
   if (nested && typeof nested === 'object') {
     const inner = (nested as Record<string, unknown>).profile || nested;
@@ -618,9 +689,13 @@ function extractToolPayload(raw: unknown): Record<string, unknown> | null {
   return null;
 }
 
+function validHttpUrl(val: unknown): string | undefined {
+  return typeof val === 'string' && /^https?:\/\//i.test(val.trim()) ? val.trim() : undefined;
+}
+
 /**
  * Enriches a connected Composio account with real profile info from the upstream network
- * (e.g. LinkedIn name/email/avatar via LINKEDIN_GET_MY_INFO, Gmail via GMAIL_GET_PROFILE).
+ * using Composio v3.1 Proxy Execute (with direct tool execution fallback).
  */
 export async function enrichComposioAccountProfile(
   userId: string,
@@ -630,12 +705,25 @@ export async function enrichComposioAccountProfile(
 
   try {
     if (acc.platform === 'linkedin') {
-      const res = await executeComposioTool({
+      // 1. Primary: LinkedIn OpenID Connect userinfo (matches openid + profile + email scopes)
+      let res = await executeComposioProxy({
         userId,
-        toolSlug: 'LINKEDIN_GET_MY_INFO',
         connectedAccountId: acc.id,
-        arguments: {},
+        endpoint: 'https://api.linkedin.com/v2/userinfo',
+        method: 'GET',
       });
+
+      // 2. Fallback: LINKEDIN_GET_MY_INFO tool
+      if (!res.ok) {
+        res = await executeComposioTool({
+          userId,
+          toolSlug: 'LINKEDIN_GET_MY_INFO',
+          connectedAccountId: acc.id,
+          version: 'latest',
+          arguments: {},
+        });
+      }
+
       if (res.ok && res.data) {
         const p = extractToolPayload(res.data);
         if (p) {
@@ -650,35 +738,208 @@ export async function enrichComposioAccountProfile(
             (typeof p.email === 'string' && p.email.trim()) ||
             (typeof p.emailAddress === 'string' && p.emailAddress.trim()) ||
             '';
-          const vanity =
-            (typeof p.vanityName === 'string' && p.vanityName.trim()) || '';
-          const picture =
-            (typeof p.picture === 'string' && /^https?:\/\//i.test(p.picture) ? p.picture : undefined) ||
-            (typeof p.profilePicture === 'string' && /^https?:\/\//i.test(p.profilePicture)
-              ? p.profilePicture
-              : undefined);
+          const vanity = typeof p.vanityName === 'string' && p.vanityName.trim() ? p.vanityName.trim() : '';
+          const picture = validHttpUrl(p.picture) || validHttpUrl(p.profilePicture);
 
-          const nextHandle = vanity
-            ? vanity.startsWith('@')
-              ? vanity
-              : `@${vanity}`
-            : email || acc.username;
+          if (fullName || email || vanity) {
+            const nextHandle = vanity
+              ? vanity.startsWith('@')
+                ? vanity
+                : `@${vanity}`
+              : email || acc.username;
+            return {
+              ...acc,
+              accountName: fullName || acc.accountName,
+              username: nextHandle,
+              avatarUrl: picture || acc.avatarUrl,
+              syncDiagnostic: 'ok:linkedin_profile',
+            };
+          }
+        }
+      }
+      return { ...acc, syncDiagnostic: res.error || `linkedin_sync_${res.status}` };
+    }
 
+    if (acc.platform === 'instagram') {
+      let res = await executeComposioProxy({
+        userId,
+        connectedAccountId: acc.id,
+        endpoint: 'https://graph.instagram.com/me?fields=id,username,name,profile_picture_url,followers_count',
+        method: 'GET',
+      });
+      if (!res.ok) {
+        res = await executeComposioProxy({
+          userId,
+          connectedAccountId: acc.id,
+          endpoint:
+            'https://graph.facebook.com/v21.0/me/accounts?fields=name,instagram_business_account{id,username,name,profile_picture_url,followers_count}',
+          method: 'GET',
+        });
+      }
+      if (res.ok && res.data) {
+        const p = extractToolPayload(res.data);
+        const ig =
+          (Array.isArray(p?.data) && (p.data[0] as Record<string, unknown> | undefined)?.instagram_business_account as
+            | Record<string, unknown>
+            | undefined) || p;
+        const uname = typeof ig?.username === 'string' ? ig.username.trim() : '';
+        const name = typeof ig?.name === 'string' ? ig.name.trim() : '';
+        const pic = validHttpUrl(ig?.profile_picture_url);
+        const followers = typeof ig?.followers_count === 'number' ? ig.followers_count : undefined;
+        if (uname || name) {
           return {
             ...acc,
-            accountName: fullName || acc.accountName,
-            username: nextHandle,
-            avatarUrl: picture || acc.avatarUrl,
+            accountName: name || `@${uname}`,
+            username: uname ? (uname.startsWith('@') ? uname : `@${uname}`) : acc.username,
+            avatarUrl: pic || acc.avatarUrl,
+            followersCount: followers,
+            syncDiagnostic: 'ok:instagram_profile',
           };
         }
       }
-    } else if (acc.platform === 'gmail') {
-      const res = await executeComposioTool({
+      return { ...acc, syncDiagnostic: res.error || `instagram_sync_${res.status}` };
+    }
+
+    if (acc.platform === 'facebook') {
+      const res = await executeComposioProxy({
         userId,
-        toolSlug: 'GMAIL_GET_PROFILE',
         connectedAccountId: acc.id,
-        arguments: { user_id: 'me' },
+        endpoint: 'https://graph.facebook.com/v21.0/me?fields=id,name,email,picture.type(large)',
+        method: 'GET',
       });
+      if (res.ok && res.data) {
+        const p = extractToolPayload(res.data);
+        const name = typeof p?.name === 'string' ? p.name.trim() : '';
+        const email = typeof p?.email === 'string' ? p.email.trim() : '';
+        const picData = (p?.picture as Record<string, unknown> | undefined)?.data as
+          | Record<string, unknown>
+          | undefined;
+        const pic = validHttpUrl(picData?.url) || validHttpUrl(p?.picture);
+        if (name || email) {
+          return {
+            ...acc,
+            accountName: name || acc.accountName,
+            username: email || name || acc.username,
+            avatarUrl: pic || acc.avatarUrl,
+            syncDiagnostic: 'ok:facebook_profile',
+          };
+        }
+      }
+      return { ...acc, syncDiagnostic: res.error || `facebook_sync_${res.status}` };
+    }
+
+    if (acc.platform === 'tiktok') {
+      const res = await executeComposioProxy({
+        userId,
+        connectedAccountId: acc.id,
+        endpoint:
+          'https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url,username,follower_count',
+        method: 'GET',
+      });
+      if (res.ok && res.data) {
+        const p = extractToolPayload(res.data);
+        const userObj =
+          ((p?.data as Record<string, unknown> | undefined)?.user as Record<string, unknown> | undefined) ||
+          (p?.user as Record<string, unknown> | undefined) ||
+          p;
+        const displayName = typeof userObj?.display_name === 'string' ? userObj.display_name.trim() : '';
+        const uname = typeof userObj?.username === 'string' ? userObj.username.trim() : '';
+        const avatar = validHttpUrl(userObj?.avatar_url);
+        const followers = typeof userObj?.follower_count === 'number' ? userObj.follower_count : undefined;
+        if (displayName || uname) {
+          return {
+            ...acc,
+            accountName: displayName || `@${uname}`,
+            username: uname ? (uname.startsWith('@') ? uname : `@${uname}`) : acc.username,
+            avatarUrl: avatar || acc.avatarUrl,
+            followersCount: followers,
+            syncDiagnostic: 'ok:tiktok_profile',
+          };
+        }
+      }
+      return { ...acc, syncDiagnostic: res.error || `tiktok_sync_${res.status}` };
+    }
+
+    if (acc.platform === 'twitter') {
+      const res = await executeComposioProxy({
+        userId,
+        connectedAccountId: acc.id,
+        endpoint: 'https://api.x.com/2/users/me?user.fields=name,username,profile_image_url,public_metrics',
+        method: 'GET',
+      });
+      if (res.ok && res.data) {
+        const p = extractToolPayload(res.data);
+        const u = (p?.data as Record<string, unknown> | undefined) || p;
+        const name = typeof u?.name === 'string' ? u.name.trim() : '';
+        const uname = typeof u?.username === 'string' ? u.username.trim() : '';
+        const pic = validHttpUrl(u?.profile_image_url);
+        const metrics = u?.public_metrics as Record<string, unknown> | undefined;
+        const followers = typeof metrics?.followers_count === 'number' ? metrics.followers_count : undefined;
+        if (name || uname) {
+          return {
+            ...acc,
+            accountName: name || `@${uname}`,
+            username: uname ? (uname.startsWith('@') ? uname : `@${uname}`) : acc.username,
+            avatarUrl: pic || acc.avatarUrl,
+            followersCount: followers,
+            syncDiagnostic: 'ok:twitter_profile',
+          };
+        }
+      }
+      return { ...acc, syncDiagnostic: res.error || `twitter_sync_${res.status}` };
+    }
+
+    if (acc.platform === 'youtube') {
+      const res = await executeComposioProxy({
+        userId,
+        connectedAccountId: acc.id,
+        endpoint: 'https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true',
+        method: 'GET',
+      });
+      if (res.ok && res.data) {
+        const p = extractToolPayload(res.data);
+        const items = Array.isArray(p?.items) ? (p.items as Array<Record<string, unknown>>) : [];
+        const ch = items[0];
+        const snippet = ch?.snippet as Record<string, unknown> | undefined;
+        const stats = ch?.statistics as Record<string, unknown> | undefined;
+        const title = typeof snippet?.title === 'string' ? snippet.title.trim() : '';
+        const customUrl = typeof snippet?.customUrl === 'string' ? snippet.customUrl.trim() : '';
+        const thumb = validHttpUrl(
+          ((snippet?.thumbnails as Record<string, unknown> | undefined)?.default as
+            | Record<string, unknown>
+            | undefined)?.url
+        );
+        const subs = stats?.subscriberCount ? Number(stats.subscriberCount) : undefined;
+        if (title) {
+          return {
+            ...acc,
+            accountName: title,
+            username: customUrl || title,
+            avatarUrl: thumb || acc.avatarUrl,
+            followersCount: Number.isFinite(subs) ? subs : undefined,
+            syncDiagnostic: 'ok:youtube_profile',
+          };
+        }
+      }
+      return { ...acc, syncDiagnostic: res.error || `youtube_sync_${res.status}` };
+    }
+
+    if (acc.platform === 'gmail') {
+      let res = await executeComposioProxy({
+        userId,
+        connectedAccountId: acc.id,
+        endpoint: 'https://gmail.googleapis.com/gmail/v1/users/me/profile',
+        method: 'GET',
+      });
+      if (!res.ok) {
+        res = await executeComposioTool({
+          userId,
+          toolSlug: 'GMAIL_GET_PROFILE',
+          connectedAccountId: acc.id,
+          version: 'latest',
+          arguments: { user_id: 'me' },
+        });
+      }
       if (res.ok && res.data) {
         const p = extractToolPayload(res.data);
         const email =
@@ -690,12 +951,17 @@ export async function enrichComposioAccountProfile(
             ...acc,
             accountName: `Gmail (${email})`,
             username: email,
+            syncDiagnostic: 'ok:gmail_profile',
           };
         }
       }
+      return { ...acc, syncDiagnostic: res.error || `gmail_sync_${res.status}` };
     }
-  } catch {
-    // Non-blocking enrichment: fallback to normalized Composio metadata
+  } catch (err) {
+    return {
+      ...acc,
+      syncDiagnostic: err instanceof Error ? err.message : 'enrichment_error',
+    };
   }
 
   return acc;
@@ -708,7 +974,11 @@ export async function syncComposioAccountsToSupabase(params: {
   workspaceId?: string;
   encryptTokenFn: (raw: string) => string;
   accounts?: NormalizedComposioAccount[];
-}): Promise<{ accounts: NormalizedComposioAccount[]; activeToolkits: string[] }> {
+}): Promise<{
+  accounts: NormalizedComposioAccount[];
+  activeToolkits: string[];
+  diagnostics: Array<{ platform: string; accountName: string; status: string }>;
+}> {
   const rawAccounts =
     params.accounts || (await listComposioConnectedAccounts(params.userId, ['ACTIVE']));
 
@@ -724,8 +994,14 @@ export async function syncComposioAccountsToSupabase(params: {
     )
   );
 
+  const diagnostics = activeAccounts.map((a) => ({
+    platform: a.platform,
+    accountName: a.accountName,
+    status: a.syncDiagnostic || 'fallback',
+  }));
+
   if (!params.supabase || !params.workspaceId || activeAccounts.length === 0) {
-    return { accounts: activeAccounts, activeToolkits };
+    return { accounts: activeAccounts, activeToolkits, diagnostics };
   }
 
   const nowIso = new Date().toISOString();
@@ -748,6 +1024,7 @@ export async function syncComposioAccountsToSupabase(params: {
         composio_connection_id: acc.id,
         composio_user_id: params.userId,
         toolkit_slug: acc.toolkitSlug,
+        sync_diagnostic: acc.syncDiagnostic || 'ok',
         synced_at: nowIso,
       };
 
@@ -758,6 +1035,7 @@ export async function syncComposioAccountsToSupabase(params: {
             account_name: acc.accountName.slice(0, 120),
             username: acc.username.slice(0, 120),
             ...(acc.avatarUrl ? { avatar_url: acc.avatarUrl } : {}),
+            ...(typeof acc.followersCount === 'number' ? { followers_count: acc.followersCount } : {}),
             access_token: encryptedToken,
             is_connected: true,
             status: 'active',
@@ -776,7 +1054,7 @@ export async function syncComposioAccountsToSupabase(params: {
           access_token: encryptedToken,
           is_connected: true,
           status: 'active',
-          followers_count: 0,
+          followers_count: typeof acc.followersCount === 'number' ? acc.followersCount : 0,
           metadata,
         });
       }
@@ -785,5 +1063,5 @@ export async function syncComposioAccountsToSupabase(params: {
     }
   }
 
-  return { accounts: activeAccounts, activeToolkits };
+  return { accounts: activeAccounts, activeToolkits, diagnostics };
 }
