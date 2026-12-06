@@ -750,6 +750,41 @@ test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Default signup is clie
   assert.equal(settingsSrc.includes('bg-slate-900/60 border border-slate-800 gap-3'), false, 'Team member cards must use high-contrast light cards');
 });
 
+test('36. [SUPERADMIN-MAINTENANCE-QR-PROFILE-SIDEBAR-INBOX] Real ISO QR, Maintenance gate, Full Super-Admin PATCH, Editable Profile, Composio Enrichment & Collapsible Sidebar without Header', async () => {
+  const fs = await import('node:fs');
+  const totpSrc = fs.readFileSync('src/lib/totp.ts', 'utf-8');
+  const adminMaintSrc = fs.readFileSync('src/app/api/admin/maintenance/route.ts', 'utf-8');
+  const middlewareSrc = fs.readFileSync('src/middleware.ts', 'utf-8');
+  const adminOverviewSrc = fs.readFileSync('src/app/api/admin/overview/route.ts', 'utf-8');
+  const profileSrc = fs.readFileSync('src/app/api/auth/profile/route.ts', 'utf-8');
+  const composioSrc = fs.readFileSync('src/lib/composio.ts', 'utf-8');
+  const sidebarSrc = fs.readFileSync('src/components/Sidebar.tsx', 'utf-8');
+  const layoutSrc = fs.readFileSync('src/app/layout.tsx', 'utf-8');
+  const settingsSrc = fs.readFileSync('src/app/settings/page.tsx', 'utf-8');
+
+  // 1. Real scannable ISO-18004 QR code + copy key in Settings
+  assert.ok(totpSrc.includes('QRCode.create') && totpSrc.includes('crispEdges'), 'totp.ts must generate real ISO/IEC 18004 QR modules via qrcode');
+  assert.ok(settingsSrc.includes('settings-mfa-copy-secret'), 'Settings MFA panel must provide Copy Secret button');
+
+  // 2. Site maintenance enforcement & Super-Admin PATCH supervision
+  assert.ok(adminMaintSrc.includes("user.role !== 'super_admin'") && adminMaintSrc.includes('.strict()'), 'Maintenance admin route must enforce super_admin and strict Zod');
+  assert.ok(middlewareSrc.includes('getMaintenanceStatus') && middlewareSrc.includes("'/maintenance'"), 'Middleware must enforce global site maintenance mode');
+  assert.ok(
+    adminOverviewSrc.includes('export async function PATCH') &&
+      adminOverviewSrc.includes('update_workspace_plan') &&
+      adminOverviewSrc.includes(".select('id, workspace_id, platform, account_name, username, status, is_connected, followers_count, updated_at')"),
+    'Admin overview PATCH must manage plans and strictly allowlist non-sensitive social account columns'
+  );
+
+  // 3. Complete profile API & Composio real enrichment
+  assert.ok(profileSrc.includes('requireUser') && profileSrc.includes('.strict()') && profileSrc.includes('verifyPassword'), 'Profile API must enforce requireUser, strict Zod, and password verification');
+  assert.ok(composioSrc.includes('enrichComposioAccountProfile') && composioSrc.includes('LINKEDIN_GET_MY_INFO'), 'Composio client must enrich LinkedIn accounts with real profile info');
+
+  // 4. Collapsible sidebar replacing horizontal Header + Subscription promo CTA
+  assert.ok(sidebarSrc.includes('sidebar-collapse-toggle') && sidebarSrc.includes('Souscrire à un abonnement'), 'Sidebar must support collapse/expand and link promo card to /billing');
+  assert.equal(layoutSrc.includes('<Header'), false, 'RootLayout must remove the horizontal Header navbar');
+});
+
 
 
 

@@ -195,12 +195,10 @@ export default function AnalyticsPage() {
         <div>
           <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
             <BarChart3 className="w-6 h-6 text-violet-600" />
-            Analyses &amp; Rapports de Performance
+            Analytics
           </h1>
-          <p className="text-xs text-slate-600 font-medium">
-            {projectionMode
-              ? 'Projection simulée par IA Gemini pour démonstration commerciale.'
-              : 'Données réelles synchronisées depuis vos comptes et publications PostgreSQL.'}
+          <p className="text-xs text-slate-500 font-medium">
+            {projectionMode ? 'Projection simulée par IA.' : 'Métriques synchronisées en temps réel.'}
           </p>
         </div>
 

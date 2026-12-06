@@ -375,15 +375,15 @@ export default function BillingPage() {
           <span>Abonnements &amp; Monétisation PulseSocial</span>
         </div>
 
-        <h1 className="text-3xl sm:text-5xl font-black font-fredoka text-[#1E1B4B] tracking-tight">
-          Tarification Adaptée &amp; Paiement{' '}
+        <h1 className="text-3xl sm:text-4xl font-black font-fredoka text-[#1E1B4B] tracking-tight">
+          Abonnements &amp;{' '}
           <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#FF4D6D] via-[#7C3AED] to-[#6366F1]">
             Mobile Money
           </span>
         </h1>
 
-        <p className="text-sm text-slate-600 font-medium font-jakarta leading-relaxed">
-          Débloquez plus de réseaux sociaux, de pages bio, d&apos;équipes et l&apos;IA Gemini 3.5 Flash Lite illimitée en direct via Orange Money, MTN MoMo, Wave, Moov ou Carte Bancaire.
+        <p className="text-xs sm:text-sm text-slate-600 font-medium font-jakarta">
+          Orange Money, MTN MoMo, Wave, Moov ou Carte Bancaire.
         </p>
 
         {/* Currency Switcher */}

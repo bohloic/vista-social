@@ -6,13 +6,14 @@ import { usePathname } from 'next/navigation';
 import { Fredoka, Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
 import { Sidebar } from '@/components/Sidebar';
-import { Header } from '@/components/Header';
 import { ComposerModal } from '@/components/ComposerModal';
 import { LegalModal } from '@/components/LegalModals';
 import { GlobalAICopilot } from '@/components/GlobalAICopilot';
 import { CookieConsentBanner } from '@/components/CookieConsentBanner';
 import { RoleGuard } from '@/components/RoleGuard';
 import { Post } from '@/lib/types';
+import { Menu, Wrench } from 'lucide-react';
+import Image from 'next/image';
 
 const fredoka = Fredoka({
   subsets: ['latin'],
@@ -36,9 +37,11 @@ export default function RootLayout({
   const [composerOpen, setComposerOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [legalModalType, setLegalModalType] = useState<'privacy' | 'terms' | null>(null);
+  const [maintenanceBanner, setMaintenanceBanner] = useState(false);
   const pathname = usePathname();
   const isSetupOrPublic =
     pathname?.startsWith('/setup') ||
+    pathname?.startsWith('/maintenance') ||
     pathname?.startsWith('/p/') ||
     pathname?.startsWith('/login') ||
     pathname?.startsWith('/verify-email') ||
@@ -61,6 +64,13 @@ export default function RootLayout({
       .then((data) => {
         if (data && !data.authenticated) {
           window.location.href = '/login';
+          return;
+        }
+        if (data?.user?.role === 'super_admin') {
+          fetch('/api/maintenance', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((m) => setMaintenanceBanner(Boolean(m?.enabled)))
+            .catch(() => {});
         }
       })
       .catch(() => {
@@ -137,37 +147,51 @@ export default function RootLayout({
 
             {/* Primary Content Container */}
             <div className="flex-1 flex flex-col min-w-0">
-              <Header
-                onOpenComposer={() => setComposerOpen(true)}
-                onToggleMobileMenu={() => setMobileMenuOpen(!mobileMenuOpen)}
-              />
+              {/* Minimal mobile-only top bar for drawer navigation (no desktop horizontal navbar) */}
+              <div className="lg:hidden h-14 px-4 border-b border-violet-100 bg-white flex items-center justify-between sticky top-0 z-30">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(true)}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-600 hover:bg-violet-50 cursor-pointer"
+                  aria-label="Ouvrir le menu de navigation"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+                <Link href="/" className="flex items-center gap-2">
+                  <Image src="/logo.svg" alt="PulseSocial" width={28} height={28} />
+                  <span className="font-fredoka font-semibold text-base text-[#1E1B4B]">
+                    Pulse<span className="text-[#7C3AED]">Social</span>
+                  </span>
+                </Link>
+                <div className="w-11" />
+              </div>
+
+              {maintenanceBanner && (
+                <div className="px-4 py-2 bg-amber-500 text-slate-950 text-xs font-bold flex items-center justify-center gap-2">
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>Mode maintenance actif — Seul le Super-Admin a accès au site.</span>
+                  <Link href="/settings" className="underline ml-1">
+                    Gérer
+                  </Link>
+                </div>
+              )}
+
               <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 overflow-y-auto">
                 <RoleGuard>{children}</RoleGuard>
               </main>
 
-              {/* Discrete Legal & Compliance Footer with safe clearance for floating assistant */}
-              <footer className="px-6 pr-24 sm:pr-60 pb-20 sm:pb-4 py-4 border-t border-slate-200/80 bg-white/95 text-[11px] text-slate-600 flex flex-col sm:flex-row items-center justify-between gap-2">
-                <div>
-                  <span className="font-medium">© 2026 PulseSocial. Conforme ARTCI (Loi n° 2013-450) &amp; RGPD.</span>
-                </div>
-                <div className="flex items-center gap-3 sm:gap-4 flex-wrap">
-                  <Link
-                    href="/mentions-legales"
-                    className="hover:text-violet-700 font-semibold transition-colors text-slate-600"
-                  >
-                    Mentions Légales
+              {/* Discrete Legal & Compliance Footer */}
+              <footer className="px-6 pr-24 sm:pr-56 pb-20 sm:pb-3 py-3 border-t border-slate-200/80 bg-white/95 text-[11px] text-slate-500 flex flex-col sm:flex-row items-center justify-between gap-2">
+                <span>© 2026 PulseSocial</span>
+                <div className="flex items-center gap-4 flex-wrap">
+                  <Link href="/mentions-legales" className="hover:text-violet-700 font-medium">
+                    Mentions légales
                   </Link>
-                  <Link
-                    href="/confidentialite"
-                    className="hover:text-violet-700 font-semibold transition-colors text-slate-600"
-                  >
-                    Confidentialité (ARTCI / RGPD)
+                  <Link href="/confidentialite" className="hover:text-violet-700 font-medium">
+                    Confidentialité
                   </Link>
-                  <Link
-                    href="/cgu"
-                    className="hover:text-violet-700 font-semibold transition-colors text-slate-600"
-                  >
-                    CGU &amp; WhatsApp 24h
+                  <Link href="/cgu" className="hover:text-violet-700 font-medium">
+                    CGU
                   </Link>
                 </div>
               </footer>

@@ -121,6 +121,7 @@ export async function GET(req: NextRequest) {
             id: profile.id,
             email: profile.email,
             fullName: profile.full_name || userFullName || 'Utilisateur',
+            avatarUrl: profile.avatar_url || '',
             role: profile.role || userRole,
             isLifetimeFree: profile.is_lifetime_free ?? isLifetimeFree,
             workspace: wsObj || { id: wsId, name: 'Pulse Social Studio', plan: workspacePlan },

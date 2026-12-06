@@ -285,10 +285,10 @@ export default function PulsePagesBuilder() {
         <div>
           <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
             <Globe2 className="w-6 h-6 text-violet-600" />
-            Pulse Pages (Constructeur Link-in-Bio)
+            Pulse Pages
           </h1>
-          <p className="text-xs text-slate-600 font-medium">
-            Créez une micro-page d&apos;atterrissage personnalisée pour vos bios Instagram, TikTok &amp; X avec suivi d&apos;audience en direct.
+          <p className="text-xs text-slate-500 font-medium">
+            Votre page Link-in-Bio multi-réseaux.
           </p>
         </div>
 

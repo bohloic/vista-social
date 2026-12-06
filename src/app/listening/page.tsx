@@ -137,10 +137,10 @@ export default function ListeningPage() {
           <div>
             <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
               <Radio className="w-6 h-6 text-violet-600 animate-pulse" />
-              Social Listening &amp; Surveillance de Marque
+              Listening &amp; Veille
             </h1>
-            <p className="text-xs text-slate-600 font-medium">
-              Surveillez les mentions de votre marque ({workspaceName}), hashtags sectoriels et signaux concurrents en temps réel.
+            <p className="text-xs text-slate-500 font-medium">
+              Mentions et signaux pour {workspaceName}.
             </p>
           </div>
 

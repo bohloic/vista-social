@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import QRCode from 'qrcode';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -100,52 +101,27 @@ export function verifyTotpCode(
 }
 
 /**
- * Builds a deterministic, self-contained SVG QR matrix representation for TOTP enrollment (zero external network leak).
+ * Builds a genuine ISO/IEC 18004 scannable SVG QR code for TOTP enrollment (zero external network leak).
  */
 export function buildTotpQrSvg(otpauthUri: string, secretBase32: string): string {
-  const hash = crypto.createHash('sha256').update(otpauthUri).digest();
-  const size = 21;
-  const cell = 8;
-  const margin = 16;
-  const total = size * cell + margin * 2;
-  const rects: string[] = [];
+  const qr = QRCode.create(otpauthUri, { errorCorrectionLevel: 'M' });
+  const moduleCount = qr.modules.size;
+  const quietZone = 4;
+  const totalModules = moduleCount + quietZone * 2;
+  const paths: string[] = [];
 
-  const isFinder = (r: number, c: number) =>
-    (r < 7 && c < 7) || (r < 7 && c >= size - 7) || (r >= size - 7 && c < 7);
-
-  const drawFinder = (ox: number, oy: number) => {
-    for (let r = 0; r < 7; r++) {
-      for (let col = 0; col < 7; col++) {
-        if (r === 0 || r === 6 || col === 0 || col === 6 || (r >= 2 && r <= 4 && col >= 2 && col <= 4)) {
-          rects.push(
-            `<rect x="${margin + (ox + col) * cell}" y="${margin + (oy + r) * cell}" width="${cell}" height="${cell}" fill="#1E1B4B" rx="1"/>`
-          );
-        }
-      }
-    }
-  };
-
-  drawFinder(0, 0);
-  drawFinder(size - 7, 0);
-  drawFinder(0, size - 7);
-
-  let bitIdx = 0;
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (isFinder(r, c)) continue;
-      const byte = hash[Math.floor(bitIdx / 8) % hash.length];
-      const bit = (byte >> (bitIdx % 8)) & 1;
-      bitIdx++;
-      if (bit === 1) {
-        rects.push(
-          `<rect x="${margin + c * cell}" y="${margin + r * cell}" width="${cell}" height="${cell}" fill="#1E1B4B" rx="1"/>`
+  for (let row = 0; row < moduleCount; row++) {
+    for (let col = 0; col < moduleCount; col++) {
+      if (qr.modules.get(row, col)) {
+        paths.push(
+          `<rect x="${col + quietZone}" y="${row + quietZone}" width="1" height="1" fill="#0F172A"/>`
         );
       }
     }
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="200" height="200" role="img" aria-label="QR Code TOTP PulseSocial (${secretBase32.slice(0, 6)}...)">
-  <rect width="100%" height="100%" fill="#FFFFFF" rx="16"/>
-  ${rects.join('\n  ')}
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalModules} ${totalModules}" width="220" height="220" shape-rendering="crispEdges" role="img" aria-label="QR Code TOTP PulseSocial (${secretBase32.slice(0, 6)}...)">
+  <rect width="${totalModules}" height="${totalModules}" fill="#FFFFFF"/>
+  ${paths.join('\n  ')}
 </svg>`;
 }

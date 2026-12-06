@@ -252,12 +252,12 @@ export default function DashboardPage() {
               Vue {ROLE_LABELS[userRole]} • {workspaceName || 'Mon Espace'}
             </span>
           </div>
-          <p className="text-xs sm:text-sm text-slate-500 font-medium mt-0.5">
+          <p className="text-xs text-slate-500 font-medium mt-0.5">
             {userRole === 'client'
-              ? 'Consultez vos indicateurs clés et validez les publications soumises à votre approbation.'
+              ? 'Indicateurs clés et validation de vos publications.'
               : userRole === 'editor'
-              ? 'Gérez vos brouillons créatifs, préparez vos visuels Flyers et soumettez vos posts pour validation.'
-              : 'Voici les performances en temps réel de votre audience et de vos publications aujourd’hui.'}
+              ? 'Brouillons et visuels prêts pour validation.'
+              : 'Vue temps réel de votre audience et vos publications.'}
           </p>
         </div>
         <div className="flex items-center gap-2">

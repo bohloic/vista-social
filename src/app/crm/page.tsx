@@ -431,10 +431,10 @@ export default function CRMPage() {
         <div>
           <h1 className="text-2xl font-black font-fredoka text-[#1E1B4B] flex items-center gap-2">
             <Briefcase className="w-6 h-6 text-[#7C3AED]" />
-            Pipeline de Vente &amp; Mini-CRM (Social Selling)
+            Pipeline CRM
           </h1>
-          <p className="text-xs text-slate-600 font-medium font-jakarta">
-            Suivez vos opportunités commerciales issues des réseaux, générez des liens de paiement et suivez vos clôtures en Francs CFA.
+          <p className="text-xs text-slate-500 font-medium font-jakarta">
+            Opportunités sociales et encaissements FCFA.
           </p>
         </div>
 

@@ -85,8 +85,18 @@ export async function GET(req: NextRequest) {
       if (prof?.workspace_id) {
         workspaceId = prof.workspace_id;
       } else {
-        const { data: firstWs } = await supabase.from('workspaces').select('id').limit(1).maybeSingle();
-        if (firstWs?.id) workspaceId = firstWs.id;
+        const { data: memberWs } = await supabase
+          .from('workspace_members')
+          .select('workspace_id')
+          .eq('user_id', user.id)
+          .limit(1)
+          .maybeSingle();
+        if (memberWs?.workspace_id) {
+          workspaceId = memberWs.workspace_id;
+        } else if (user.role === 'super_admin') {
+          const { data: firstWs } = await supabase.from('workspaces').select('id').limit(1).maybeSingle();
+          if (firstWs?.id) workspaceId = firstWs.id;
+        }
       }
     }
 

@@ -31,6 +31,13 @@ import {
   AlertTriangle,
   Eye,
   EyeOff,
+  Copy,
+  Wrench,
+  CreditCard,
+  Upload,
+  Building2,
+  Crown,
+  Activity,
 } from 'lucide-react';
 
 interface TeamMember {
@@ -149,9 +156,33 @@ export default function SettingsPage() {
   const [enrollingFactorId, setEnrollingFactorId] = useState<string | null>(null);
   const [enrollingQr, setEnrollingQr] = useState<string | null>(null);
   const [enrollingSecret, setEnrollingSecret] = useState<string | null>(null);
+  const [enrollingUri, setEnrollingUri] = useState<string | null>(null);
+  const [copiedMfaSecret, setCopiedMfaSecret] = useState(false);
+  const [copiedMfaUri, setCopiedMfaUri] = useState(false);
   const [totpCode, setTotpCode] = useState<string>('');
   const [mfaLoading, setMfaLoading] = useState<boolean>(false);
   const [mfaError, setMfaError] = useState<string | null>(null);
+
+  // Full User Profile State
+  const [profileForm, setProfileForm] = useState({
+    fullName: '',
+    avatarUrl: '',
+    phone: '',
+    jobTitle: '',
+    bio: '',
+    country: "Côte d'Ivoire",
+    timezone: 'Africa/Abidjan',
+    language: 'fr' as 'fr' | 'en',
+    workspaceName: '',
+    hasPassword: false,
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [syncingAccounts, setSyncingAccounts] = useState(false);
 
   // Interactive OAuth Modal state
   const [oauthModalProvider, setOauthModalProvider] = useState<typeof OAUTH_PROVIDERS[0] | null>(null);
@@ -177,12 +208,26 @@ export default function SettingsPage() {
   // Super-Admin global overview state
   const [adminOverviewLoading, setAdminOverviewLoading] = useState(false);
   const [adminSearch, setAdminSearch] = useState('');
+  const [superSubTab, setSuperSubTab] = useState<'overview' | 'workspaces' | 'payments' | 'accounts'>('overview');
+  const [maintenanceForm, setMaintenanceForm] = useState({
+    enabled: false,
+    message: 'PulseSocial est actuellement en maintenance planifiée. Nos équipes rétablissent le service très rapidement.',
+    estimatedReturn: '',
+  });
+  const [maintenanceSaving, setMaintenanceSaving] = useState(false);
   const [adminOverview, setAdminOverview] = useState<{
     summary: {
       totalWorkspaces: number;
       totalUsers: number;
       totalAdmins: number;
+      totalClients?: number;
       totalSuperAdmins: number;
+      totalSocialAccounts?: number;
+      totalPosts?: number;
+      activePaidWorkspaces?: number;
+      totalRevenueXof?: number;
+      successfulPaymentsCount?: number;
+      pendingPaymentsCount?: number;
     };
     workspaces: Array<{
       id: string;
@@ -192,9 +237,40 @@ export default function SettingsPage() {
       created_at?: string;
       adminsCount: number;
       membersCount: number;
+      socialAccountsCount?: number;
+      postsCount?: number;
       members: Array<TeamMember & { workspace_id?: string | null }>;
     }>;
     unassignedUsers: Array<TeamMember & { workspace_id?: string | null }>;
+    payments?: Array<{
+      id: string;
+      workspace_id: string;
+      workspace_name: string;
+      provider: string;
+      currency: string;
+      amount: number;
+      plan: string;
+      status: string;
+      transaction_ref: string;
+      created_at: string;
+    }>;
+    socialAccounts?: Array<{
+      id: string;
+      workspace_id: string;
+      workspace_name: string;
+      platform: string;
+      account_name: string;
+      username: string;
+      status: string;
+      is_connected: boolean;
+      followers_count?: number;
+      updated_at?: string;
+    }>;
+    maintenance?: {
+      enabled: boolean;
+      message: string;
+      estimatedReturn: string;
+    };
   } | null>(null);
 
   // Real API Tokens form
@@ -253,7 +329,7 @@ export default function SettingsPage() {
     }
   };
 
-  // Fetch global Super-Admin overview across all workspaces & admins
+  // Fetch global Super-Admin overview across all workspaces, payments, accounts & maintenance
   const fetchAdminOverview = async () => {
     setAdminOverviewLoading(true);
     try {
@@ -265,13 +341,208 @@ export default function SettingsPage() {
             summary: data.summary,
             workspaces: data.workspaces || [],
             unassignedUsers: data.unassignedUsers || [],
+            payments: data.payments || [],
+            socialAccounts: data.socialAccounts || [],
+            maintenance: data.maintenance,
           });
+          if (data.maintenance) {
+            setMaintenanceForm({
+              enabled: Boolean(data.maintenance.enabled),
+              message:
+                data.maintenance.message ||
+                'PulseSocial est actuellement en maintenance planifiée. Nos équipes rétablissent le service très rapidement.',
+              estimatedReturn: data.maintenance.estimatedReturn || '',
+            });
+          }
         }
       }
     } catch {
       console.warn('Failed to fetch super-admin overview');
     } finally {
       setAdminOverviewLoading(false);
+    }
+  };
+
+  const fetchUserProfile = async () => {
+    setProfileLoading(true);
+    try {
+      const res = await fetch('/api/auth/profile', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.profile) {
+          setProfileForm((prev) => ({
+            ...prev,
+            fullName: data.profile.fullName || '',
+            avatarUrl: data.profile.avatarUrl || '',
+            phone: data.profile.phone || '',
+            jobTitle: data.profile.jobTitle || '',
+            bio: data.profile.bio || '',
+            country: data.profile.country || "Côte d'Ivoire",
+            timezone: data.profile.timezone || 'Africa/Abidjan',
+            language: data.profile.language === 'en' ? 'en' : 'fr',
+            workspaceName: data.profile.workspaceName || '',
+            hasPassword: Boolean(data.profile.hasPassword),
+          }));
+        }
+      }
+    } catch {
+      // ignore
+    } finally {
+      setProfileLoading(false);
+    }
+  };
+
+  const handleUploadAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAvatarUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (res.ok && data?.url) {
+        setProfileForm((prev) => ({ ...prev, avatarUrl: data.url }));
+        setConnectMessage('✓ Photo importée. Pensez à enregistrer votre profil.');
+      } else {
+        setConnectMessage(`Erreur import photo : ${data?.error || 'Format non supporté'}`);
+      }
+    } catch {
+      setConnectMessage('Erreur réseau lors de l’import de la photo.');
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (profileForm.newPassword && profileForm.newPassword !== profileForm.confirmPassword) {
+      setConnectMessage('Erreur : les deux mots de passe ne correspondent pas.');
+      return;
+    }
+
+    setProfileSaving(true);
+    try {
+      const payload: Record<string, unknown> = {
+        fullName: profileForm.fullName.trim(),
+        avatarUrl: profileForm.avatarUrl.trim(),
+        phone: profileForm.phone.trim(),
+        jobTitle: profileForm.jobTitle.trim(),
+        bio: profileForm.bio.trim(),
+        country: profileForm.country.trim() || "Côte d'Ivoire",
+        timezone: profileForm.timezone.trim() || 'Africa/Abidjan',
+        language: profileForm.language,
+      };
+      if (isAdminOrSuper && profileForm.workspaceName.trim()) {
+        payload.workspaceName = profileForm.workspaceName.trim();
+      }
+      if (profileForm.newPassword.trim()) {
+        if (profileForm.currentPassword) {
+          payload.currentPassword = profileForm.currentPassword;
+        }
+        payload.newPassword = profileForm.newPassword.trim();
+      }
+
+      const res = await fetch('/api/auth/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ ${data.message || 'Profil mis à jour.'}`);
+        setCurrentUser((prev) => ({
+          ...prev,
+          fullName: data.profile?.fullName || prev.fullName,
+          workspaceName: data.profile?.workspaceName || prev.workspaceName,
+        }));
+        setProfileForm((prev) => ({
+          ...prev,
+          currentPassword: '',
+          newPassword: '',
+          confirmPassword: '',
+          hasPassword: prev.hasPassword || Boolean(payload.newPassword),
+        }));
+        try {
+          const cached = JSON.parse(localStorage.getItem('pulsesocial_user') || '{}');
+          localStorage.setItem(
+            'pulsesocial_user',
+            JSON.stringify({
+              ...cached,
+              fullName: data.profile?.fullName || cached.fullName,
+              avatarUrl: data.profile?.avatarUrl ?? cached.avatarUrl,
+            })
+          );
+          window.dispatchEvent(new Event('profile-updated'));
+        } catch {
+          // ignore
+        }
+      } else {
+        setConnectMessage(`Erreur : ${data?.error || 'Mise à jour impossible.'}`);
+      }
+    } catch {
+      setConnectMessage('Erreur réseau lors de la mise à jour du profil.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const handleSyncComposioAccounts = async () => {
+    setSyncingAccounts(true);
+    try {
+      const res = await fetch('/api/composio/accounts', { cache: 'no-store' });
+      await fetchAccounts();
+      if (res.ok) {
+        setConnectMessage('✓ Profils sociaux synchronisés depuis Composio.');
+      } else {
+        setConnectMessage('⚠️ Synchronisation Composio incomplète.');
+      }
+    } catch {
+      setConnectMessage('Erreur réseau lors de la synchronisation.');
+    } finally {
+      setSyncingAccounts(false);
+    }
+  };
+
+  const handleSaveMaintenance = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setMaintenanceSaving(true);
+    try {
+      const res = await fetch('/api/admin/maintenance', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(maintenanceForm),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ ${data.message}`);
+        fetchAdminOverview();
+      } else {
+        setConnectMessage(`Erreur : ${data.error || 'Mise à jour maintenance impossible.'}`);
+      }
+    } catch {
+      setConnectMessage('Erreur réseau lors de la mise à jour maintenance.');
+    } finally {
+      setMaintenanceSaving(false);
+    }
+  };
+
+  const handleSuperAdminPatch = async (payload: Record<string, unknown>) => {
+    try {
+      const res = await fetch('/api/admin/overview', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ ${data.message}`);
+        fetchAdminOverview();
+      } else {
+        alert(data.error || 'Action Super-Admin refusée');
+      }
+    } catch {
+      alert('Erreur réseau');
     }
   };
 
@@ -308,6 +579,9 @@ export default function SettingsPage() {
         setEnrollingFactorId(data.id);
         setEnrollingQr(data.totp?.qr_code || null);
         setEnrollingSecret(data.totp?.secret || null);
+        setEnrollingUri(data.totp?.uri || null);
+        setCopiedMfaSecret(false);
+        setCopiedMfaUri(false);
       }
     } catch {
       setMfaError('Erreur réseau lors de l’activation MFA.');
@@ -341,6 +615,7 @@ export default function SettingsPage() {
         setConnectMessage('✓ Double authentification TOTP (AAL2) activée avec succès !');
         setEnrollingQr(null);
         setEnrollingSecret(null);
+        setEnrollingUri(null);
         setEnrollingFactorId(null);
         setTotpCode('');
         await fetchMfaStatus();
@@ -465,6 +740,7 @@ export default function SettingsPage() {
       .catch(() => { });
 
     fetchMfaStatus();
+    fetchUserProfile();
 
     try {
       const saved = localStorage.getItem('pulsesocial_manual_tokens');
@@ -766,12 +1042,12 @@ export default function SettingsPage() {
         <div>
           <h1 className="text-2xl font-black font-fredoka text-[#1E1B4B] flex items-center gap-2">
             <Settings className="w-6 h-6 text-[#7C3AED]" />
-            Paramètres &amp; Sécurité du Compte
+            Paramètres
           </h1>
-          <p className="text-xs text-slate-600 font-medium font-jakarta">
+          <p className="text-xs text-slate-500 font-medium font-jakarta">
             {isAdminOrSuper
-              ? 'Connectez vos profils sociaux en 1 clic (OAuth 2.0), gérez votre équipe, la sécurité MFA et votre infrastructure.'
-              : 'Consultez les informations de votre profil et configurez votre double authentification (MFA / TOTP).'}
+              ? 'Réseaux sociaux, équipe, profil et sécurité.'
+              : 'Profil personnel et sécurité MFA.'}
           </p>
         </div>
         <span
@@ -1009,37 +1285,48 @@ export default function SettingsPage() {
       {/* TAB 1: ACCOUNTS LIST */}
       {activeTab === 'accounts' && (
         <div className="pulse-card p-6 space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
             <div>
               <h3 className="font-bold text-sm text-slate-900">
-                Comptes Réseaux Connectés ({accounts.length})
+                Comptes connectés ({accounts.length})
               </h3>
               <p className="text-xs text-slate-500 font-medium">
-                Profils synchronisés prêts pour la publication, le calendrier et les statistiques.
+                Profils synchronisés avec vos réseaux sociaux.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('oauth')}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500 transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Connecter un nouveau réseau</span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleSyncComposioAccounts}
+                disabled={syncingAccounts}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingAccounts ? 'animate-spin' : ''}`} />
+                <span>{syncingAccounts ? 'Synchronisation...' : 'Synchroniser les profils'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('oauth')}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Connecter un compte</span>
+              </button>
+            </div>
           </div>
 
           {accounts.length === 0 ? (
             <div className="text-center py-12 space-y-3">
-              <Share2 className="w-12 h-12 text-slate-600 mx-auto" />
-              <p className="text-sm font-semibold text-slate-400">
-                Aucun compte réseau social connecté pour le moment.
+              <Share2 className="w-12 h-12 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-500">
+                Aucun compte connecté.
               </p>
               <button
                 type="button"
                 onClick={() => setActiveTab('oauth')}
                 className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500 cursor-pointer"
               >
-                Connecter un compte en 1 Clic
+                Connecter en 1 Clic
               </button>
             </div>
           ) : (
@@ -1047,38 +1334,38 @@ export default function SettingsPage() {
               {accounts.map((acc) => (
                 <div
                   key={acc.id}
-                  className="flex items-center justify-between p-4 rounded-2xl bg-slate-900/60 border border-slate-800 hover:border-slate-700 transition-all"
+                  className="flex items-center justify-between p-4 rounded-2xl bg-white border border-slate-200 hover:border-violet-200 shadow-xs transition-all"
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <img
-                      src={acc.avatar_url}
+                      src={acc.avatar_url || '/flyers/tech-saas.svg'}
                       alt={acc.account_name}
-                      className="w-10 h-10 rounded-full object-cover ring-2 ring-violet-500/30"
+                      className="w-10 h-10 rounded-full object-cover ring-2 ring-violet-100 shrink-0"
                     />
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-bold text-sm text-white leading-tight">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h4 className="font-bold text-xs text-slate-900 truncate">
                           {acc.account_name}
                         </h4>
-                        <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-800 text-violet-400 border border-slate-700">
+                        <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200 shrink-0">
                           {acc.platform}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-400">{acc.username}</p>
-                      <span className="text-[10px] text-slate-500 mt-0.5 block">
-                        {acc.followers_count?.toLocaleString()} abonnés
+                      <p className="text-[11px] text-slate-500 truncate">{acc.username}</p>
+                      <span className="text-[10px] text-slate-400 mt-0.5 block">
+                        {(acc.followers_count || 0).toLocaleString()} abonnés
                       </span>
                     </div>
                   </div>
 
-                  <div className="flex flex-col items-end gap-2">
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                      <Check className="w-3 h-3" /> ACTIVE
+                  <div className="flex flex-col items-end gap-2 shrink-0 ml-2">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      <Check className="w-3 h-3" /> Actif
                     </span>
                     <button
                       type="button"
                       onClick={() => handleDisconnectAccount(acc.id, acc.account_name)}
-                      className="inline-flex items-center gap-1 text-slate-400 hover:text-red-400 text-[10px] font-semibold px-2 py-1 rounded-lg border border-slate-700/80 hover:border-red-500/40 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 hover:bg-rose-50 text-[10px] font-semibold px-2 py-1 rounded-lg border border-rose-200 transition-colors cursor-pointer"
                       title="Déconnecter / Révoquer ce compte"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -1501,39 +1788,213 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* TAB: MON PROFIL */}
+      {/* TAB: MON PROFIL COMPLET & MODIFIABLE */}
       {activeTab === 'profile' && (
-        <div className="p-6 rounded-3xl bg-white border border-violet-100 shadow-sm space-y-5 font-jakarta">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="font-bold text-sm text-[#1E1B4B] flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-[#7C3AED]" />
-                Mon Profil Utilisateur &amp; Habilitations
-              </h3>
-              <p className="text-xs text-slate-500">
-                Informations de votre compte authentifié et périmètre d&apos;accès sur l&apos;espace de travail.
-              </p>
+        <form
+          onSubmit={handleSaveProfile}
+          className="p-6 rounded-3xl bg-white border border-violet-100 shadow-sm space-y-6 font-jakarta"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+            <div className="flex items-center gap-3">
+              {profileForm.avatarUrl ? (
+                <img
+                  src={profileForm.avatarUrl}
+                  alt={profileForm.fullName || currentUser.fullName}
+                  className="w-12 h-12 rounded-2xl object-cover ring-2 ring-violet-200"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#6366F1] to-[#EC4899] text-white font-black flex items-center justify-center text-sm shadow-sm">
+                  {(profileForm.fullName || currentUser.fullName || 'PS').slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div>
+                <h3 className="font-bold text-sm text-[#1E1B4B] flex items-center gap-2">
+                  <span>Mon Profil</span>
+                  <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${ROLE_BADGE_STYLES[userRole]}`}>
+                    {ROLE_LABELS[userRole]}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500">{currentUser.email}</p>
+              </div>
             </div>
-            <span className={`text-xs font-bold px-3 py-1 rounded-full border ${ROLE_BADGE_STYLES[userRole]}`}>
-              {ROLE_LABELS[userRole]}
-            </span>
+
+            <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-xs font-bold cursor-pointer">
+              {avatarUploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              <span>{avatarUploading ? 'Import...' : 'Changer la photo'}</span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleUploadAvatar}
+                className="hidden"
+              />
+            </label>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
-              <span className="text-[11px] font-bold text-slate-500 block">Nom complet</span>
-              <p className="text-sm font-extrabold text-slate-900 mt-0.5">{currentUser.fullName}</p>
+          {profileLoading ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-4 h-4 animate-spin text-violet-600" />
+              <span>Chargement du profil...</span>
             </div>
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
-              <span className="text-[11px] font-bold text-slate-500 block">Adresse e-mail</span>
-              <p className="text-sm font-extrabold text-slate-900 mt-0.5 truncate">{currentUser.email || 'Session active'}</p>
-            </div>
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
-              <span className="text-[11px] font-bold text-slate-500 block">Espace de travail</span>
-              <p className="text-sm font-extrabold text-slate-900 mt-0.5">{currentUser.workspaceName}</p>
-            </div>
-          </div>
-        </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Nom complet *</label>
+                  <input
+                    type="text"
+                    required
+                    value={profileForm.fullName}
+                    onChange={(e) => setProfileForm({ ...profileForm, fullName: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Adresse e-mail</label>
+                  <input
+                    type="email"
+                    disabled
+                    value={currentUser.email}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-xs text-slate-500 cursor-not-allowed"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Téléphone / WhatsApp</label>
+                  <input
+                    type="tel"
+                    placeholder="+225 07 00 00 00 00"
+                    value={profileForm.phone}
+                    onChange={(e) => setProfileForm({ ...profileForm, phone: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Poste / Fonction</label>
+                  <input
+                    type="text"
+                    placeholder="Ex: Community Manager, Fondateur..."
+                    value={profileForm.jobTitle}
+                    onChange={(e) => setProfileForm({ ...profileForm, jobTitle: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Pays</label>
+                  <input
+                    type="text"
+                    value={profileForm.country}
+                    onChange={(e) => setProfileForm({ ...profileForm, country: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Fuseau horaire</label>
+                  <select
+                    value={profileForm.timezone}
+                    onChange={(e) => setProfileForm({ ...profileForm, timezone: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                  >
+                    <option value="Africa/Abidjan">Africa/Abidjan (GMT)</option>
+                    <option value="Africa/Dakar">Africa/Dakar (GMT)</option>
+                    <option value="Africa/Douala">Africa/Douala (WAT)</option>
+                    <option value="Europe/Paris">Europe/Paris (CET)</option>
+                    <option value="UTC">UTC</option>
+                  </select>
+                </div>
+
+                {isAdminOrSuper && (
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Nom de l&apos;espace de travail
+                    </label>
+                    <input
+                      type="text"
+                      value={profileForm.workspaceName}
+                      onChange={(e) => setProfileForm({ ...profileForm, workspaceName: e.target.value })}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                    />
+                  </div>
+                )}
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Bio / Présentation</label>
+                  <textarea
+                    rows={3}
+                    maxLength={500}
+                    placeholder="Quelques mots sur votre activité..."
+                    value={profileForm.bio}
+                    onChange={(e) => setProfileForm({ ...profileForm, bio: e.target.value })}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <h4 className="text-xs font-extrabold text-[#1E1B4B] flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-violet-600" />
+                  <span>Sécurité du mot de passe (optionnel)</span>
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {profileForm.hasPassword && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        Mot de passe actuel
+                      </label>
+                      <input
+                        type="password"
+                        value={profileForm.currentPassword}
+                        onChange={(e) => setProfileForm({ ...profileForm, currentPassword: e.target.value })}
+                        placeholder="••••••••"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Nouveau mot de passe
+                    </label>
+                    <input
+                      type="password"
+                      minLength={8}
+                      value={profileForm.newPassword}
+                      onChange={(e) => setProfileForm({ ...profileForm, newPassword: e.target.value })}
+                      placeholder="Min. 8 caractères"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Confirmer le mot de passe
+                    </label>
+                    <input
+                      type="password"
+                      minLength={8}
+                      value={profileForm.confirmPassword}
+                      onChange={(e) => setProfileForm({ ...profileForm, confirmPassword: e.target.value })}
+                      placeholder="Répéter le mot de passe"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-violet-500 focus:bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="submit"
+                  disabled={profileSaving}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-50"
+                >
+                  {profileSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>{profileSaving ? 'Enregistrement...' : 'Enregistrer mon profil'}</span>
+                </button>
+              </div>
+            </>
+          )}
+        </form>
       )}
 
       {/* TAB: SÉCURITÉ & MFA (TOTP AUTHENTICATOR) */}
@@ -1628,30 +2089,59 @@ export default function SettingsPage() {
                 {enrollingQr && (
                   <div
                     data-testid="settings-mfa-qr"
-                    className="p-3 bg-white rounded-2xl border border-slate-200 shadow-xs shrink-0"
+                    className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs shrink-0 flex items-center justify-center"
                     dangerouslySetInnerHTML={{ __html: enrollingQr }}
                   />
                 )}
-                <div className="space-y-2 flex-1">
+                <div className="space-y-3 flex-1 min-w-0">
                   <h4 className="text-xs font-extrabold text-slate-900">
                     1. Scannez ce QR Code avec Google Authenticator ou Authy
                   </h4>
                   <p className="text-[11px] text-slate-600">
-                    Ou saisissez manuellement la clé secrète Base32 ci-dessous dans votre application :
+                    Ou copiez manuellement la clé de configuration Base32 dans votre application :
                   </p>
-                  <code
-                    data-testid="settings-mfa-secret"
-                    className="inline-block px-3 py-1.5 rounded-xl bg-violet-100 text-[#1E1B4B] font-mono text-xs font-black select-all"
-                  >
-                    {enrollingSecret}
-                  </code>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code
+                      data-testid="settings-mfa-secret"
+                      className="inline-block px-3 py-2 rounded-xl bg-violet-100 text-[#1E1B4B] font-mono text-xs font-black tracking-wider select-all break-all"
+                    >
+                      {enrollingSecret.match(/.{1,4}/g)?.join(' ') || enrollingSecret}
+                    </code>
+                    <button
+                      type="button"
+                      data-testid="settings-mfa-copy-secret"
+                      onClick={() => {
+                        navigator.clipboard.writeText(enrollingSecret);
+                        setCopiedMfaSecret(true);
+                        setTimeout(() => setCopiedMfaSecret(false), 2500);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-violet-50 text-violet-700 border border-violet-200 text-xs font-bold shadow-2xs cursor-pointer"
+                    >
+                      {copiedMfaSecret ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedMfaSecret ? 'Clé copiée !' : 'Copier la clé'}</span>
+                    </button>
+                    {enrollingUri && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(enrollingUri);
+                          setCopiedMfaUri(true);
+                          setTimeout(() => setCopiedMfaUri(false), 2500);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold cursor-pointer"
+                      >
+                        {copiedMfaUri ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <ExternalLink className="w-3.5 h-3.5" />}
+                        <span>{copiedMfaUri ? 'Lien copié !' : 'Copier le lien otpauth'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
               <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
                 <div className="flex-1">
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    2. Entrez le code à 6 chiffres généré pour confirmer l&apos;activation :
+                    2. Entrez le code à 6 chiffres généré pour confirmer :
                   </label>
                   <input
                     type="text"
@@ -1665,14 +2155,29 @@ export default function SettingsPage() {
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-sm font-black tracking-widest text-slate-900 focus:outline-none focus:border-[#7C3AED]"
                   />
                 </div>
-                <button
-                  type="submit"
-                  data-testid="settings-mfa-verify-btn"
-                  disabled={mfaLoading}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-50"
-                >
-                  {mfaLoading ? 'Vérification...' : 'Valider et Activer AAL2'}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEnrollingQr(null);
+                      setEnrollingSecret(null);
+                      setEnrollingUri(null);
+                      setEnrollingFactorId(null);
+                      setTotpCode('');
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-xs font-bold cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="settings-mfa-verify-btn"
+                    disabled={mfaLoading}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md cursor-pointer disabled:opacity-50"
+                  >
+                    {mfaLoading ? 'Vérification...' : 'Valider et Activer AAL2'}
+                  </button>
+                </div>
               </div>
             </form>
           )}
@@ -1686,10 +2191,10 @@ export default function SettingsPage() {
             <div>
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                 <Shield className="w-4 h-4 text-purple-600" />
-                Supervision Globale — Tous les Workspaces, Admins &amp; Équipes
+                Supervision Globale Plateforme
               </h3>
               <p className="text-xs text-slate-500 font-medium">
-                Vue réservée au Super-Admin : consultez chaque entreprise inscrite, ses administrateurs et gérez leurs membres (CRUD complet).
+                Maintenance, workspaces, comptes, abonnements, paiements SasPay et réseaux connectés.
               </p>
             </div>
             <button
@@ -1703,34 +2208,32 @@ export default function SettingsPage() {
             </button>
           </div>
 
-          {adminOverview?.summary && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="p-3 rounded-2xl bg-violet-50 border border-violet-200">
-                <p className="text-[10px] font-bold uppercase text-violet-700">Workspaces</p>
-                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalWorkspaces}</p>
-              </div>
-              <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200">
-                <p className="text-[10px] font-bold uppercase text-indigo-700">Utilisateurs Totaux</p>
-                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalUsers}</p>
-              </div>
-              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200">
-                <p className="text-[10px] font-bold uppercase text-emerald-700">Admins PME</p>
-                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalAdmins}</p>
-              </div>
-              <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200">
-                <p className="text-[10px] font-bold uppercase text-purple-700">Super-Admins</p>
-                <p className="text-xl font-black text-slate-900">{adminOverview.summary.totalSuperAdmins}</p>
-              </div>
-            </div>
-          )}
-
-          <input
-            type="text"
-            value={adminSearch}
-            onChange={(e) => setAdminSearch(e.target.value)}
-            placeholder="Filtrer par workspace, nom ou email..."
-            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
-          />
+          {/* Sub-tabs */}
+          <div className="flex items-center gap-2 flex-wrap border-b border-slate-200 pb-3">
+            {[
+              { id: 'overview', label: 'Vue & Maintenance', icon: Wrench },
+              { id: 'workspaces', label: `Workspaces & Comptes (${adminOverview?.workspaces.length || 0})`, icon: Building2 },
+              { id: 'payments', label: `Paiements (${adminOverview?.payments?.length || 0})`, icon: CreditCard },
+              { id: 'accounts', label: `Réseaux (${adminOverview?.socialAccounts?.length || 0})`, icon: Share2 },
+            ].map((st) => {
+              const Icon = st.icon;
+              return (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setSuperSubTab(st.id as any)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                    superSubTab === st.id
+                      ? 'bg-[#7C3AED] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{st.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
           {adminOverviewLoading && !adminOverview ? (
             <div className="py-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
@@ -1738,163 +2241,419 @@ export default function SettingsPage() {
               <span>Chargement de la supervision globale...</span>
             </div>
           ) : (
-            <div className="space-y-4">
-              {(adminOverview?.workspaces || [])
-                .filter((ws) => {
-                  const q = adminSearch.trim().toLowerCase();
-                  if (!q) return true;
-                  return (
-                    ws.name.toLowerCase().includes(q) ||
-                    ws.members.some(
-                      (m) =>
-                        m.full_name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)
-                    )
-                  );
-                })
-                .map((ws) => (
-                  <div
-                    key={ws.id}
-                    className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3 text-slate-900"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="font-bold text-sm text-slate-900">{ws.name}</h4>
-                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200">
-                            Plan {ws.plan}
+            <>
+              {/* SUB-TAB 1: OVERVIEW & MAINTENANCE */}
+              {superSubTab === 'overview' && (
+                <div className="space-y-5">
+                  {adminOverview?.summary && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div className="p-3.5 rounded-2xl bg-violet-50 border border-violet-200">
+                        <p className="text-[10px] font-bold uppercase text-violet-700">Workspaces (Payants)</p>
+                        <p className="text-xl font-black text-slate-900">
+                          {adminOverview.summary.totalWorkspaces}{' '}
+                          <span className="text-xs font-bold text-violet-600">
+                            ({adminOverview.summary.activePaidWorkspaces || 0} payants)
                           </span>
-                          <span className="text-[10px] text-slate-500 font-medium">
-                            {ws.membersCount} membre(s) • {ws.adminsCount} admin(s)
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-slate-400 font-mono">ID : {ws.id}</p>
+                        </p>
                       </div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInviteWorkspaceId(ws.id);
-                            setInviteModalOpen(true);
-                          }}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Inviter ici</span>
-                        </button>
-                        {!ws.members.some((m) => m.id === currentUser.id) && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteWorkspace(ws.id, ws.name)}
-                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
-                            title="Supprimer cet espace de travail"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Supprimer l&apos;espace</span>
-                          </button>
-                        )}
+                      <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200">
+                        <p className="text-[10px] font-bold uppercase text-indigo-700">Utilisateurs</p>
+                        <p className="text-xl font-black text-slate-900">
+                          {adminOverview.summary.totalUsers}{' '}
+                          <span className="text-xs font-bold text-indigo-600">
+                            ({adminOverview.summary.totalAdmins} admins / {adminOverview.summary.totalClients || 0} clients)
+                          </span>
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                        <p className="text-[10px] font-bold uppercase text-emerald-700">Revenus Validés</p>
+                        <p className="text-xl font-black text-slate-900">
+                          {(adminOverview.summary.totalRevenueXof || 0).toLocaleString('fr-FR')} F
+                        </p>
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                        <p className="text-[10px] font-bold uppercase text-amber-800">Réseaux &amp; Posts</p>
+                        <p className="text-xl font-black text-slate-900">
+                          {adminOverview.summary.totalSocialAccounts || 0} comptes • {adminOverview.summary.totalPosts || 0} posts
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Maintenance Control Card */}
+                  <form
+                    onSubmit={handleSaveMaintenance}
+                    data-testid="superadmin-maintenance-panel"
+                    className={`p-5 rounded-2xl border space-y-4 ${
+                      maintenanceForm.enabled
+                        ? 'bg-amber-50 border-amber-300'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className={`p-2 rounded-xl ${maintenanceForm.enabled ? 'bg-amber-500 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>
+                          <Wrench className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <h4 className="font-bold text-sm text-slate-900">Mode Maintenance du Site</h4>
+                          <p className="text-[11px] text-slate-600">
+                            Redirige les visiteurs et clients vers <code className="font-mono">/maintenance</code> tout en gardant votre accès Super-Admin actif.
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="maintenance-toggle-btn"
+                        onClick={() => setMaintenanceForm((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                        className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${
+                          maintenanceForm.enabled
+                            ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                            : 'bg-slate-900 hover:bg-slate-800 text-white'
+                        }`}
+                      >
+                        {maintenanceForm.enabled ? 'Maintenance ACTIVE (Cliquer pour couper)' : 'Site En Ligne (Activer maintenance)'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                          Message affiché aux visiteurs
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          minLength={4}
+                          value={maintenanceForm.message}
+                          onChange={(e) => setMaintenanceForm({ ...maintenanceForm, message: e.target.value })}
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:border-violet-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                          Retour estimé (optionnel)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Ex: Aujourd'hui à 18h00 GMT"
+                          value={maintenanceForm.estimatedReturn}
+                          onChange={(e) => setMaintenanceForm({ ...maintenanceForm, estimatedReturn: e.target.value })}
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:border-violet-500"
+                        />
                       </div>
                     </div>
 
-                    {ws.members.length === 0 ? (
-                      <p className="text-xs text-slate-500 italic">Aucun membre actif dans cet espace.</p>
-                    ) : (
-                      <div className="space-y-2">
-                        {ws.members.map((m) => (
-                          <div
-                            key={`${ws.id}-${m.id}`}
-                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs"
-                          >
-                            <div>
-                              <p className="font-bold text-xs text-slate-900 flex items-center gap-2 flex-wrap">
-                                <span>{m.full_name}</span>
-                                <span
-                                  className={`text-[10px] px-1.5 py-0.5 rounded border ${ROLE_BADGE_STYLES[m.role as UserRole] || ROLE_BADGE_STYLES.client
-                                    }`}
-                                >
-                                  {ROLE_LABELS[m.role as UserRole] || m.role}
-                                </span>
-                              </p>
-                              <p className="text-[11px] text-slate-500">{m.email}</p>
-                            </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={maintenanceSaving}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {maintenanceSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        <span>Enregistrer l&apos;état maintenance</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
 
+              {/* SUB-TAB 2: WORKSPACES & COMPTES */}
+              {superSubTab === 'workspaces' && (
+                <div className="space-y-4">
+                  <input
+                    type="text"
+                    value={adminSearch}
+                    onChange={(e) => setAdminSearch(e.target.value)}
+                    placeholder="Filtrer par workspace, nom ou email..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
+                  />
+
+                  {(adminOverview?.workspaces || [])
+                    .filter((ws) => {
+                      const q = adminSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        ws.name.toLowerCase().includes(q) ||
+                        ws.members.some(
+                          (m) =>
+                            m.full_name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)
+                        )
+                      );
+                    })
+                    .map((ws) => (
+                      <div
+                        key={ws.id}
+                        className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3 text-slate-900"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
+                          <div>
                             <div className="flex items-center gap-2 flex-wrap">
+                              <h4 className="font-bold text-sm text-slate-900">{ws.name}</h4>
                               <select
-                                value={m.role}
-                                disabled={m.id === currentUser.id}
-                                onChange={(e) => handleUpdateRole(m.id, e.target.value, ws.id)}
-                                className="px-2 py-1 text-[11px] rounded-lg border border-slate-300 bg-slate-50 text-slate-800 cursor-pointer disabled:opacity-50"
+                                aria-label={`Plan de ${ws.name}`}
+                                value={ws.plan || 'free'}
+                                onChange={(e) =>
+                                  handleSuperAdminPatch({
+                                    action: 'update_workspace_plan',
+                                    workspaceId: ws.id,
+                                    plan: e.target.value,
+                                  })
+                                }
+                                className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-violet-100 text-violet-800 border border-violet-200 cursor-pointer"
                               >
-                                <option value="super_admin">Super-Admin</option>
-                                <option value="admin">Admin</option>
-                                <option value="manager">Manager</option>
-                                <option value="editor">Éditeur</option>
-                                <option value="client">Client</option>
+                                <option value="free">Plan FREE</option>
+                                <option value="starter">Plan STARTER</option>
+                                <option value="pro">Plan PRO</option>
+                                <option value="agency">Plan AGENCY</option>
+                                <option value="enterprise">Plan ENTERPRISE</option>
                               </select>
+                              <span className="text-[10px] text-slate-500 font-medium">
+                                {ws.membersCount} membre(s) • {ws.socialAccountsCount || 0} réseau(x) • {ws.postsCount || 0} post(s)
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-400 font-mono">ID : {ws.id}</p>
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInviteWorkspaceId(ws.id);
+                                setInviteModalOpen(true);
+                              }}
+                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Inviter ici</span>
+                            </button>
+                            {!ws.members.some((m) => m.id === currentUser.id) && (
                               <button
                                 type="button"
-                                onClick={() => openEditMemberModal({ ...m, workspace_id: ws.id })}
-                                className="p-1.5 rounded-lg bg-violet-50 text-violet-700 border border-violet-200 hover:bg-violet-100 cursor-pointer"
-                                title="Modifier ce membre"
+                                onClick={() => handleDeleteWorkspace(ws.id, ws.name)}
+                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
+                                title="Supprimer cet espace de travail"
                               >
-                                <Pencil className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Supprimer l&apos;espace</span>
                               </button>
-                              {m.id !== currentUser.id && (
-                                <>
+                            )}
+                          </div>
+                        </div>
+
+                        {ws.members.length === 0 ? (
+                          <p className="text-xs text-slate-500 italic">Aucun membre actif dans cet espace.</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {ws.members.map((m) => (
+                              <div
+                                key={`${ws.id}-${m.id}`}
+                                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs"
+                              >
+                                <div>
+                                  <p className="font-bold text-xs text-slate-900 flex items-center gap-2 flex-wrap">
+                                    <span>{m.full_name}</span>
+                                    <span
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border ${ROLE_BADGE_STYLES[m.role as UserRole] || ROLE_BADGE_STYLES.client}`}
+                                    >
+                                      {ROLE_LABELS[m.role as UserRole] || m.role}
+                                    </span>
+                                    {m.is_lifetime_free && (
+                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                        LIFETIME FREE
+                                      </span>
+                                    )}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500">{m.email}</p>
+                                </div>
+
+                                <div className="flex items-center gap-2 flex-wrap">
                                   <button
                                     type="button"
-                                    onClick={() => handleRemoveMember(m.id, m.full_name, ws.id)}
-                                    className="px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 text-[10px] font-bold cursor-pointer"
-                                    title="Retirer de cet espace"
+                                    disabled={m.id === currentUser.id}
+                                    onClick={() =>
+                                      handleSuperAdminPatch({
+                                        action: 'toggle_lifetime_free',
+                                        userId: m.id,
+                                        isLifetimeFree: !m.is_lifetime_free,
+                                      })
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer disabled:opacity-40 ${
+                                      m.is_lifetime_free
+                                        ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50'
+                                    }`}
+                                    title="Basculer l'accès gratuit à vie"
                                   >
-                                    Retirer
+                                    <Crown className="w-3 h-3" />
+                                    <span>VIP</span>
                                   </button>
-                                  {m.role !== 'super_admin' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteAccount(m.id, m.full_name)}
-                                      className="p-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer"
-                                      title="Supprimer définitivement ce compte utilisateur"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                  <select
+                                    value={m.role}
+                                    disabled={m.id === currentUser.id}
+                                    onChange={(e) => handleUpdateRole(m.id, e.target.value, ws.id)}
+                                    className="px-2 py-1 text-[11px] rounded-lg border border-slate-300 bg-slate-50 text-slate-800 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <option value="super_admin">Super-Admin</option>
+                                    <option value="admin">Admin</option>
+                                    <option value="manager">Manager</option>
+                                    <option value="editor">Éditeur</option>
+                                    <option value="client">Client</option>
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditMemberModal({ ...m, workspace_id: ws.id })}
+                                    className="p-1.5 rounded-lg bg-violet-50 text-violet-700 border border-violet-200 hover:bg-violet-100 cursor-pointer"
+                                    title="Modifier ce membre"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  {m.id !== currentUser.id && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveMember(m.id, m.full_name, ws.id)}
+                                        className="px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 text-[10px] font-bold cursor-pointer"
+                                        title="Retirer de cet espace"
+                                      >
+                                        Retirer
+                                      </button>
+                                      {m.role !== 'super_admin' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteAccount(m.id, m.full_name)}
+                                          className="p-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer"
+                                          title="Supprimer définitivement ce compte utilisateur"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      )}
+                                    </>
                                   )}
-                                </>
-                              )}
-                            </div>
+                                </div>
+                              </div>
+                            ))}
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-
-              {(adminOverview?.unassignedUsers || []).length > 0 && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2">
-                  <h4 className="font-bold text-xs text-amber-900">
-                    Comptes détachés / sans espace ({adminOverview?.unassignedUsers.length})
-                  </h4>
-                  <div className="space-y-1.5">
-                    {adminOverview?.unassignedUsers.map((u) => (
-                      <div key={u.id} className="text-[11px] text-amber-950 flex items-center justify-between gap-2">
-                        <span>
-                          <strong>{u.full_name}</strong> ({u.email}) — <span className="font-mono text-amber-700">{u.role}</span>
-                        </span>
-                        {u.id !== currentUser.id && u.role !== 'super_admin' && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteAccount(u.id, u.full_name)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-[10px] cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Supprimer compte</span>
-                          </button>
                         )}
                       </div>
                     ))}
-                  </div>
+
+                  {(adminOverview?.unassignedUsers || []).length > 0 && (
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2">
+                      <h4 className="font-bold text-xs text-amber-900">
+                        Comptes détachés / sans espace ({adminOverview?.unassignedUsers.length})
+                      </h4>
+                      <div className="space-y-1.5">
+                        {adminOverview?.unassignedUsers.map((u) => (
+                          <div key={u.id} className="text-[11px] text-amber-950 flex items-center justify-between gap-2">
+                            <span>
+                              <strong>{u.full_name}</strong> ({u.email}) — <span className="font-mono text-amber-700">{u.role}</span>
+                            </span>
+                            {u.id !== currentUser.id && u.role !== 'super_admin' && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAccount(u.id, u.full_name)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-[10px] cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Supprimer compte</span>
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
+
+              {/* SUB-TAB 3: PAIEMENTS SASPAY */}
+              {superSubTab === 'payments' && (
+                <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
+                      <tr>
+                        <th className="px-4 py-3">Référence</th>
+                        <th className="px-4 py-3">Workspace</th>
+                        <th className="px-4 py-3">Formule</th>
+                        <th className="px-4 py-3">Opérateur</th>
+                        <th className="px-4 py-3">Montant</th>
+                        <th className="px-4 py-3">Statut</th>
+                        <th className="px-4 py-3">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {(adminOverview?.payments || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                            Aucune transaction enregistrée.
+                          </td>
+                        </tr>
+                      ) : (
+                        (adminOverview?.payments || []).map((tx) => (
+                          <tr key={tx.id} className="hover:bg-slate-50/60">
+                            <td className="px-4 py-3 font-mono text-[11px] text-slate-700">{tx.transaction_ref}</td>
+                            <td className="px-4 py-3 font-semibold text-slate-900">{tx.workspace_name}</td>
+                            <td className="px-4 py-3 uppercase font-bold text-violet-700">{tx.plan}</td>
+                            <td className="px-4 py-3 uppercase text-slate-600">{tx.provider}</td>
+                            <td className="px-4 py-3 font-bold text-slate-900">
+                              {tx.amount.toLocaleString('fr-FR')} {tx.currency}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  String(tx.status).toUpperCase() === 'SUCCESS'
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : String(tx.status).toUpperCase() === 'PENDING'
+                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}
+                              >
+                                {tx.status}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-[11px] text-slate-500">
+                              {tx.created_at ? new Date(tx.created_at).toLocaleDateString('fr-FR') : '-'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* SUB-TAB 4: RÉSEAUX CONNECTÉS */}
+              {superSubTab === 'accounts' && (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {(adminOverview?.socialAccounts || []).length === 0 ? (
+                    <div className="col-span-full py-8 text-center text-xs text-slate-400">
+                      Aucun réseau social connecté sur la plateforme.
+                    </div>
+                  ) : (
+                    (adminOverview?.socialAccounts || []).map((acc) => (
+                      <div key={acc.id} className="p-4 rounded-2xl bg-white border border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 border border-violet-200">
+                            {acc.platform}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              acc.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {acc.status || 'active'}
+                          </span>
+                        </div>
+                        <p className="font-bold text-xs text-slate-900 truncate">{acc.account_name}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{acc.username}</p>
+                        <p className="text-[10px] text-slate-400">Workspace : {acc.workspace_name}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

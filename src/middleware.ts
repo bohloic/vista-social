@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { getMaintenanceStatus } from '@/lib/maintenance';
 
 const AUTH_SECRET = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
@@ -71,30 +72,32 @@ function decodeBase64Utf8(base64Str: string): string {
 }
 
 /**
- * Validate session token cryptographically at the Edge.
+ * Validate session token cryptographically at the Edge and return decoded payload.
  */
-async function isSessionValid(cookieValue: string | undefined): Promise<boolean> {
-  if (!cookieValue || !AUTH_SECRET) return false;
+async function getVerifiedSessionPayload(
+  cookieValue: string | undefined
+): Promise<Record<string, unknown> | null> {
+  if (!cookieValue || !AUTH_SECRET) return null;
 
   try {
     const decodedRaw = decodeBase64Utf8(cookieValue);
 
     const { data, signature } = JSON.parse(decodedRaw);
-    if (!data || !signature) return false;
+    if (!data || !signature) return null;
 
     // 1. Verify HMAC-SHA256 signature
     const isValidSignature = await verifyHmacSha256(data, signature, AUTH_SECRET);
-    if (!isValidSignature) return false;
+    if (!isValidSignature) return null;
 
     // 2. Verify expiration
     const parsed = typeof data === 'string' ? JSON.parse(data) : data;
     if (parsed && parsed.exp && parsed.exp < Date.now()) {
-      return false;
+      return null;
     }
 
-    return true;
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -146,13 +149,45 @@ export async function middleware(request: NextRequest) {
 
   // 2. Cryptographic session verification
   const sessionCookie = request.cookies.get('pulsesocial_session');
-  const isValidSession = await isSessionValid(sessionCookie?.value);
+  const sessionPayload = await getVerifiedSessionPayload(sessionCookie?.value);
+  const isValidSession = Boolean(sessionPayload);
+  const sessionRole = typeof sessionPayload?.role === 'string' ? sessionPayload.role.toLowerCase() : '';
 
   const authHeader = request.headers.get('authorization');
   const hasBearerToken = !!(authHeader && authHeader.startsWith('Bearer '));
 
   // Only consider authenticated if a verified cryptographic session or Bearer token is present
   const isAuthenticated = isValidSession || hasBearerToken;
+
+  // 2b. Global Site Maintenance Mode enforcement (Super-Admin always retains access)
+  const isMaintenanceExemptRoute =
+    pathname === '/maintenance' ||
+    pathname === '/api/maintenance' ||
+    pathname === '/login' ||
+    pathname === '/login/mfa' ||
+    pathname === '/setup' ||
+    pathname === '/api/health' ||
+    pathname === '/api/setup' ||
+    pathname.startsWith('/api/auth/') ||
+    pathname === '/api/billing/saspay/webhook' ||
+    pathname === '/api/webhooks/mobile-money';
+
+  const maintenance = await getMaintenanceStatus();
+  if (maintenance.enabled && sessionRole !== 'super_admin' && !isMaintenanceExemptRoute) {
+    if (pathname.startsWith('/api/')) {
+      const maintRes = NextResponse.json(
+        {
+          error: 'Site en maintenance',
+          code: 'MAINTENANCE_MODE',
+          message: maintenance.message,
+          estimatedReturn: maintenance.estimatedReturn,
+        },
+        { status: 503 }
+      );
+      return applyCorsHeaders(maintRes, origin);
+    }
+    return NextResponse.redirect(new URL('/maintenance', request.url));
+  }
 
   // Forward OAuth authorization codes arriving on root / or /login directly to /api/auth/callback
   if ((pathname === '/' || pathname === '/login') && request.nextUrl.searchParams.has('code')) {
@@ -172,6 +207,7 @@ export async function middleware(request: NextRequest) {
   // 4. Strict Public Routes (NO dangerous wildcards like /api/billing/saspay/*)
   const isStrictPublicRoute =
     pathname === '/setup' ||
+    pathname === '/maintenance' ||
     pathname === '/login/mfa' ||
     pathname === '/verify-email' ||
     pathname === '/mentions-legales' ||
@@ -180,6 +216,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/p/') ||
     pathname.startsWith('/oauth-popup') ||
     pathname === '/api/health' ||
+    pathname === '/api/maintenance' ||
     pathname === '/api/setup' ||
     pathname.startsWith('/api/auth/') ||
     pathname.startsWith('/api/composio/callback') ||
@@ -247,6 +284,9 @@ export async function middleware(request: NextRequest) {
   }
 
   const res = NextResponse.next();
+  if (maintenance.enabled && sessionRole === 'super_admin') {
+    res.headers.set('X-Pulse-Maintenance', 'active');
+  }
   if (pathname.startsWith('/api/')) {
     return applyCorsHeaders(res, origin);
   }

@@ -40,6 +40,7 @@ export interface NormalizedComposioAccount {
   status: string;
   accountName: string;
   username: string;
+  avatarUrl?: string;
   createdAt?: string;
 }
 
@@ -413,23 +414,38 @@ function normalizeConnectedAccountItem(raw: Record<string, unknown>): Normalized
     .trim();
 
   const platform = composioToolkitToPlatform(toolkitSlug);
-  const stateVal = raw?.data as Record<string, unknown> | undefined;
+  const rawState = raw?.state as Record<string, unknown> | undefined;
+  const stateVal = (rawState?.val || raw?.data) as Record<string, unknown> | undefined;
   const metaVal = raw?.metadata as Record<string, unknown> | undefined;
+  const connParams = raw?.connectionParams as Record<string, unknown> | undefined;
 
-  const username = String(
+  const extractedHandle =
     metaVal?.username ||
-      stateVal?.username ||
-      stateVal?.email ||
-      raw?.alias ||
-      `@${platform}.composio`
-  ).trim();
+    stateVal?.username ||
+    stateVal?.vanityName ||
+    stateVal?.email ||
+    metaVal?.email ||
+    connParams?.email ||
+    raw?.alias;
+
+  const username = String(extractedHandle || `@${platform}.composio`).trim();
+
+  const extractedName =
+    metaVal?.name ||
+    metaVal?.full_name ||
+    stateVal?.name ||
+    stateVal?.fullName ||
+    raw?.alias;
 
   const accountName = String(
-    raw?.alias ||
-      metaVal?.name ||
-      stateVal?.name ||
-      `${platform.charAt(0).toUpperCase() + platform.slice(1)} (${username})`
+    extractedName || `${platform.charAt(0).toUpperCase() + platform.slice(1)} (${username})`
   ).trim();
+
+  const rawAvatar =
+    metaVal?.avatar_url ||
+    metaVal?.picture ||
+    stateVal?.picture ||
+    stateVal?.avatar_url;
 
   return {
     id: String(raw?.id || raw?.nanoid || ''),
@@ -439,6 +455,7 @@ function normalizeConnectedAccountItem(raw: Record<string, unknown>): Normalized
     status: String(raw?.status || 'UNKNOWN').toUpperCase(),
     accountName,
     username,
+    avatarUrl: typeof rawAvatar === 'string' && /^https?:\/\//i.test(rawAvatar) ? rawAvatar : undefined,
     createdAt: raw?.created_at ? String(raw.created_at) : undefined,
   };
 }
@@ -586,6 +603,104 @@ export async function executeComposioTool(params: {
   return { ok: true, data, status: res.status };
 }
 
+function extractToolPayload(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const nested =
+    (obj.data as Record<string, unknown> | undefined)?.response_data ||
+    (obj.data as Record<string, unknown> | undefined) ||
+    obj.response_data ||
+    obj;
+  if (nested && typeof nested === 'object') {
+    const inner = (nested as Record<string, unknown>).profile || nested;
+    return inner && typeof inner === 'object' ? (inner as Record<string, unknown>) : null;
+  }
+  return null;
+}
+
+/**
+ * Enriches a connected Composio account with real profile info from the upstream network
+ * (e.g. LinkedIn name/email/avatar via LINKEDIN_GET_MY_INFO, Gmail via GMAIL_GET_PROFILE).
+ */
+export async function enrichComposioAccountProfile(
+  userId: string,
+  acc: NormalizedComposioAccount
+): Promise<NormalizedComposioAccount> {
+  if (acc.status !== 'ACTIVE' || !isComposioConfigured()) return acc;
+
+  try {
+    if (acc.platform === 'linkedin') {
+      const res = await executeComposioTool({
+        userId,
+        toolSlug: 'LINKEDIN_GET_MY_INFO',
+        connectedAccountId: acc.id,
+        arguments: {},
+      });
+      if (res.ok && res.data) {
+        const p = extractToolPayload(res.data);
+        if (p) {
+          const fullName =
+            (typeof p.name === 'string' && p.name.trim()) ||
+            [p.given_name, p.family_name].filter((v) => typeof v === 'string' && v.trim()).join(' ').trim() ||
+            [p.localizedFirstName, p.localizedLastName]
+              .filter((v) => typeof v === 'string' && v.trim())
+              .join(' ')
+              .trim();
+          const email =
+            (typeof p.email === 'string' && p.email.trim()) ||
+            (typeof p.emailAddress === 'string' && p.emailAddress.trim()) ||
+            '';
+          const vanity =
+            (typeof p.vanityName === 'string' && p.vanityName.trim()) || '';
+          const picture =
+            (typeof p.picture === 'string' && /^https?:\/\//i.test(p.picture) ? p.picture : undefined) ||
+            (typeof p.profilePicture === 'string' && /^https?:\/\//i.test(p.profilePicture)
+              ? p.profilePicture
+              : undefined);
+
+          const nextHandle = vanity
+            ? vanity.startsWith('@')
+              ? vanity
+              : `@${vanity}`
+            : email || acc.username;
+
+          return {
+            ...acc,
+            accountName: fullName || acc.accountName,
+            username: nextHandle,
+            avatarUrl: picture || acc.avatarUrl,
+          };
+        }
+      }
+    } else if (acc.platform === 'gmail') {
+      const res = await executeComposioTool({
+        userId,
+        toolSlug: 'GMAIL_GET_PROFILE',
+        connectedAccountId: acc.id,
+        arguments: { user_id: 'me' },
+      });
+      if (res.ok && res.data) {
+        const p = extractToolPayload(res.data);
+        const email =
+          (typeof p?.emailAddress === 'string' && p.emailAddress.trim()) ||
+          (typeof p?.email === 'string' && p.email.trim()) ||
+          '';
+        if (email) {
+          return {
+            ...acc,
+            accountName: `Gmail (${email})`,
+            username: email,
+          };
+        }
+      }
+    }
+  } catch {
+    // Non-blocking enrichment: fallback to normalized Composio metadata
+  }
+
+  return acc;
+}
+
 export async function syncComposioAccountsToSupabase(params: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: any;
@@ -594,8 +709,12 @@ export async function syncComposioAccountsToSupabase(params: {
   encryptTokenFn: (raw: string) => string;
   accounts?: NormalizedComposioAccount[];
 }): Promise<{ accounts: NormalizedComposioAccount[]; activeToolkits: string[] }> {
-  const activeAccounts =
+  const rawAccounts =
     params.accounts || (await listComposioConnectedAccounts(params.userId, ['ACTIVE']));
+
+  const activeAccounts = await Promise.all(
+    rawAccounts.map((acc) => enrichComposioAccountProfile(params.userId, acc))
+  );
 
   const activeToolkits = Array.from(
     new Set(
@@ -638,6 +757,7 @@ export async function syncComposioAccountsToSupabase(params: {
           .update({
             account_name: acc.accountName.slice(0, 120),
             username: acc.username.slice(0, 120),
+            ...(acc.avatarUrl ? { avatar_url: acc.avatarUrl } : {}),
             access_token: encryptedToken,
             is_connected: true,
             status: 'active',
@@ -652,7 +772,7 @@ export async function syncComposioAccountsToSupabase(params: {
           platform_account_id: acc.id,
           account_name: acc.accountName.slice(0, 120),
           username: acc.username.slice(0, 120),
-          avatar_url: '/flyers/tech-saas.svg',
+          avatar_url: acc.avatarUrl || '/flyers/tech-saas.svg',
           access_token: encryptedToken,
           is_connected: true,
           status: 'active',

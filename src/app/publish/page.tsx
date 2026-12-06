@@ -603,10 +603,10 @@ export default function PublishPage() {
         <div>
           <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
             <Calendar className="w-6 h-6 text-[#6366F1]" />
-            Planificateur &amp; Calendrier Éditorial
+            Planificateur
           </h1>
-          <p className="text-xs text-slate-600 font-medium">
-            Organisez et automatisez votre calendrier de publication sur tous vos réseaux avec synchronisation Supabase.
+          <p className="text-xs text-slate-500 font-medium">
+            Calendrier et publication multi-réseaux.
           </p>
         </div>
 

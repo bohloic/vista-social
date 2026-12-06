@@ -232,10 +232,10 @@ export default function ReviewsPage() {
         <div>
           <h1 className="text-2xl font-black font-fredoka text-[#1E1B4B] flex items-center gap-2">
             <Star className="w-6 h-6 text-[#FACC15] fill-[#FACC15]" />
-            Gestion des Avis &amp; Réputation Locale
+            Avis Clients
           </h1>
-          <p className="text-xs text-slate-600 font-medium font-jakarta">
-            Centralisez et répondez aux avis Google Business, Yelp, Trustpilot et Facebook pour {workspaceName}.
+          <p className="text-xs text-slate-500 font-medium font-jakarta">
+            Google Business, Facebook et e-réputation ({workspaceName}).
           </p>
         </div>
 
