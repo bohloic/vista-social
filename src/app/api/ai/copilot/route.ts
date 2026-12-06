@@ -91,7 +91,20 @@ async function executeServerTool(
 
     // 1. Read-only Workspace Summary (scoped by workspace_id)
     if (act.type === 'get_workspace_summary') {
-      const [postsRes, accsRes, leadsRes, pagesRes] = await Promise.all([
+      const [wsRes, membersRes, profilesRes, postsRes, accsRes, leadsRes, pagesRes] = await Promise.all([
+        supabase
+          .from('workspaces')
+          .select('name, plan')
+          .eq('id', workspaceId)
+          .maybeSingle(),
+        supabase
+          .from('workspace_members')
+          .select('user_id, role')
+          .eq('workspace_id', workspaceId),
+        supabase
+          .from('user_profiles')
+          .select('id, full_name, email, role')
+          .eq('workspace_id', workspaceId),
         supabase
           .from('posts')
           .select('id, content, status, scheduled_for')
@@ -112,8 +125,30 @@ async function executeServerTool(
           .eq('workspace_id', workspaceId),
       ]);
 
+      const teamMap = new Map<string, { name: string; email: string; role: string }>();
+      for (const p of profilesRes.data || []) {
+        teamMap.set(p.id, {
+          name: p.full_name || p.email || 'Membre',
+          email: p.email || '',
+          role: p.role || 'client',
+        });
+      }
+      for (const m of membersRes.data || []) {
+        const existing = teamMap.get(m.user_id);
+        teamMap.set(m.user_id, {
+          name: existing?.name || 'Membre',
+          email: existing?.email || '',
+          role: m.role || existing?.role || 'client',
+        });
+      }
+      const teamMembers = Array.from(teamMap.values());
+
       const summary = {
         workspaceId,
+        workspaceName: wsRes.data?.name || 'Mon Espace PulseSocial',
+        workspacePlan: wsRes.data?.plan || 'free',
+        teamMembersCount: teamMembers.length,
+        teamMembers,
         postsTotal: postsRes.data?.length || 0,
         recentPosts: (postsRes.data || []).map((p: any) => ({
           status: p.status,
@@ -127,6 +162,7 @@ async function executeServerTool(
           (acc: number, l: any) => acc + Number(l.deal_value || 0),
           0
         ),
+        pulsePagesCount: pagesRes.data?.length || 0,
         pulsePages: (pagesRes.data || []).map((pg: any) => ({
           title: pg.title,
           slug: `/p/${pg.slug}`,
@@ -229,10 +265,10 @@ async function executeServerTool(
       const activeAccounts = await listComposioConnectedAccounts(user.id, ['ACTIVE']);
       const matchedAccount = normalized
         ? activeAccounts.find(
-            (a) =>
-              a.toolkitSlug === normalized.toolkitSlug ||
-              a.platform === normalized.platform
-          )
+          (a) =>
+            a.toolkitSlug === normalized.toolkitSlug ||
+            a.platform === normalized.platform
+        )
         : activeAccounts[0];
 
       if (!matchedAccount) {
@@ -396,17 +432,17 @@ async function executeServerTool(
           blocks: Array.isArray(act.payload?.blocks)
             ? act.payload.blocks
             : [
-                {
-                  id: `blk-${Date.now()}`,
-                  type: 'link',
-                  title: 'Site Officiel PulseSocial',
-                  url: origin,
-                  subtitle: 'Découvrir nos services',
-                  is_active: true,
-                  order_index: 0,
-                  click_count: 0,
-                },
-              ],
+              {
+                id: `blk-${Date.now()}`,
+                type: 'link',
+                title: 'Site Officiel PulseSocial',
+                url: origin,
+                subtitle: 'Découvrir nos services',
+                is_active: true,
+                order_index: 0,
+                click_count: 0,
+              },
+            ],
         })
         .select('id, slug')
         .single();
@@ -689,14 +725,40 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    let realWorkspaceName = clientStats?.workspaceName || 'PulseSocial';
+    let realWorkspacePlan = 'free';
+    let teamMembersCount = 0;
+    let teamMembersSummary: string[] = [];
+    let pulsePagesCount = 0;
+
     if (supabase && workspaceId) {
       try {
-        const [postsRes, accsRes, leadsRes] = await Promise.all([
+        const [wsRes, membersRes, profilesRes, postsRes, accsRes, leadsRes, pagesRes] = await Promise.all([
+          supabase.from('workspaces').select('name, plan').eq('id', workspaceId).maybeSingle(),
+          supabase.from('workspace_members').select('user_id, role').eq('workspace_id', workspaceId),
+          supabase.from('user_profiles').select('id, full_name, email, role').eq('workspace_id', workspaceId),
           supabase.from('posts').select('id', { count: 'exact', head: true }).eq('workspace_id', workspaceId),
           supabase.from('social_accounts').select('platform').eq('workspace_id', workspaceId).eq('is_connected', true),
           supabase.from('leads').select('id', { count: 'exact', head: true }).eq('workspace_id', workspaceId),
+          supabase.from('pulse_pages').select('id', { count: 'exact', head: true }).eq('workspace_id', workspaceId),
         ]);
+        if (wsRes.data?.name) realWorkspaceName = wsRes.data.name;
+        if (wsRes.data?.plan) realWorkspacePlan = wsRes.data.plan;
+
+        const teamMap = new Map<string, string>();
+        for (const p of profilesRes.data || []) {
+          teamMap.set(p.id, `${p.full_name || p.email || 'Membre'} (${p.role || 'client'})`);
+        }
+        for (const m of membersRes.data || []) {
+          if (!teamMap.has(m.user_id)) {
+            teamMap.set(m.user_id, `Membre (${m.role || 'client'})`);
+          }
+        }
+        teamMembersSummary = Array.from(teamMap.values());
+        teamMembersCount = teamMembersSummary.length;
+
         postsCount = postsRes.count || 0;
+        pulsePagesCount = pagesRes.count || 0;
         const dbPlatforms = (accsRes.data || []).map((a: { platform?: string }) => String(a.platform || '')).filter(Boolean);
         activeToolkits = Array.from(new Set([...activeToolkits, ...dbPlatforms]));
         accountsCount = Math.max(accsRes.data?.length || 0, activeToolkits.length);
@@ -735,7 +797,11 @@ export async function POST(req: NextRequest) {
             postsCount,
             accountsCount,
             crmCount,
-            workspaceName: clientStats?.workspaceName || 'PulseSocial',
+            workspaceName: realWorkspaceName,
+            workspacePlan: realWorkspacePlan,
+            teamMembersCount,
+            teamMembers: teamMembersSummary,
+            pulsePagesCount,
             activeToolkits,
           },
           previousToolResult,

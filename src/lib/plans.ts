@@ -334,7 +334,8 @@ export async function recordSubscriptionPayment(params: {
   customerEmail?: string;
   customerName?: string;
   appOrigin?: string;
-}): Promise<{ alreadyProcessed: boolean }> {
+  payerUserId?: string;
+}): Promise<{ alreadyProcessed: boolean; upgradedRole?: 'admin' }> {
   const {
     supabase,
     reference,
@@ -348,6 +349,7 @@ export async function recordSubscriptionPayment(params: {
     customerEmail,
     customerName,
     appOrigin,
+    payerUserId,
   } = params;
 
   const { data: existingTx } = await supabase
@@ -414,10 +416,46 @@ export async function recordSubscriptionPayment(params: {
 
   await supabase.from('workspaces').update({ plan: effectivePlan }).eq('id', workspaceId);
 
+  // Automatic Privilege Elevation: promote workspace owner / paying client -> admin upon paid subscription (never touch super_admin)
+  let upgradedRole: 'admin' | undefined;
+  try {
+    if (payerUserId) {
+      const { data: payerProfile } = await supabase
+        .from('user_profiles')
+        .select('id, role')
+        .eq('id', payerUserId)
+        .maybeSingle();
+
+      if (payerProfile && payerProfile.role !== 'super_admin' && payerProfile.role !== 'admin') {
+        await supabase.from('user_profiles').update({ role: 'admin' }).eq('id', payerUserId);
+        await supabase
+          .from('workspace_members')
+          .update({ role: 'admin' })
+          .eq('workspace_id', workspaceId)
+          .eq('user_id', payerUserId);
+        upgradedRole = 'admin';
+      }
+    }
+
+    // Also ensure any 'client' whose primary workspace was upgraded (e.g. via webhook callback) becomes 'admin'
+    await supabase
+      .from('user_profiles')
+      .update({ role: 'admin' })
+      .eq('workspace_id', workspaceId)
+      .eq('role', 'client');
+    await supabase
+      .from('workspace_members')
+      .update({ role: 'admin' })
+      .eq('workspace_id', workspaceId)
+      .eq('role', 'client');
+  } catch {
+    // non-blocking
+  }
+
   if ((process.env.RESEND_API_KEY || '').trim()) {
     try {
       const { isResendConfigured, sendSasPayReceiptEmail } = await import('@/lib/resend');
-      if (!isResendConfigured()) return { alreadyProcessed: false };
+      if (!isResendConfigured()) return { alreadyProcessed: false, upgradedRole };
       let recipientEmail = customerEmail?.trim();
       let recipientName = customerName?.trim();
 
@@ -465,5 +503,5 @@ export async function recordSubscriptionPayment(params: {
     }
   }
 
-  return { alreadyProcessed: false };
+  return { alreadyProcessed: false, upgradedRole };
 }

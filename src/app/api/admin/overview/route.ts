@@ -148,3 +148,128 @@ export async function GET(req: NextRequest) {
     return handleApiError(err);
   }
 }
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const user = await requireUser(req);
+    if (user.role !== 'super_admin') {
+      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé au Super-Admin.');
+    }
+
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`admin_delete:${user.id}:${ip}`, {
+      maxTokens: 15,
+      refillRate: 1,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: 'Trop de requêtes', retryAfter: rl.retryAfter },
+        { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } }
+      );
+    }
+
+    const supabase = getAdminSupabase();
+    if (!supabase) {
+      throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
+    }
+
+    const { searchParams } = new URL(req.url);
+    const targetWorkspaceId = (searchParams.get('workspaceId') || '').trim();
+    const targetUserId = (searchParams.get('userId') || '').trim();
+    const deleteAccount = searchParams.get('deleteAccount') === '1';
+
+    if (targetWorkspaceId) {
+      if (!UUID_REGEX.test(targetWorkspaceId)) {
+        throw new ApiError(422, 'INVALID_WORKSPACE_ID', 'Identifiant workspace UUID invalide.');
+      }
+      const ownWorkspaceId = user.workspaceId || user.workspace_id;
+      if (ownWorkspaceId && targetWorkspaceId === ownWorkspaceId) {
+        throw new ApiError(400, 'SELF_LOCKOUT', 'Impossible de supprimer votre propre espace de travail actif.');
+      }
+
+      // Detach users whose primary workspace_id pointed here
+      await supabase
+        .from('user_profiles')
+        .update({ workspace_id: null })
+        .eq('workspace_id', targetWorkspaceId);
+
+      // Clean up workspace-scoped tables cleanly (ignore optional missing tables)
+      for (const tbl of [
+        'workspace_members',
+        'posts',
+        'social_accounts',
+        'leads',
+        'crm_contacts',
+        'pulse_pages',
+        'subscriptions',
+        'mobile_money_transactions',
+      ]) {
+        try {
+          await supabase.from(tbl).delete().eq('workspace_id', targetWorkspaceId);
+        } catch {
+          // continue cleanup across remaining tables
+        }
+      }
+
+      const { data: deletedWs, error: wsErr } = await supabase
+        .from('workspaces')
+        .delete()
+        .eq('id', targetWorkspaceId)
+        .select('id')
+        .maybeSingle();
+
+      if (wsErr) {
+        throw new ApiError(500, 'WORKSPACE_DELETE_FAILED', wsErr.message);
+      }
+      if (!deletedWs) {
+        throw new ApiError(404, 'WORKSPACE_NOT_FOUND', 'Espace de travail introuvable.');
+      }
+
+      return NextResponse.json({
+        success: true,
+        deletedWorkspaceId: deletedWs.id,
+        message: 'Espace de travail supprimé avec succès.',
+      });
+    }
+
+    if (targetUserId && deleteAccount) {
+      if (!UUID_REGEX.test(targetUserId)) {
+        throw new ApiError(422, 'INVALID_USER_ID', 'Identifiant utilisateur UUID invalide.');
+      }
+      if (targetUserId === user.id) {
+        throw new ApiError(400, 'SELF_LOCKOUT', 'Impossible de supprimer votre propre compte Super-Admin.');
+      }
+
+      const { data: targetProfile } = await supabase
+        .from('user_profiles')
+        .select('id, role')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (targetProfile?.role === 'super_admin') {
+        throw new ApiError(403, 'FORBIDDEN', 'Impossible de supprimer un compte Super-Admin.');
+      }
+
+      await supabase.from('workspace_members').delete().eq('user_id', targetUserId);
+      await supabase.from('user_profiles').delete().eq('id', targetUserId);
+
+      try {
+        await supabase.auth.admin.deleteUser(targetUserId);
+      } catch {
+        // Non-fatal if user was created outside Supabase Auth
+      }
+
+      return NextResponse.json({
+        success: true,
+        deletedUserId: targetUserId,
+        message: 'Compte utilisateur supprimé définitivement.',
+      });
+    }
+
+    throw new ApiError(400, 'BAD_REQUEST', 'Paramètre workspaceId ou userId&deleteAccount=1 requis.');
+  } catch (err) {
+    return handleApiError(err);
+  }
+}

@@ -347,6 +347,10 @@ export async function runPulseAICopilot(params: {
     accountsCount: number;
     crmCount: number;
     workspaceName: string;
+    workspacePlan?: string;
+    teamMembersCount?: number;
+    teamMembers?: string[];
+    pulsePagesCount?: number;
     activeToolkits?: string[];
   };
   previousToolResult?: {
@@ -361,7 +365,7 @@ export async function runPulseAICopilot(params: {
 POSTURE ET CAPACITÉS EXÉCUTIVES :
 1. Réponds de façon précise, naturelle, concise et professionnelle en français.
 2. OUTILS SERVEUR RÉELS FILTRÉS PAR WORKSPACE (workspace_id de la session) :
-   - "get_workspace_summary" (lecture seule) : récupère en direct le résumé réel du workspace (posts, réseaux connectés, prospects CRM, Pulse Pages). À utiliser dès que l'utilisateur demande l'état ou le résumé de son espace. Payload : {}.
+   - "get_workspace_summary" (lecture seule) : récupère en direct le résumé réel du workspace (nom, formule, membres d'équipe, posts, réseaux connectés, prospects CRM, Pulse Pages). À utiliser dès que l'utilisateur demande l'état, les membres d'équipe ou le résumé de son espace. Payload : {}.
    - "create_composio_connect_link" : génère un vrai lien OAuth 2.0 Composio (avec callbackUrl vers /chat) pour connecter un réseau social ou outil Google/Gmail pour cet utilisateur. Payload : { "platform": "instagram" | "facebook" | "linkedin" | "twitter" | "tiktok" | "whatsapp" | "google_business" | "gmail" | "youtube" | "pinterest" | "threads" }.
    - "execute_composio_action" : exécute une action Composio sur un toolkit ACTIF de cet utilisateur. Toolkits Composio actuellement ACTIVE : ${JSON.stringify(params.projectStats.activeToolkits || [])}. Payload : { "toolkit": "...", "tool_slug": "EX: GMAIL_FETCH_EMAILS | LINKEDIN_CREATE_LINKED_IN_POST | INSTAGRAM_GET_USER_INFO", "arguments": { ... }, "is_write": true | false }. Si le toolkit demandé n'est PAS dans la liste active, propose plutôt "create_composio_connect_link" pour le connecter en 1 clic !
    - "create_draft_post" (écriture — confirmation utilisateur requise avant enregistrement) : prépare un brouillon de post dans la base Supabase. Payload : { "content": "...", "post_type": "post" | "reel" | "story" | "carousel", "scheduled_for": "ISO8601" }.
@@ -400,7 +404,7 @@ RÉPONSE STRICTEMENT AU FORMAT JSON SUIVANT (aucun texte hors du JSON) :
   // Current turn with multimodal files
   const currentTurnParts: Array<Record<string, unknown>> = [
     {
-      text: `[Page actuelle: ${params.currentPath} | Espace: ${params.projectStats.workspaceName} | Posts: ${params.projectStats.postsCount} | Comptes sociaux: ${params.projectStats.accountsCount} | Prospects CRM: ${params.projectStats.crmCount}]
+      text: `[Page actuelle: ${params.currentPath} | Espace: ${params.projectStats.workspaceName}${params.projectStats.workspacePlan ? ` (Plan: ${params.projectStats.workspacePlan})` : ''} | Membres équipe: ${params.projectStats.teamMembersCount ?? 0}${params.projectStats.teamMembers?.length ? ` (${params.projectStats.teamMembers.join(', ')})` : ''} | Posts: ${params.projectStats.postsCount} | Comptes sociaux: ${params.projectStats.accountsCount} | Prospects CRM: ${params.projectStats.crmCount} | Pulse Pages: ${params.projectStats.pulsePagesCount ?? 0}]
 Message: ${params.message}${params.projectStats.activeToolkits?.length ? `\n[Toolkits Composio actifs : ${params.projectStats.activeToolkits.join(', ')}]` : ''}${params.previousToolResult ? `\n[Résultat outil serveur (${params.previousToolResult.actionType}) : ${params.previousToolResult.success ? 'Succès' : 'Échec'} — ${params.previousToolResult.output}]` : ''}`,
     },
   ];

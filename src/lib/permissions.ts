@@ -74,6 +74,7 @@ export const ROLE_ALLOWED_ROUTES: Record<UserRole, string[]> = {
     '/analytics',
     '/reviews',
     '/pulse-pages',
+    '/billing',
     '/settings',
   ],
 };
@@ -171,8 +172,8 @@ export const ROLE_CAPABILITIES: Record<UserRole, RoleCapabilitySet> = {
     canManageSocialAccounts: false,
     canManageManualTokens: false,
     canTestInfrastructure: false,
-    canSubscribeOrPayBilling: false,
-    canViewBillingReadOnly: false,
+    canSubscribeOrPayBilling: true,
+    canViewBillingReadOnly: true,
     canPublishDirectly: false,
     canCreateDrafts: false,
     canApproveOrRejectPosts: true,

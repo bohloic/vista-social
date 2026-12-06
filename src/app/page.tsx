@@ -178,15 +178,35 @@ export default function DashboardPage() {
     : 0;
   const followersGoalProgress = Math.min(100, Math.round((totalFollowers / 500) * 100));
 
-  // Network share Donut data (Audience & Social Reach)
-  const donutData = [
-    { name: 'Instagram', value: 25000, color: '#6366F1', percentage: '32%' },
-    { name: 'TikTok', value: 18600, color: '#10B981', percentage: '24%' },
-    { name: 'LinkedIn', value: 12300, color: '#F59E0B', percentage: '16%' },
-    { name: 'Facebook', value: 10500, color: '#F43F5E', percentage: '13%' },
-    { name: 'WhatsApp', value: 6500, color: '#22C55E', percentage: '8%' },
-    { name: 'X (Twitter)', value: 6000, color: '#3B82F6', percentage: '7%' },
-  ];
+  // Network share Donut data computed strictly from real connected accounts (zero hardcoded fake figures)
+  const PLATFORM_COLORS: Record<string, string> = {
+    instagram: '#6366F1',
+    tiktok: '#10B981',
+    linkedin: '#F59E0B',
+    facebook: '#F43F5E',
+    whatsapp: '#22C55E',
+    twitter: '#3B82F6',
+    youtube: '#EF4444',
+    pinterest: '#E11D48',
+    threads: '#1E293B',
+    google_business: '#0EA5E9',
+  };
+  const totalWeight = accounts.reduce(
+    (sum, a) => sum + (a.followers_count && a.followers_count > 0 ? a.followers_count : 1),
+    0
+  );
+  const groupedByPlatform = new Map<string, number>();
+  for (const acc of accounts) {
+    const key = String(acc.platform || 'social').toLowerCase();
+    const w = acc.followers_count && acc.followers_count > 0 ? acc.followers_count : 1;
+    groupedByPlatform.set(key, (groupedByPlatform.get(key) || 0) + w);
+  }
+  const donutData = Array.from(groupedByPlatform.entries()).map(([plat, val]) => ({
+    name: plat.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+    value: val,
+    color: PLATFORM_COLORS[plat] || '#7C3AED',
+    percentage: totalWeight > 0 ? `${Math.round((val / totalWeight) * 100)}%` : '0%',
+  }));
 
   if (isLoadingProfile) {
     return (
@@ -434,8 +454,12 @@ export default function DashboardPage() {
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Abonnés</span>
-                    <span className="text-base font-black text-slate-900">78 900</span>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                      {totalFollowers > 0 ? 'Abonnés' : 'Comptes'}
+                    </span>
+                    <span className="text-base font-black text-slate-900">
+                      {(totalFollowers > 0 ? totalFollowers : accounts.length).toLocaleString('fr-FR')}
+                    </span>
                   </div>
                 </div>
 

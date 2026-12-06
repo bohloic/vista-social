@@ -98,13 +98,17 @@ export async function GET(req: NextRequest) {
         let workspace: any = profile.workspaces;
         let wsId = profile.workspace_id;
 
-        // Auto-assign default workspace if user has none
+        // Resolve workspace from own workspace_memberships only (never attach to another tenant's workspace!)
         if (!wsId) {
-          const { data: defaultWs } = await supabase.from('workspaces').select('id, name, slug, plan').limit(1).maybeSingle();
-          if (defaultWs) {
-            workspace = defaultWs;
-            wsId = defaultWs.id;
-            await supabase.from('user_profiles').update({ workspace_id: defaultWs.id }).eq('id', profile.id);
+          const { data: memberLink } = await supabase
+            .from('workspace_members')
+            .select('workspace_id, workspaces(id, name, slug, plan)')
+            .eq('user_id', profile.id)
+            .limit(1)
+            .maybeSingle();
+          if (memberLink?.workspace_id) {
+            wsId = memberLink.workspace_id;
+            workspace = memberLink.workspaces;
           }
         }
 

@@ -79,7 +79,7 @@ export async function resolveOrCreateOAuthUser(params: {
   const avatar = (params.avatarUrl || '').trim();
 
   const isAdmin = isAdminEmail(cleanEmail);
-  const defaultRole = isAdmin ? 'super_admin' : 'admin';
+  const defaultRole = isAdmin ? 'super_admin' : 'client';
   const isLifetimeFree = isAdmin;
   const initialPlan = isAdmin ? 'agency' : 'free';
 

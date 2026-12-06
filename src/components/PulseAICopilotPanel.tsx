@@ -81,17 +81,20 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
 
   // Voice & Audio Diagnostics states
   const [isListening, setIsListening] = useState(false);
+  const [isVoiceDialogue, setIsVoiceDialogue] = useState(false);
+  const [isAssistantSpeaking, setIsAssistantSpeaking] = useState(false);
   const [interimSpeech, setInterimSpeech] = useState('');
   const [voiceOutputEnabled, setVoiceOutputEnabled] = useState(true);
   const [showShortcutGuide, setShowShortcutGuide] = useState(false);
   const [audioDevices, setAudioDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [selectedMicId, setSelectedMicId] = useState<string>('');
   const [micLevel, setMicLevel] = useState<number>(0);
-  const [isTestingMic, setIsTestingMic] = useState(false);
   const [micDetectedSignal, setMicDetectedSignal] = useState(false);
   const recognitionRef = useRef<any>(null);
   const interimSpeechRef = useRef<string>('');
   const inputRef = useRef<string>('');
+  const isVoiceDialogueRef = useRef<boolean>(false);
+  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const meterRafRef = useRef<number | null>(null);
@@ -201,10 +204,30 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
     });
   };
 
-  // Text-to-Speech (French Voice Output)
+  // Text-to-Speech (French Voice Output + Two-Way Dialogue Re-listen)
   const speakText = (text: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     try {
+      // Pause microphone while assistant speaks so it never transcribes its own voice
+      if (silenceTimerRef.current) {
+        clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+      if (recognitionRef.current) {
+        const rec = recognitionRef.current;
+        recognitionRef.current = null;
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
+        setIsListening(false);
+        stopMicMonitor();
+      }
+
       window.speechSynthesis.cancel();
       const clean = text.replace(/[*#`_]/g, '').replace(/https?:\/\/\S+/g, 'lien sécurisé');
       const utterance = new SpeechSynthesisUtterance(clean);
@@ -213,9 +236,24 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       const voices = window.speechSynthesis.getVoices();
       const frVoice = voices.find((v) => v.lang.toLowerCase().startsWith('fr'));
       if (frVoice) utterance.voice = frVoice;
+
+      utterance.onstart = () => setIsAssistantSpeaking(true);
+      const handleSpeakDone = () => {
+        setIsAssistantSpeaking(false);
+        if (isVoiceDialogueRef.current) {
+          setTimeout(() => {
+            if (isVoiceDialogueRef.current) {
+              startListening(true);
+            }
+          }, 350);
+        }
+      };
+      utterance.onend = handleSpeakDone;
+      utterance.onerror = handleSpeakDone;
+
       window.speechSynthesis.speak(utterance);
     } catch {
-      // ignore
+      setIsAssistantSpeaking(false);
     }
   };
 
@@ -256,14 +294,13 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       micStreamRef.current = null;
     }
     if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current.close().catch(() => { });
       audioCtxRef.current = null;
     }
     setMicLevel(0);
-    setIsTestingMic(false);
   };
 
-  const startMicMonitor = async (deviceId?: string, testingMode = false): Promise<boolean> => {
+  const startMicMonitor = async (deviceId?: string): Promise<boolean> => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setUploadError('Accès microphone non supporté par ce navigateur.');
       return false;
@@ -288,7 +325,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       if (AudioContextAPI) {
         const ctx: AudioContext = new AudioContextAPI();
         if (ctx.state === 'suspended') {
-          await ctx.resume().catch(() => {});
+          await ctx.resume().catch(() => { });
         }
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
@@ -319,39 +356,27 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       // Visual meter unavailable; stream permission still succeeded
     }
 
-    if (testingMode) {
-      setIsTestingMic(true);
-    }
     return true;
-  };
-
-  const toggleMicTest = async () => {
-    if (isTestingMic) {
-      stopMicMonitor();
-      return;
-    }
-    setUploadError(null);
-    try {
-      await startMicMonitor(selectedMicId || undefined, true);
-    } catch (permErr: any) {
-      const isDenied = permErr?.name === 'NotAllowedError' || permErr?.name === 'PermissionDeniedError';
-      setUploadError(
-        isDenied
-          ? "Microphone bloqué : autorisez l'accès au micro dans votre navigateur."
-          : "Impossible d'ouvrir le microphone sélectionné. Vérifiez vos périphériques Windows."
-      );
-      stopMicMonitor();
-    }
   };
 
   useEffect(() => {
     refreshAudioDevices();
     return () => {
+      isVoiceDialogueRef.current = false;
+      if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
       stopMicMonitor();
     };
   }, []);
 
-  const stopListening = (shouldAutoSend = false) => {
+  const stopListening = (shouldAutoSend = false, silentStop = false) => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+
     if (recognitionRef.current) {
       const rec = recognitionRef.current;
       recognitionRef.current = null;
@@ -380,9 +405,9 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
     }
 
     if (!combinedText) {
-      setUploadError(
-        'Aucune parole captée — sélectionnez le bon micro ci-dessous ou cliquez sur « Tester micro ».'
-      );
+      if (!silentStop) {
+        setUploadError('Aucune parole captée — sélectionnez votre microphone dans la liste ci-dessous.');
+      }
       return;
     }
 
@@ -391,8 +416,17 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
     }
   };
 
-  // Robust Speech-to-Text with Upfront Microphone Permission, Device Selector & Live VU-Meter
-  const toggleListening = async () => {
+  const stopVoiceDialogue = () => {
+    isVoiceDialogueRef.current = false;
+    setIsVoiceDialogue(false);
+    setIsAssistantSpeaking(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    stopListening(false, true);
+  };
+
+  const startListening = async (dialogueMode = isVoiceDialogueRef.current) => {
     if (typeof window === 'undefined') return;
 
     const SpeechRecognitionAPI =
@@ -400,20 +434,15 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
 
     if (!SpeechRecognitionAPI) {
       setUploadError('Reconnaissance vocale non supportée sur ce navigateur (veuillez utiliser Google Chrome, Microsoft Edge ou Safari).');
-      return;
-    }
-
-    // If currently recording, flush interim speech & stop cleanly
-    if (isListening) {
-      stopListening(false);
+      isVoiceDialogueRef.current = false;
+      setIsVoiceDialogue(false);
       return;
     }
 
     setUploadError(null);
 
-    // 1. Open selected microphone and start real-time VU-meter fluctuation bars
     try {
-      await startMicMonitor(selectedMicId || undefined, false);
+      await startMicMonitor(selectedMicId || undefined);
     } catch (permErr: any) {
       const isDenied = permErr?.name === 'NotAllowedError' || permErr?.name === 'PermissionDeniedError';
       if (isDenied) {
@@ -423,10 +452,13 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       }
       stopMicMonitor();
       setIsListening(false);
+      if (dialogueMode) {
+        isVoiceDialogueRef.current = false;
+        setIsVoiceDialogue(false);
+      }
       return;
     }
 
-    // 2. Start SpeechRecognition with real-time interim streaming
     try {
       const recognition = new SpeechRecognitionAPI();
       recognition.lang = 'fr-FR';
@@ -463,25 +495,30 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
         const trimmedInterim = interim.trim();
         interimSpeechRef.current = trimmedInterim;
         setInterimSpeech(trimmedInterim);
+
+        // In Dialogue Vocal mode: auto-send 1.6s after the user pauses speaking
+        if (isVoiceDialogueRef.current) {
+          if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
+          if (inputRef.current.trim() || trimmedInterim) {
+            silenceTimerRef.current = setTimeout(() => {
+              if (isVoiceDialogueRef.current && (inputRef.current.trim() || interimSpeechRef.current.trim())) {
+                stopListening(true, true);
+              }
+            }, 1600);
+          }
+        }
       };
 
       recognition.onerror = (event: any) => {
         if (event.error === 'not-allowed') {
           setUploadError("Accès micro refusé : autorisez le microphone dans votre navigateur.");
-          stopMicMonitor();
-          setIsListening(false);
-          interimSpeechRef.current = '';
-          setInterimSpeech('');
+          stopVoiceDialogue();
         } else if (event.error === 'network') {
           setUploadError("Erreur réseau pour la reconnaissance vocale (Chrome/Edge requis).");
-          stopMicMonitor();
-          setIsListening(false);
-          interimSpeechRef.current = '';
-          setInterimSpeech('');
+          stopVoiceDialogue();
         } else if (event.error === 'audio-capture') {
-          setUploadError("Aucun signal micro reçu par Windows/Chrome. Testez un autre micro ci-dessous.");
-          stopMicMonitor();
-          setIsListening(false);
+          setUploadError("Aucun signal micro reçu par Windows/Chrome. Sélectionnez un autre micro ci-dessous.");
+          stopVoiceDialogue();
         } else if (event.error !== 'no-speech' && event.error !== 'aborted') {
           setUploadError(`Note vocale (${event.error}). Vous pouvez taper directement.`);
         }
@@ -498,6 +535,15 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
         setIsListening(false);
         setInterimSpeech('');
         stopMicMonitor();
+
+        // Keep listening during hands-free dialogue when browser auto-ends on long pause
+        if (isVoiceDialogueRef.current && !isAssistantSpeaking && !inputRef.current.trim()) {
+          setTimeout(() => {
+            if (isVoiceDialogueRef.current) {
+              startListening(true);
+            }
+          }, 300);
+        }
       };
 
       recognitionRef.current = recognition;
@@ -507,6 +553,30 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       stopMicMonitor();
       setIsListening(false);
     }
+  };
+
+  // Toggle Push-to-Dictate
+  const toggleListening = async () => {
+    if (isListening) {
+      stopListening(false);
+      return;
+    }
+    await startListening(false);
+  };
+
+  // Toggle Two-Way Hands-Free Voice Dialogue ("Dialogue Vocal")
+  const toggleVoiceDialogue = async () => {
+    if (isVoiceDialogue) {
+      stopVoiceDialogue();
+      return;
+    }
+    isVoiceDialogueRef.current = true;
+    setIsVoiceDialogue(true);
+    setVoiceOutputEnabled(true);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    await startListening(true);
   };
 
   // File upload handler (Up to 10 files: images, videos, documents)
@@ -1117,49 +1187,63 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
         ))}
       </div>
 
-      {/* Live Voice Recording Status Bar */}
-      {(isListening || isTestingMic) && (
+      {/* Live Voice Recording / Dialogue Status Bar */}
+      {(isListening || isVoiceDialogue || isAssistantSpeaking) && (
         <div className="px-3.5 py-2.5 bg-rose-500/10 border-t border-rose-500/30 flex flex-col gap-2 text-xs text-rose-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping shrink-0" />
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  isAssistantSpeaking
+                    ? 'bg-violet-400 animate-pulse'
+                    : 'bg-rose-500 animate-ping'
+                }`}
+              />
               <span className="font-semibold text-[11px]">
-                {isTestingMic ? 'Test micro en direct :' : 'Écoute vocale active (fr-FR) :'}
+                {isAssistantSpeaking
+                  ? 'PulseAI vous répond à voix haute...'
+                  : isVoiceDialogue
+                    ? 'Dialogue vocal actif (parlez, envoi auto après pause)'
+                    : 'Écoute vocale active (fr-FR) :'}
               </span>
               {/* Live Audio VU-Meter Bars */}
-              <div className="flex items-end gap-0.5 h-4 px-1.5 py-0.5 rounded bg-slate-950/70 border border-rose-500/20" aria-label={`Niveau micro ${micLevel}%`}>
-                {[12, 22, 34, 48, 62, 76, 88, 96].map((threshold, idx) => {
-                  const active = micLevel >= threshold;
-                  return (
-                    <span
-                      key={idx}
-                      className={`w-1 rounded-full transition-all duration-75 ${
-                        active ? 'bg-emerald-400' : 'bg-slate-700'
-                      }`}
-                      style={{ height: `${Math.max(4, Math.min(14, Math.round((micLevel / 100) * 14) + (idx % 2)))}px` }}
-                    />
-                  );
-                })}
-              </div>
-              <span
-                className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                  micDetectedSignal || micLevel >= 6
-                    ? 'bg-emerald-500/20 text-emerald-300'
-                    : 'bg-amber-500/20 text-amber-300'
-                }`}
-              >
-                {micDetectedSignal || micLevel >= 6 ? `Signal OK (${micLevel}%)` : 'Parlez pour tester...'}
-              </span>
+              {isListening && (
+                <>
+                  <div className="flex items-end gap-0.5 h-4 px-1.5 py-0.5 rounded bg-slate-950/70 border border-rose-500/20" aria-label={`Niveau micro ${micLevel}%`}>
+                    {[12, 22, 34, 48, 62, 76, 88, 96].map((threshold, idx) => {
+                      const active = micLevel >= threshold;
+                      return (
+                        <span
+                          key={idx}
+                          className={`w-1 rounded-full transition-all duration-75 ${
+                            active ? 'bg-emerald-400' : 'bg-slate-700'
+                          }`}
+                          style={{ height: `${Math.max(4, Math.min(14, Math.round((micLevel / 100) * 14) + (idx % 2)))}px` }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                      micDetectedSignal || micLevel >= 6
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {micDetectedSignal || micLevel >= 6 ? `Signal OK (${micLevel}%)` : 'Parlez...'}
+                  </span>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5">
-              {isTestingMic ? (
+              {isVoiceDialogue ? (
                 <button
                   type="button"
-                  onClick={stopMicMonitor}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-[10px] cursor-pointer"
+                  onClick={stopVoiceDialogue}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] cursor-pointer"
                 >
-                  Arrêter le test
+                  Quitter le dialogue
                 </button>
               ) : (
                 <>
@@ -1232,7 +1316,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
         </div>
       )}
 
-      {/* Quick Resource Shortcut & Microphone Selector Bar */}
+      {/* Quick Resource Shortcut, Microphone Selector & Two-Way Voice Dialogue Bar */}
       <div className="px-3 py-1.5 bg-slate-900/90 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex items-center gap-1.5 text-slate-400 flex-wrap">
           <Mic className="w-3 h-3 text-[#6366F1] shrink-0" />
@@ -1262,15 +1346,16 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
           </select>
           <button
             type="button"
-            onClick={toggleMicTest}
-            disabled={isListening}
-            className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors cursor-pointer disabled:opacity-40 ${
-              isTestingMic
-                ? 'bg-rose-600/20 border-rose-500/40 text-rose-300'
-                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+            onClick={toggleVoiceDialogue}
+            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+              isVoiceDialogue
+                ? 'bg-rose-600 border-rose-500 text-white shadow-sm shadow-rose-600/30'
+                : 'bg-indigo-600/25 hover:bg-indigo-600/40 border-indigo-500/50 text-indigo-200'
             }`}
+            title="Engager une conversation orale continue avec PulseAI"
           >
-            {isTestingMic ? 'Arrêter test' : 'Tester micro'}
+            <Radio className="w-3 h-3" />
+            <span>{isVoiceDialogue ? 'Quitter le dialogue' : 'Dialogue Vocal'}</span>
           </button>
           <kbd className="hidden sm:inline px-1.5 py-0.5 text-[9px] font-mono font-bold bg-slate-800 text-amber-300 rounded border border-slate-700 shadow-xs">
             Alt + M

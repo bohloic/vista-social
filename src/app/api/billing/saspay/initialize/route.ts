@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
         supabase,
         user.id,
         targetWorkspaceId,
-        ['super_admin', 'admin'],
+        ['super_admin', 'admin', 'client'],
         user.role
       );
     }

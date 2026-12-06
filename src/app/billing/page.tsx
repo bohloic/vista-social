@@ -170,6 +170,11 @@ export default function BillingPage() {
           setIsLifetimeFree(Boolean(data.user.isLifetimeFree));
           if (data.user.workspaceId) setWorkspaceId(data.user.workspaceId);
           if (data.user.email) setBillingEmail(data.user.email);
+          try {
+            localStorage.setItem('pulsesocial_user', JSON.stringify(data.user));
+          } catch {
+            // ignore
+          }
         }
       })
       .catch(() => {});

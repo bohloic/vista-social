@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminSupabase } from '@/lib/supabase';
+import { createSignedSession } from '@/lib/auth-crypto';
 import {
   requireUser,
   requireWorkspaceRole,
@@ -166,7 +167,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    await requireWorkspaceRole(user.id, workspaceId, ['super_admin', 'admin'], user.role);
+    await requireWorkspaceRole(user.id, workspaceId, ['super_admin', 'admin', 'client'], user.role);
 
     const supabase = getAdminSupabase();
     if (!supabase) {
@@ -219,7 +220,7 @@ export async function GET(req: NextRequest) {
     }
 
     const finalRef = reference || verification.paymentId;
-    await recordSubscriptionPayment({
+    const subRes = await recordSubscriptionPayment({
       supabase,
       reference: finalRef,
       plan: effectivePlan,
@@ -230,7 +231,22 @@ export async function GET(req: NextRequest) {
       providerRef: `SASPAY-${verification.paymentId}`,
       customerEmail: user.email,
       appOrigin: origin,
+      payerUserId: user.id,
     });
+
+    const promotedToAdmin =
+      user.role !== 'super_admin' && (subRes.upgradedRole === 'admin' || user.role === 'client');
+    const refreshedCookieToken = promotedToAdmin
+      ? createSignedSession({
+          id: user.id,
+          userId: user.id,
+          email: user.email,
+          role: 'admin',
+          workspaceId,
+          isLifetimeFree: Boolean(user.isLifetimeFree),
+          exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+        })
+      : null;
 
     if (popup) {
       const safeAmountText = escapeHtml(`${paidAmount.toLocaleString()} ${effectiveCurrency}`);
@@ -253,7 +269,8 @@ export async function GET(req: NextRequest) {
           amount: ${safeJsonForScript(paidAmount)},
           currency: ${safeJsonForScript(effectiveCurrency)},
           provider: ${safeJsonForScript(provider)},
-          prospectId: ${safeJsonForScript(prospectId || '')}
+          prospectId: ${safeJsonForScript(prospectId || '')},
+          upgradedRole: ${safeJsonForScript(promotedToAdmin ? 'admin' : user.role)}
         }, window.location.origin);
       }
     } catch (e) {}
@@ -261,16 +278,36 @@ export async function GET(req: NextRequest) {
   </script>
 </body>
 </html>`;
-      return new NextResponse(html, {
+      const res = new NextResponse(html, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       });
+      if (refreshedCookieToken) {
+        res.cookies.set('pulsesocial_session', refreshedCookieToken, {
+          httpOnly: true,
+          secure: process.env.NODE_ENV === 'production',
+          sameSite: 'lax',
+          path: '/',
+          maxAge: 60 * 60 * 24 * 30,
+        });
+      }
+      return res;
     }
 
-    return NextResponse.redirect(
+    const redirectRes = NextResponse.redirect(
       `${origin}/billing?payment=success&plan=${encodeURIComponent(effectivePlan)}&ref=${encodeURIComponent(finalRef)}&amount=${encodeURIComponent(String(paidAmount))}&currency=${encodeURIComponent(effectiveCurrency)}`,
       { status: 302 }
     );
+    if (refreshedCookieToken) {
+      redirectRes.cookies.set('pulsesocial_session', refreshedCookieToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 30,
+      });
+    }
+    return redirectRes;
   } catch {
     return NextResponse.redirect(`${origin}/billing?payment=failed&reason=server_error`, {
       status: 302,
@@ -294,7 +331,7 @@ export async function POST(req: NextRequest) {
 
     const workspaceId = validated.workspaceId || user.workspaceId || user.workspace_id || '';
     if (isUuid(workspaceId)) {
-      await requireWorkspaceRole(supabase, user.id, workspaceId, ['super_admin', 'admin'], user.role);
+      await requireWorkspaceRole(supabase, user.id, workspaceId, ['super_admin', 'admin', 'client'], user.role);
     }
 
     if (!validated.reference && !validated.paymentId && !validated.sessionId) {
@@ -349,8 +386,9 @@ export async function POST(req: NextRequest) {
     }
 
     const finalRef = validated.reference || verification.paymentId;
+    let upgradedRole: 'admin' | undefined;
     if (supabase && isUuid(workspaceId)) {
-      await recordSubscriptionPayment({
+      const subRes = await recordSubscriptionPayment({
         supabase,
         reference: finalRef,
         plan: effectivePlan,
@@ -362,10 +400,14 @@ export async function POST(req: NextRequest) {
         providerRef: `SASPAY-${verification.paymentId}`,
         customerEmail: user.email,
         appOrigin: resolveAppOrigin(req),
+        payerUserId: user.id,
       });
+      upgradedRole = subRes.upgradedRole;
     }
 
-    return NextResponse.json({
+    const promotedToAdmin =
+      user.role !== 'super_admin' && (upgradedRole === 'admin' || user.role === 'client');
+    const jsonRes = NextResponse.json({
       success: true,
       verified: true,
       status: 'SUCCESS',
@@ -375,7 +417,27 @@ export async function POST(req: NextRequest) {
       charged: paidAmount,
       net_amount: verification.netAmount ?? paidAmount,
       currency: effectiveCurrency,
+      role: promotedToAdmin ? 'admin' : user.role,
     });
+    if (promotedToAdmin) {
+      const refreshedToken = createSignedSession({
+        id: user.id,
+        userId: user.id,
+        email: user.email,
+        role: 'admin',
+        workspaceId,
+        isLifetimeFree: Boolean(user.isLifetimeFree),
+        exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+      });
+      jsonRes.cookies.set('pulsesocial_session', refreshedToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 30,
+      });
+    }
+    return jsonRes;
   } catch (err) {
     return handleApiError(err);
   }

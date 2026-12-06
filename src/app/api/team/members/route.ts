@@ -66,9 +66,11 @@ async function resolveTargetWorkspaceId(
       return memberRow.workspace_id;
     }
 
-    const { data: firstWs } = await supabase.from('workspaces').select('id').limit(1).maybeSingle();
-    if (isUuid(firstWs?.id)) {
-      return firstWs.id;
+    if (user.role === 'super_admin') {
+      const { data: firstWs } = await supabase.from('workspaces').select('id').limit(1).maybeSingle();
+      if (isUuid(firstWs?.id)) {
+        return firstWs.id;
+      }
     }
   }
 

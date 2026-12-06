@@ -665,7 +665,7 @@ export default function SettingsPage() {
     }
   };
 
-  // Remove member
+  // Remove member from workspace
   const handleRemoveMember = async (
     userId: string,
     name: string,
@@ -680,7 +680,7 @@ export default function SettingsPage() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        setConnectMessage(`✓ Membre ${name} retiré.`);
+        setConnectMessage(`✓ Membre ${name} retiré de l'espace.`);
         fetchTeamMembers();
         if (userRole === 'super_admin') fetchAdminOverview();
       } else {
@@ -688,6 +688,60 @@ export default function SettingsPage() {
       }
     } catch (err) {
       alert('Erreur réseau');
+    }
+  };
+
+  // Super-Admin: permanently delete a workspace (and all its data)
+  const handleDeleteWorkspace = async (workspaceId: string, workspaceName: string) => {
+    if (
+      !confirm(
+        `Supprimer définitivement l'espace « ${workspaceName} » ainsi que ses publications, comptes et membres associés ?`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/admin/overview?workspaceId=${encodeURIComponent(workspaceId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ Espace « ${workspaceName} » supprimé.`);
+        fetchAdminOverview();
+      } else {
+        alert(data.error || "Impossible de supprimer cet espace de travail");
+      }
+    } catch {
+      alert("Erreur réseau lors de la suppression de l'espace");
+    }
+  };
+
+  // Super-Admin: permanently delete a user account
+  const handleDeleteAccount = async (userId: string, name: string) => {
+    if (
+      !confirm(
+        `Supprimer définitivement le compte utilisateur « ${name} » de la plateforme ? Cette action est irréversible.`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const res = await fetch(
+        `/api/admin/overview?userId=${encodeURIComponent(userId)}&deleteAccount=1`,
+        { method: 'DELETE' }
+      );
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ Compte utilisateur « ${name} » supprimé définitivement.`);
+        fetchTeamMembers();
+        fetchAdminOverview();
+      } else {
+        alert(data.error || 'Impossible de supprimer ce compte utilisateur');
+      }
+    } catch {
+      alert('Erreur réseau lors de la suppression du compte');
     }
   };
 
@@ -737,8 +791,8 @@ export default function SettingsPage() {
               type="button"
               onClick={() => setActiveTab('oauth')}
               className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'oauth'
-                  ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-                  : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+                ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+                : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
                 }`}
             >
               <Zap className="w-4 h-4 text-emerald-500 shrink-0" />
@@ -748,8 +802,8 @@ export default function SettingsPage() {
               type="button"
               onClick={() => setActiveTab('accounts')}
               className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'accounts'
-                  ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-                  : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+                ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+                : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
                 }`}
             >
               <Share2 className="w-4 h-4 shrink-0" />
@@ -763,8 +817,8 @@ export default function SettingsPage() {
             type="button"
             onClick={() => setActiveTab('team')}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'team'
-                ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+              ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
               }`}
           >
             <Users className="w-4 h-4 shrink-0" />
@@ -781,8 +835,8 @@ export default function SettingsPage() {
               fetchAdminOverview();
             }}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'supervision'
-                ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+              ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
               }`}
           >
             <Shield className="w-4 h-4 text-purple-600 shrink-0" />
@@ -795,8 +849,8 @@ export default function SettingsPage() {
           data-testid="tab-profile"
           onClick={() => setActiveTab('profile')}
           className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'profile'
-              ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-              : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+            ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+            : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
             }`}
         >
           <UserCheck className="w-4 h-4 shrink-0" />
@@ -808,8 +862,8 @@ export default function SettingsPage() {
           data-testid="tab-security"
           onClick={() => setActiveTab('security')}
           className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'security'
-              ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-              : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+            ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+            : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
             }`}
         >
           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -821,8 +875,8 @@ export default function SettingsPage() {
             type="button"
             onClick={() => setActiveTab('tokens')}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'tokens'
-                ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+              ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
               }`}
           >
             <Lock className="w-4 h-4 shrink-0" />
@@ -835,8 +889,8 @@ export default function SettingsPage() {
             type="button"
             onClick={() => setActiveTab('api')}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'api'
-                ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-                : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
+              ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
+              : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
               }`}
           >
             <Key className="w-4 h-4 shrink-0" />
@@ -849,15 +903,15 @@ export default function SettingsPage() {
       {connectMessage && (
         <div
           className={`p-3.5 rounded-2xl text-xs flex items-center justify-between animate-in fade-in font-jakarta border ${connectMessage.startsWith('Erreur') || connectMessage.startsWith('⚠️')
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            ? 'bg-rose-50 border-rose-200 text-rose-800'
+            : 'bg-emerald-50 border-emerald-200 text-emerald-800'
             }`}
         >
           <div className="flex items-center gap-2">
             <CheckCircle2
               className={`w-4 h-4 shrink-0 ${connectMessage.startsWith('Erreur') || connectMessage.startsWith('⚠️')
-                  ? 'text-rose-600'
-                  : 'text-emerald-600'
+                ? 'text-rose-600'
+                : 'text-emerald-600'
                 }`}
             />
             <span>{connectMessage}</span>
@@ -924,8 +978,8 @@ export default function SettingsPage() {
                     onClick={() => handleOpenOAuthModal(prov)}
                     disabled={isProcessing}
                     className={`w-full py-2.5 px-3.5 rounded-xl font-bold font-jakarta text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${isConnected
-                        ? 'bg-violet-50 hover:bg-violet-100 text-[#7C3AED] border border-violet-200/60'
-                        : 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-lg shadow-violet-600/25 active:scale-98'
+                      ? 'bg-violet-50 hover:bg-violet-100 text-[#7C3AED] border border-violet-200/60'
+                      : 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-lg shadow-violet-600/25 active:scale-98'
                       }`}
                   >
                     {isProcessing ? (
@@ -1075,35 +1129,35 @@ export default function SettingsPage() {
                 return (
                   <div
                     key={m.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-2xl bg-slate-900/60 border border-slate-800 gap-3"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-2xl bg-white border border-slate-200 shadow-xs hover:border-violet-200 transition-colors gap-3"
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full bg-violet-600/20 border border-violet-500/40 flex items-center justify-center text-violet-300 font-bold text-xs uppercase">
+                      <div className="w-9 h-9 rounded-full bg-violet-100 border border-violet-200 flex items-center justify-center text-violet-700 font-bold text-xs uppercase">
                         {m.full_name ? m.full_name.slice(0, 2) : 'US'}
                       </div>
                       <div>
-                        <div className="flex items-center gap-2">
-                          <p className="font-bold text-xs text-white">{m.full_name}</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="font-bold text-xs text-slate-900">{m.full_name}</p>
                           {m.is_lifetime_free && (
-                            <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
                               LIFETIME FREE
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-400">{m.email}</p>
+                        <p className="text-[11px] text-slate-500">{m.email}</p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2 flex-wrap">
                       {isSuperAdmin ? (
-                        <span className="text-xs font-bold text-emerald-400 px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+                        <span className="text-xs font-bold text-emerald-700 px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-200">
                           Super-Admin (Propriétaire)
                         </span>
                       ) : (
                         <select
                           value={m.role}
                           onChange={(e) => handleUpdateRole(m.id, e.target.value)}
-                          className="px-2.5 py-1 text-xs rounded-xl border border-slate-700 bg-slate-800 text-slate-200 cursor-pointer focus:outline-none focus:border-violet-500"
+                          className="px-2.5 py-1.5 text-xs rounded-xl border border-slate-300 bg-slate-50 text-slate-800 font-medium cursor-pointer focus:outline-none focus:border-violet-500"
                         >
                           <option value="admin">Admin</option>
                           <option value="manager">Manager</option>
@@ -1117,19 +1171,21 @@ export default function SettingsPage() {
                           <button
                             type="button"
                             onClick={() => openEditMemberModal(m)}
-                            className="text-slate-400 hover:text-violet-300 p-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-[11px] font-semibold transition-colors cursor-pointer"
                             title="Modifier ce membre"
                           >
                             <Pencil className="w-3.5 h-3.5" />
+                            <span>Modifier</span>
                           </button>
                           {m.id !== currentUser.id && (
                             <button
                               type="button"
                               onClick={() => handleRemoveMember(m.id, m.full_name)}
-                              className="text-slate-500 hover:text-red-400 p-1.5 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold transition-colors cursor-pointer"
                               title="Retirer ce membre"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
+                              <span>Retirer</span>
                             </button>
                           )}
                         </>
@@ -1496,8 +1552,8 @@ export default function SettingsPage() {
             <span
               data-testid="mfa-aal-badge"
               className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${mfaCurrentLevel === 'aal2'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-amber-50 text-amber-800 border-amber-200'
                 }`}
             >
               <Lock className="w-3.5 h-3.5" />
@@ -1698,63 +1754,75 @@ export default function SettingsPage() {
                 .map((ws) => (
                   <div
                     key={ws.id}
-                    className="rounded-2xl border border-slate-200 bg-slate-950 p-4 space-y-3 text-white"
+                    className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3 text-slate-900"
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="font-bold text-sm text-white">{ws.name}</h4>
-                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                          <h4 className="font-bold text-sm text-slate-900">{ws.name}</h4>
+                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-700 border border-violet-200">
                             Plan {ws.plan}
                           </span>
-                          <span className="text-[10px] text-slate-400">
+                          <span className="text-[10px] text-slate-500 font-medium">
                             {ws.membersCount} membre(s) • {ws.adminsCount} admin(s)
                           </span>
                         </div>
-                        <p className="text-[10px] text-slate-500 font-mono">ID : {ws.id}</p>
+                        <p className="text-[10px] text-slate-400 font-mono">ID : {ws.id}</p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInviteWorkspaceId(ws.id);
-                          setInviteModalOpen(true);
-                        }}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer self-start sm:self-auto"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Inviter dans cet espace</span>
-                      </button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInviteWorkspaceId(ws.id);
+                            setInviteModalOpen(true);
+                          }}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Inviter ici</span>
+                        </button>
+                        {!ws.members.some((m) => m.id === currentUser.id) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteWorkspace(ws.id, ws.name)}
+                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
+                            title="Supprimer cet espace de travail"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Supprimer l&apos;espace</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {ws.members.length === 0 ? (
-                      <p className="text-xs text-slate-400 italic">Aucun membre actif dans cet espace.</p>
+                      <p className="text-xs text-slate-500 italic">Aucun membre actif dans cet espace.</p>
                     ) : (
                       <div className="space-y-2">
                         {ws.members.map((m) => (
                           <div
                             key={`${ws.id}-${m.id}`}
-                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800"
+                            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs"
                           >
                             <div>
-                              <p className="font-bold text-xs text-white flex items-center gap-2">
+                              <p className="font-bold text-xs text-slate-900 flex items-center gap-2 flex-wrap">
                                 <span>{m.full_name}</span>
                                 <span
-                                  className={`text-[10px] px-1.5 py-0.5 rounded border ${
-                                    ROLE_BADGE_STYLES[m.role as UserRole] || ROLE_BADGE_STYLES.client
-                                  }`}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border ${ROLE_BADGE_STYLES[m.role as UserRole] || ROLE_BADGE_STYLES.client
+                                    }`}
                                 >
                                   {ROLE_LABELS[m.role as UserRole] || m.role}
                                 </span>
                               </p>
-                              <p className="text-[11px] text-slate-400">{m.email}</p>
+                              <p className="text-[11px] text-slate-500">{m.email}</p>
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <select
                                 value={m.role}
                                 disabled={m.id === currentUser.id}
                                 onChange={(e) => handleUpdateRole(m.id, e.target.value, ws.id)}
-                                className="px-2 py-1 text-[11px] rounded-lg border border-slate-700 bg-slate-800 text-slate-200 cursor-pointer disabled:opacity-50"
+                                className="px-2 py-1 text-[11px] rounded-lg border border-slate-300 bg-slate-50 text-slate-800 cursor-pointer disabled:opacity-50"
                               >
                                 <option value="super_admin">Super-Admin</option>
                                 <option value="admin">Admin</option>
@@ -1765,20 +1833,32 @@ export default function SettingsPage() {
                               <button
                                 type="button"
                                 onClick={() => openEditMemberModal({ ...m, workspace_id: ws.id })}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-violet-300 hover:bg-slate-800 cursor-pointer"
+                                className="p-1.5 rounded-lg bg-violet-50 text-violet-700 border border-violet-200 hover:bg-violet-100 cursor-pointer"
                                 title="Modifier ce membre"
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
                               {m.id !== currentUser.id && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveMember(m.id, m.full_name, ws.id)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
-                                  title="Retirer de cet espace"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveMember(m.id, m.full_name, ws.id)}
+                                    className="px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 text-[10px] font-bold cursor-pointer"
+                                    title="Retirer de cet espace"
+                                  >
+                                    Retirer
+                                  </button>
+                                  {m.role !== 'super_admin' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteAccount(m.id, m.full_name)}
+                                      className="p-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer"
+                                      title="Supprimer définitivement ce compte utilisateur"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </>
                               )}
                             </div>
                           </div>
@@ -1795,11 +1875,20 @@ export default function SettingsPage() {
                   </h4>
                   <div className="space-y-1.5">
                     {adminOverview?.unassignedUsers.map((u) => (
-                      <div key={u.id} className="text-[11px] text-amber-950 flex justify-between">
+                      <div key={u.id} className="text-[11px] text-amber-950 flex items-center justify-between gap-2">
                         <span>
-                          <strong>{u.full_name}</strong> ({u.email})
+                          <strong>{u.full_name}</strong> ({u.email}) — <span className="font-mono text-amber-700">{u.role}</span>
                         </span>
-                        <span className="font-mono text-amber-700">{u.role}</span>
+                        {u.id !== currentUser.id && u.role !== 'super_admin' && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAccount(u.id, u.full_name)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-[10px] cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Supprimer compte</span>
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>

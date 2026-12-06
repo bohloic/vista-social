@@ -403,14 +403,15 @@ test('20. [RBAC-5-ROLES] permissions.ts enforces strict route and capability mat
   assert.equal(canAccessRoute('editor', '/reviews'), false);
   assert.equal(canAccessRoute('editor', '/billing'), false);
 
-  // client cannot access /chat, /inbox, /crm, /listening, /billing
+  // client can access /billing to subscribe and upgrade, cannot access /chat, /inbox, /crm, /listening
   assert.equal(canAccessRoute('client', '/publish'), true);
   assert.equal(canAccessRoute('client', '/reviews'), true);
+  assert.equal(canAccessRoute('client', '/billing'), true);
   assert.equal(canAccessRoute('client', '/chat'), false);
   assert.equal(canAccessRoute('client', '/inbox'), false);
   assert.equal(canAccessRoute('client', '/crm'), false);
   assert.equal(canAccessRoute('client', '/listening'), false);
-  assert.equal(canAccessRoute('client', '/billing'), false);
+  assert.equal(getRoleCapabilities('client').canSubscribeOrPayBilling, true);
   assert.equal(getRoleCapabilities('client').canApproveOrRejectPosts, true);
   assert.equal(getRoleCapabilities('client').canCreateDrafts, false);
 });
@@ -597,8 +598,8 @@ test('31. [BILLING-SUBSCRIPTIONS-SASPAY] Server pricing, SasPay decimal amounts,
   assert.ok(saspayLib.includes('/payments/${encodeURIComponent(paymentId)}/verify/') && saspayLib.includes("status === 'SUCCESS'"), 'SasPay verification must query /payments/{id}/verify/ and require SUCCESS');
   assert.ok(
     saspayLib.includes('data.transaction_id') &&
-      saspayLib.includes('data.debited_amount') &&
-      saspayLib.includes('data.requested_amount'),
+    saspayLib.includes('data.debited_amount') &&
+    saspayLib.includes('data.requested_amount'),
     'SasPay SDK must parse OpenAPI transaction_id, debited_amount, and requested_amount'
   );
 
@@ -670,9 +671,9 @@ test('33. [RESEND-TRANSACTIONAL-EMAILS] Resend client enforces Idempotency-Key, 
   assert.ok(resendLib.includes('escapeHtml'), 'src/lib/resend.ts must escape HTML user inputs');
   assert.ok(
     resendLib.includes('sendOtpEmail') &&
-      resendLib.includes('sendPasswordResetEmail') &&
-      resendLib.includes('sendSasPayReceiptEmail') &&
-      resendLib.includes('sendTeamInviteEmail'),
+    resendLib.includes('sendPasswordResetEmail') &&
+    resendLib.includes('sendSasPayReceiptEmail') &&
+    resendLib.includes('sendTeamInviteEmail'),
     'src/lib/resend.ts must export all 4 transactional email senders'
   );
 
@@ -698,7 +699,7 @@ test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admi
   assert.ok(adminOverviewRoute.includes("user.role !== 'super_admin'") && adminOverviewRoute.includes('403'), 'Admin overview API must block non-super_admin with 403');
   assert.ok(
     adminOverviewRoute.includes(".select('id, full_name, email, role, workspace_id, is_lifetime_free, created_at')") &&
-      !adminOverviewRoute.includes(".select('*')"),
+    !adminOverviewRoute.includes(".select('*')"),
     'Admin overview API must strictly allowlist non-sensitive profile columns'
   );
 
@@ -711,11 +712,42 @@ test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admi
   // 5. Voice copilot panel provides mic selector, AnalyserNode VU-meter, stopListening & Terminer & Envoyer
   assert.ok(
     copilotPanel.includes('enumerateDevices') &&
-      copilotPanel.includes('createAnalyser') &&
-      copilotPanel.includes('stopListening') &&
-      copilotPanel.includes('Terminer &amp; Envoyer'),
+    copilotPanel.includes('createAnalyser') &&
+    copilotPanel.includes('stopListening') &&
+    copilotPanel.includes('Terminer &amp; Envoyer'),
     'PulseAICopilotPanel must include mic selector, audio analyser VU-meter, and stopListening flush'
   );
+});
+
+test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Default signup is client (upgraded to admin on paid SasPay), Dialogue Vocal replaces Tester micro, Super-Admin supports DELETE & Dashboard uses live DB stats', async () => {
+  const fs = await import('node:fs');
+  const verifyEmailSrc = fs.readFileSync('src/app/api/auth/verify-email/route.ts', 'utf-8');
+  const oauthUserSrc = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
+  const plansSrc = fs.readFileSync('src/lib/plans.ts', 'utf-8');
+  const adminOverviewSrc = fs.readFileSync('src/app/api/admin/overview/route.ts', 'utf-8');
+  const authMeSrc = fs.readFileSync('src/app/api/auth/me/route.ts', 'utf-8');
+  const copilotPanelSrc = fs.readFileSync('src/components/PulseAICopilotPanel.tsx', 'utf-8');
+  const copilotRouteSrc = fs.readFileSync('src/app/api/ai/copilot/route.ts', 'utf-8');
+  const dashboardSrc = fs.readFileSync('src/app/page.tsx', 'utf-8');
+  const settingsSrc = fs.readFileSync('src/app/settings/page.tsx', 'utf-8');
+
+  // 1. Default new user role is client on signup/OAuth, promoted to admin on paid SasPay subscription
+  assert.ok(verifyEmailSrc.includes("role: 'client'"), 'Email registration must assign client role by default');
+  assert.ok(oauthUserSrc.includes("isAdmin ? 'super_admin' : 'client'"), 'OAuth registration must assign client role by default');
+  assert.ok(plansSrc.includes(".eq('role', 'client')") && plansSrc.includes("role: 'admin'"), 'Paid subscription must auto-promote client to admin');
+
+  // 2. Super-Admin DELETE endpoint & no cross-tenant auto-attach in /api/auth/me
+  assert.ok(adminOverviewSrc.includes('export async function DELETE') && adminOverviewSrc.includes('deletedWorkspaceId'), 'Admin overview API must allow Super-Admin to delete workspaces & user accounts');
+  assert.equal(authMeSrc.includes("from('workspaces').select('id, name, slug, plan').limit(1)"), false, '/api/auth/me must never auto-attach detached users to arbitrary workspaces');
+
+  // 3. Voice Dialogue replaces Tester micro
+  assert.ok(copilotPanelSrc.includes('Dialogue Vocal') && copilotPanelSrc.includes('isVoiceDialogue'), 'PulseAI panel must provide two-way Dialogue Vocal mode');
+  assert.equal(copilotPanelSrc.includes('Tester micro'), false, 'PulseAI panel must remove Tester micro button');
+
+  // 4. DB <-> PulseAI <-> Dashboard coherence + light Team cards
+  assert.ok(copilotRouteSrc.includes('teamMembersCount') && copilotRouteSrc.includes('workspacePlan'), 'PulseAI copilot must pass live teamMembersCount and workspacePlan');
+  assert.equal(dashboardSrc.includes('78 900'), false, 'Dashboard must not display hardcoded fake 78 900 follower stat');
+  assert.equal(settingsSrc.includes('bg-slate-900/60 border border-slate-800 gap-3'), false, 'Team member cards must use high-contrast light cards');
 });
 
 

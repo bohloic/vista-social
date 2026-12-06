@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
       await requireWorkspaceRole(
         user.id,
         workspaceId,
-        ['super_admin', 'admin', 'manager'],
+        ['super_admin', 'admin', 'manager', 'client'],
         user.role
       );
     }
