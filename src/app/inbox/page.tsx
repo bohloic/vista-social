@@ -250,7 +250,7 @@ export default function InboxPage() {
           );
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   const showToast = (msg: string, type: 'success' | 'error' = 'success') => {
@@ -498,9 +498,8 @@ export default function InboxPage() {
       {toast && (
         <div
           role={toast.type === 'error' ? 'alert' : 'status'}
-          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-2xl text-white font-bold text-xs shadow-xl flex items-center gap-2 ${
-            toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600'
-          }`}
+          className={`fixed top-4 right-4 z-50 px-4 py-3 rounded-2xl text-white font-bold text-xs shadow-xl flex items-center gap-2 ${toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600'
+            }`}
         >
           {toast.type === 'error' ? (
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -559,11 +558,10 @@ export default function InboxPage() {
                 setFolderFilter(f.id as any);
                 setMobileShowThread(false);
               }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${
-                folderFilter === f.id
-                  ? 'bg-slate-900 text-white'
-                  : 'bg-white border border-slate-200 text-slate-600'
-              }`}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer ${folderFilter === f.id
+                ? 'bg-slate-900 text-white'
+                : 'bg-white border border-slate-200 text-slate-600'
+                }`}
             >
               {f.label}
             </button>
@@ -608,20 +606,18 @@ export default function InboxPage() {
                     key={item.id}
                     type="button"
                     onClick={() => setFolderFilter(item.id as any)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-slate-900 text-white shadow-2xs'
-                        : 'text-slate-700 hover:bg-slate-200/60'
-                    }`}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${active
+                      ? 'bg-slate-900 text-white shadow-2xs'
+                      : 'text-slate-700 hover:bg-slate-200/60'
+                      }`}
                   >
                     <span className="flex items-center gap-2.5">
                       <Icon className="w-4 h-4 shrink-0" />
                       <span>{item.label}</span>
                     </span>
                     <span
-                      className={`text-[11px] font-bold ${
-                        active ? 'text-slate-200' : 'text-slate-500'
-                      }`}
+                      className={`text-[11px] font-bold ${active ? 'text-slate-200' : 'text-slate-500'
+                        }`}
                     >
                       {item.count}
                     </span>
@@ -652,11 +648,10 @@ export default function InboxPage() {
                     key={ch.id}
                     type="button"
                     onClick={() => setChannelFilter(ch.id)}
-                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-violet-100 text-[#7C3AED] font-bold'
-                        : 'text-slate-600 hover:bg-slate-200/50'
-                    }`}
+                    className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${active
+                      ? 'bg-violet-100 text-[#7C3AED] font-bold'
+                      : 'text-slate-600 hover:bg-slate-200/50'
+                      }`}
                   >
                     <span>{ch.label}</span>
                     <span className="text-[11px] text-slate-500">{count}</span>
@@ -686,9 +681,8 @@ export default function InboxPage() {
 
         {/* PANE 2: Conversations List */}
         <section
-          className={`${
-            mobileShowThread ? 'hidden md:flex' : 'flex'
-          } w-full md:w-80 xl:w-96 shrink-0 border-r border-slate-200 flex-col min-h-0 bg-white`}
+          className={`${mobileShowThread ? 'hidden md:flex' : 'flex'
+            } w-full md:w-80 xl:w-96 shrink-0 border-r border-slate-200 flex-col min-h-0 bg-white`}
         >
           {/* List Header + Tous / Non lus toggle */}
           <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0">
@@ -697,18 +691,16 @@ export default function InboxPage() {
               <button
                 type="button"
                 onClick={() => setFolderFilter(folderFilter === 'unread' ? 'inbox' : folderFilter)}
-                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${
-                  folderFilter !== 'unread' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
-                }`}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${folderFilter !== 'unread' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                  }`}
               >
                 Tous
               </button>
               <button
                 type="button"
                 onClick={() => setFolderFilter('unread')}
-                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${
-                  folderFilter === 'unread' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
-                }`}
+                className={`px-2.5 py-1 rounded-lg font-semibold cursor-pointer transition-colors ${folderFilter === 'unread' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                  }`}
               >
                 Non lus
               </button>
@@ -734,11 +726,10 @@ export default function InboxPage() {
                   key={ch}
                   type="button"
                   onClick={() => setChannelFilter(ch)}
-                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold whitespace-nowrap cursor-pointer ${
-                    channelFilter === ch
-                      ? 'bg-violet-100 text-[#7C3AED]'
-                      : 'bg-slate-100 text-slate-600'
-                  }`}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold whitespace-nowrap cursor-pointer ${channelFilter === ch
+                    ? 'bg-violet-100 text-[#7C3AED]'
+                    : 'bg-slate-100 text-slate-600'
+                    }`}
                 >
                   {ch === 'all' ? 'Tous' : PLATFORM_LABELS[ch] || ch}
                 </button>
@@ -763,11 +754,10 @@ export default function InboxPage() {
                     key={conv.id}
                     type="button"
                     onClick={() => handleSelectConversation(conv)}
-                    className={`w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer space-y-1.5 ${
-                      isSelected
-                        ? 'bg-slate-100/90 border-slate-300 shadow-2xs'
-                        : 'bg-white border-slate-200/80 hover:bg-slate-50'
-                    }`}
+                    className={`w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer space-y-1.5 ${isSelected
+                      ? 'bg-slate-100/90 border-slate-300 shadow-2xs'
+                      : 'bg-white border-slate-200/80 hover:bg-slate-50'
+                      }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
@@ -795,11 +785,10 @@ export default function InboxPage() {
 
                     <div className="flex items-center gap-1.5 pt-1 flex-wrap">
                       <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
-                          score >= 80
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${score >= 80
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-700'
+                          }`}
                       >
                         {score}%
                       </span>
@@ -823,9 +812,8 @@ export default function InboxPage() {
 
         {/* PANE 3: Active Thread & Reply */}
         <section
-          className={`${
-            mobileShowThread ? 'flex' : 'hidden md:flex'
-          } flex-1 flex-col min-w-0 min-h-0 bg-white`}
+          className={`${mobileShowThread ? 'flex' : 'hidden md:flex'
+            } flex-1 flex-col min-w-0 min-h-0 bg-white`}
         >
           {activeConv ? (
             <>
@@ -862,11 +850,10 @@ export default function InboxPage() {
                   <button
                     type="button"
                     onClick={() => setShowAiSuggestions((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
-                      showAiSuggestions
-                        ? 'bg-amber-50 text-amber-800 border-amber-200'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${showAiSuggestions
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
                   >
                     <Wand2 className="w-3.5 h-3.5 text-amber-500" />
                     <span>Réponses IA</span>
@@ -948,11 +935,10 @@ export default function InboxPage() {
                       className={`flex flex-col ${isOutbound ? 'items-end' : 'items-start'}`}
                     >
                       <div
-                        className={`max-w-[85%] sm:max-w-[75%] px-4 py-3 rounded-2xl text-xs leading-relaxed shadow-2xs ${
-                          isOutbound
-                            ? 'bg-slate-900 text-white rounded-br-sm'
-                            : 'bg-white text-slate-800 border border-slate-200 rounded-bl-sm'
-                        }`}
+                        className={`max-w-[85%] sm:max-w-[75%] px-4 py-3 rounded-2xl text-xs leading-relaxed shadow-2xs ${isOutbound
+                          ? 'bg-slate-900 text-white rounded-br-sm'
+                          : 'bg-white text-slate-800 border border-slate-200 rounded-bl-sm'
+                          }`}
                       >
                         <p className="whitespace-pre-line">{msg.content}</p>
                       </div>
@@ -1043,10 +1029,10 @@ export default function InboxPage() {
               </div>
             </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">
-              <Inbox className="w-10 h-10 text-slate-300 mb-2" />
-              <p className="text-sm font-semibold text-slate-600">Aucune conversation sélectionnée</p>
-            </div>
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400">
+            <Inbox className="w-10 h-10 text-slate-300 mb-2" />
+            <p className="text-sm font-semibold text-slate-600">Aucune conversation sélectionnée</p>
+          </div>
           )}
         </section>
       </div>
@@ -1084,11 +1070,10 @@ export default function InboxPage() {
                       key={op.id}
                       type="button"
                       onClick={() => setPaymentOperator(op.id)}
-                      className={`p-2 rounded-xl font-bold text-[11px] border cursor-pointer ${
-                        paymentOperator === op.id
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                      }`}
+                      className={`p-2 rounded-xl font-bold text-[11px] border cursor-pointer ${paymentOperator === op.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
                     >
                       {op.label}
                     </button>

@@ -6,3 +6,4 @@ ALTER TABLE public.user_profiles
   ADD COLUMN IF NOT EXISTS country TEXT DEFAULT 'Côte d''Ivoire',
   ADD COLUMN IF NOT EXISTS timezone TEXT DEFAULT 'Africa/Abidjan',
   ADD COLUMN IF NOT EXISTS language TEXT DEFAULT 'fr';
+

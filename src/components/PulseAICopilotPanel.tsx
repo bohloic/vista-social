@@ -1193,11 +1193,10 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <span
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                  isAssistantSpeaking
-                    ? 'bg-violet-400 animate-pulse'
-                    : 'bg-rose-500 animate-ping'
-                }`}
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${isAssistantSpeaking
+                  ? 'bg-violet-400 animate-pulse'
+                  : 'bg-rose-500 animate-ping'
+                  }`}
               />
               <span className="font-semibold text-[11px]">
                 {isAssistantSpeaking
@@ -1215,20 +1214,18 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
                       return (
                         <span
                           key={idx}
-                          className={`w-1 rounded-full transition-all duration-75 ${
-                            active ? 'bg-emerald-400' : 'bg-slate-700'
-                          }`}
+                          className={`w-1 rounded-full transition-all duration-75 ${active ? 'bg-emerald-400' : 'bg-slate-700'
+                            }`}
                           style={{ height: `${Math.max(4, Math.min(14, Math.round((micLevel / 100) * 14) + (idx % 2)))}px` }}
                         />
                       );
                     })}
                   </div>
                   <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                      micDetectedSignal || micLevel >= 6
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-amber-500/20 text-amber-300'
-                    }`}
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${micDetectedSignal || micLevel >= 6
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-500/20 text-amber-300'
+                      }`}
                   >
                     {micDetectedSignal || micLevel >= 6 ? `Signal OK (${micLevel}%)` : 'Parlez...'}
                   </span>
@@ -1347,11 +1344,10 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
           <button
             type="button"
             onClick={toggleVoiceDialogue}
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
-              isVoiceDialogue
-                ? 'bg-rose-600 border-rose-500 text-white shadow-sm shadow-rose-600/30'
-                : 'bg-indigo-600/25 hover:bg-indigo-600/40 border-indigo-500/50 text-indigo-200'
-            }`}
+            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${isVoiceDialogue
+              ? 'bg-rose-600 border-rose-500 text-white shadow-sm shadow-rose-600/30'
+              : 'bg-indigo-600/25 hover:bg-indigo-600/40 border-indigo-500/50 text-indigo-200'
+              }`}
             title="Engager une conversation orale continue avec PulseAI"
           >
             <Radio className="w-3 h-3" />
