@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic';
 
 import React, { useState, useEffect } from 'react';
 import { Post, SocialAccount } from '@/lib/types';
+import { useUrlSyncedTab } from '@/lib/usePersistentState';
 import {
   BarChart3,
   TrendingUp,
@@ -37,8 +38,15 @@ const projectedGrowthData = [
   { date: '11 Nov', Instagram: 24500, LinkedIn: 14200, TikTok: 48900 },
 ];
 
+const ANALYTICS_RANGES = ['7d', '30d', '90d'] as const;
+
 export default function AnalyticsPage() {
-  const [timeRange, setTimeRange] = useState<'7d' | '30d' | '90d'>('30d');
+  const [timeRange, setTimeRange] = useUrlSyncedTab<'7d' | '30d' | '90d'>({
+    paramName: 'range',
+    allowed: ANALYTICS_RANGES,
+    defaultValue: '30d',
+    storageKey: 'pulsesocial_analytics_range',
+  });
   const [posts, setPosts] = useState<Post[]>([]);
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [pulseClicks, setPulseClicks] = useState<number>(0);

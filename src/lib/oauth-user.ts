@@ -79,7 +79,8 @@ export async function resolveOrCreateOAuthUser(params: {
   const avatar = (params.avatarUrl || '').trim();
 
   const isAdmin = isAdminEmail(cleanEmail);
-  const defaultRole = isAdmin ? 'super_admin' : 'client';
+  // Self-registered users outside invitations own their Free workspace as 'admin' to build their workflow & team
+  const defaultRole = isAdmin ? 'super_admin' : 'admin';
   const isLifetimeFree = isAdmin;
   const initialPlan = isAdmin ? 'agency' : 'free';
 
@@ -131,7 +132,7 @@ export async function resolveOrCreateOAuthUser(params: {
           .insert({
             name: `Espace ${existingProfile.full_name || displayName}`,
             slug: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            plan: isAdmin ? 'agency' : 'starter',
+            plan: isAdmin ? 'agency' : 'free',
           })
           .select('id, name')
           .maybeSingle();

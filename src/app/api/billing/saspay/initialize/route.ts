@@ -90,8 +90,22 @@ export async function POST(req: NextRequest) {
     const reference = `SASP-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
     const returnUrl = `${origin}/api/billing/saspay/verify?reference=${encodeURIComponent(reference)}&plan=${encodeURIComponent(normalizedPlan)}&currency=${encodeURIComponent(billingCurrency)}&provider=${encodeURIComponent(validated.provider)}&workspaceId=${encodeURIComponent(targetWorkspaceId || '')}${validated.prospectId ? `&prospectId=${encodeURIComponent(validated.prospectId)}` : ''}`;
 
+    let resolvedFullName = validated.customerName || '';
+    if (!resolvedFullName && supabase) {
+      try {
+        const { data: payerProf } = await supabase
+          .from('user_profiles')
+          .select('full_name')
+          .eq('id', user.id)
+          .maybeSingle();
+        if (payerProf?.full_name) resolvedFullName = String(payerProf.full_name).trim();
+      } catch {
+        // non-blocking
+      }
+    }
+
     const customerEmail = validated.email || user.email || 'billing@pulsesocial.app';
-    const customerName = validated.customerName || user.email?.split('@')[0] || 'Client PulseSocial';
+    const customerName = resolvedFullName || user.email?.split('@')[0] || 'Client PulseSocial';
     const country = validated.country.toUpperCase();
     const amountDecimal = formatSasPayAmount(authoritativeAmount);
 
@@ -104,6 +118,9 @@ export async function POST(req: NextRequest) {
       user_id: user.id,
       phone_number: validated.phoneNumber || undefined,
       customerName,
+      payer_name: customerName,
+      payer_email: customerEmail,
+      payer_phone: validated.phoneNumber || undefined,
       prospectId: validated.prospectId || undefined,
     };
 
@@ -176,21 +193,35 @@ export async function POST(req: NextRequest) {
       throw err;
     }
 
-    // Record pending transaction with authoritative SasPay identifier
+    // Record pending transaction with authoritative SasPay identifier & payer tracking
     if (supabase && targetWorkspaceId) {
+      const txInsertPayload = {
+        workspace_id: targetWorkspaceId,
+        user_id: user.id,
+        provider: validated.provider,
+        phone_number: validated.phoneNumber || '+2250700000000',
+        country_code: country,
+        currency: billingCurrency,
+        amount: authoritativeAmount,
+        plan: normalizedPlan,
+        status: 'pending',
+        transaction_ref: reference,
+        provider_ref: providerRefValue,
+      };
       try {
-        await supabase.from('mobile_money_transactions').insert({
-          workspace_id: targetWorkspaceId,
-          provider: validated.provider,
-          phone_number: validated.phoneNumber || '+2250700000000',
-          country_code: country,
-          currency: billingCurrency,
-          amount: authoritativeAmount,
-          plan: normalizedPlan,
-          status: 'pending',
-          transaction_ref: reference,
-          provider_ref: providerRefValue,
+        const { error: insertTxErr } = await supabase.from('mobile_money_transactions').insert({
+          ...txInsertPayload,
+          metadata: {
+            payer_name: customerName,
+            payer_email: customerEmail,
+            payer_phone: validated.phoneNumber || '',
+            plan: normalizedPlan,
+            provider: validated.provider,
+          },
         });
+        if (insertTxErr) {
+          await supabase.from('mobile_money_transactions').insert(txInsertPayload);
+        }
       } catch {
         // non-blocking
       }

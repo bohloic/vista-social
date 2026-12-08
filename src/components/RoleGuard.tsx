@@ -13,18 +13,18 @@ export function RoleGuard({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    let cachedAllowsRoute = false;
 
-    // 1. Instant check from localStorage cache to avoid flashing forbidden pages
+    // 1. Instant optimistic hydration from localStorage (never redirect solely on stale cache)
     try {
       const cached = localStorage.getItem('pulsesocial_user');
       if (cached) {
         const parsed = JSON.parse(cached);
         if (parsed?.role) {
           const r = normalizeRole(parsed.role);
-          if (active) setRole(r);
-          if (!canAccessRoute(r, pathname)) {
-            router.replace(`/?restricted=1&from=${encodeURIComponent(pathname)}`);
-            return;
+          cachedAllowsRoute = canAccessRoute(r, pathname);
+          if (active && cachedAllowsRoute) {
+            setRole(r);
           }
         }
       }

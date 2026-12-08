@@ -8,6 +8,7 @@ import { ComposerModal } from '@/components/ComposerModal';
 import { Post, SocialAccount, SocialPlatform } from '@/lib/types';
 import { FormattedDate } from '@/components/FormattedDate';
 import { getRoleCapabilities, normalizeRole, UserRole } from '@/lib/permissions';
+import { buildUrlWithParams, useUrlSyncedTab } from '@/lib/usePersistentState';
 import {
   Calendar,
   List,
@@ -345,11 +346,24 @@ const SECTOR_DATA: Record<string, SectorTemplate[]> = {
   ],
 };
 
+const VIEW_MODE_OPTIONS = ['calendar', 'list'] as const;
+const PLATFORM_FILTER_OPTIONS = ['all', 'instagram', 'linkedin', 'twitter', 'tiktok', 'facebook', 'pinterest', 'whatsapp'] as const;
+
 export default function PublishPage() {
   const [posts, setPosts] = useState<Post[]>([]);
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
-  const [viewMode, setViewMode] = useState<'calendar' | 'list'>('calendar');
-  const [platformFilter, setPlatformFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useUrlSyncedTab<'calendar' | 'list'>({
+    paramName: 'view',
+    allowed: VIEW_MODE_OPTIONS,
+    defaultValue: 'calendar',
+    storageKey: 'pulsesocial_publish_view',
+  });
+  const [platformFilter, setPlatformFilter] = useUrlSyncedTab<string>({
+    paramName: 'platform',
+    allowed: PLATFORM_FILTER_OPTIONS,
+    defaultValue: 'all',
+    storageKey: 'pulsesocial_publish_platform',
+  });
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<Post | null>(null);
   const [selectedPost, setSelectedPost] = useState<Post | null>(null);
@@ -387,6 +401,20 @@ export default function PublishPage() {
 
   useEffect(() => {
     fetchPostsAndAccounts();
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('openComposer') === '1') {
+        setEditingPost(null);
+        setComposerOpen(true);
+        window.history.replaceState(
+          {},
+          '',
+          buildUrlWithParams(`${window.location.pathname}${window.location.search}`, {
+            openComposer: null,
+          })
+        );
+      }
+    }
     fetch('/api/auth/me', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -489,13 +517,20 @@ export default function PublishPage() {
         sched.setDate(sched.getDate() + (i + 1));
         sched.setHours(10, 0, 0, 0);
 
+        const mappedTargets = t.platforms.map((plat) => {
+          const acc = accounts.find((a) => a.platform === plat);
+          return acc ? acc.id : `platform:${plat}`;
+        });
+
         const newPost = {
+          workspace_id: accounts[0]?.workspace_id || '00000000-0000-0000-0000-000000000000',
+          author_name: 'PulseAI Calendrier',
           content: `${t.hook}\n\n${t.content}\n\n${t.cta}`,
+          post_type: 'post' as const,
           media_urls: [],
-          platforms: t.platforms,
-          target_accounts: [],
+          target_accounts: mappedTargets.length > 0 ? mappedTargets : ['platform:instagram'],
           status: 'scheduled' as const,
-          scheduled_at: sched.toISOString(),
+          scheduled_for: sched.toISOString(),
         };
 
         try {
@@ -592,7 +627,9 @@ export default function PublishPage() {
 
   const filteredPosts = posts.filter((post) => {
     if (platformFilter === 'all') return true;
-    const matchingAccounts = accounts.filter((a) => post.target_accounts?.includes(a.id));
+    const targets = post.target_accounts || [];
+    if (targets.includes(`platform:${platformFilter}`)) return true;
+    const matchingAccounts = accounts.filter((a) => targets.includes(a.id));
     return matchingAccounts.some((a) => a.platform === platformFilter);
   });
 
@@ -723,9 +760,11 @@ export default function PublishPage() {
             </div>
           ) : (
             filteredPosts.map((post) => {
-              const targetAccs = accounts.filter((a) =>
-                post.target_accounts?.includes(a.id)
-              );
+              const targets = post.target_accounts || [];
+              const targetAccs = accounts.filter((a) => targets.includes(a.id));
+              const plannedPlatforms = targets
+                .filter((t) => t.startsWith('platform:'))
+                .map((t) => t.replace('platform:', ''));
               const statusInfo = getStatusBadge(post.status);
 
               return (
@@ -757,13 +796,21 @@ export default function PublishPage() {
                           {statusInfo.label}
                         </span>
 
-                        <div className="flex items-center gap-1 ml-auto">
+                        <div className="flex items-center gap-1 ml-auto flex-wrap">
                           {targetAccs.map((a) => (
                             <span
                               key={a.id}
                               className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 uppercase border border-slate-700/50"
                             >
                               {a.platform}
+                            </span>
+                          ))}
+                          {plannedPlatforms.map((plat) => (
+                            <span
+                              key={`planned-${plat}`}
+                              className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-violet-950/70 text-violet-300 uppercase border border-violet-500/30"
+                            >
+                              {plat === 'twitter' ? 'X' : plat}
                             </span>
                           ))}
                         </div>

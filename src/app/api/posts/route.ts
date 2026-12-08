@@ -2,43 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { requireUser, requireWorkspaceRole, handleApiError, ApiError } from '@/lib/security/guards';
 import { checkRateLimit } from '@/lib/security/rate-limit';
+import { postCreateSchema, postUpdateSchema } from '@/lib/post-validation';
 import { Post } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-const postCreateSchema = z
-  .object({
-    workspace_id: z.string().uuid('workspace_id doit être un UUID valide'),
-    author_name: z.string().min(1).default('Pulse CM'),
-    content: z.string().min(1, 'Le contenu est requis').max(5000, 'Contenu trop volumineux'),
-    post_type: z.enum(['post', 'reel', 'story', 'carousel', 'thread', 'short', 'pin']).default('post'),
-    media_urls: z.array(z.string().url('URL média invalide')).default([]),
-    status: z
-      .enum(['draft', 'needs_approval', 'approved', 'scheduled', 'publishing', 'published', 'failed'])
-      .default('scheduled'),
-    scheduled_for: z.string().min(1, 'Date de programmation requise'),
-    published_at: z.string().optional(),
-    target_accounts: z.array(z.string()).min(1, 'Sélectionnez au moins un compte social'),
-    first_comment: z.string().max(2000).optional(),
-    tags: z.array(z.string()).default([]),
-  })
-  .strict();
-
-const postUpdateSchema = z
-  .object({
-    id: z.string().uuid('Identifiant du post invalide (UUID requis)'),
-    content: z.string().min(1).max(5000).optional(),
-    post_type: z.enum(['post', 'reel', 'story', 'carousel', 'thread', 'short', 'pin']).optional(),
-    media_urls: z.array(z.string().url()).optional(),
-    status: z
-      .enum(['draft', 'needs_approval', 'approved', 'scheduled', 'publishing', 'published', 'failed'])
-      .optional(),
-    scheduled_for: z.string().optional(),
-    first_comment: z.string().max(2000).optional(),
-    target_accounts: z.array(z.string()).optional(),
-    tags: z.array(z.string()).optional(),
-  })
-  .strict();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(req: NextRequest) {
   try {
@@ -90,21 +59,26 @@ export async function GET(req: NextRequest) {
       throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de récupérer les posts');
     }
 
-    const formattedPosts: Post[] = (posts || []).map((p: any) => ({
-      id: p.id,
-      workspace_id: p.workspace_id,
-      author_name: p.author_name || 'Pulse CM',
-      content: p.content,
-      post_type: p.post_type,
-      media_urls: p.media_urls || [],
-      status: p.status,
-      scheduled_for: p.scheduled_for || p.created_at,
-      published_at: p.published_at,
-      tags: p.tags || [],
-      first_comment: p.first_comment,
-      target_accounts: p.target_accounts || [],
-      created_at: p.created_at,
-    }));
+    const formattedPosts: Post[] = (posts || []).map((p: any) => {
+      const ccTargets = Array.isArray(p.channel_customizations?.target_accounts)
+        ? p.channel_customizations.target_accounts
+        : [];
+      return {
+        id: p.id,
+        workspace_id: p.workspace_id,
+        author_name: p.author_name || 'Pulse CM',
+        content: p.content,
+        post_type: p.post_type,
+        media_urls: p.media_urls || [],
+        status: p.status,
+        scheduled_for: p.scheduled_for || p.created_at,
+        published_at: p.published_at,
+        tags: p.tags || [],
+        first_comment: p.first_comment,
+        target_accounts: Array.isArray(p.target_accounts) && p.target_accounts.length > 0 ? p.target_accounts : ccTargets,
+        created_at: p.created_at,
+      };
+    });
 
     return NextResponse.json({
       posts: formattedPosts,
@@ -165,14 +139,32 @@ export async function POST(req: NextRequest) {
         media_urls: validated.media_urls,
         status: validated.status,
         scheduled_for: validated.scheduled_for,
+        ...(validated.published_at ? { published_at: validated.published_at } : {}),
         first_comment: validated.first_comment,
         tags: validated.tags || [],
+        channel_customizations: { target_accounts: validated.target_accounts },
       })
-      .select('id, workspace_id, author_name, content, post_type, media_urls, status, scheduled_for, tags, first_comment, created_at')
+      .select('id, workspace_id, author_name, content, post_type, media_urls, status, scheduled_for, published_at, tags, first_comment, channel_customizations, created_at')
       .single();
 
     if (insertError || !inserted) {
       throw new ApiError(500, 'POST_CREATION_FAILED', 'Échec de création du post en base de données');
+    }
+
+    // Best-effort relational post_targets insertion for real UUID social accounts
+    const uuidTargets = validated.target_accounts.filter((id) => UUID_REGEX.test(id));
+    if (uuidTargets.length > 0) {
+      try {
+        await supabase.from('post_targets').insert(
+          uuidTargets.map((socialAccountId) => ({
+            post_id: inserted.id,
+            social_account_id: socialAccountId,
+            status: validated.status === 'published' ? 'published' : 'pending',
+          }))
+        );
+      } catch {
+        // non-blocking
+      }
     }
 
     const post: Post = {
@@ -184,6 +176,7 @@ export async function POST(req: NextRequest) {
       media_urls: inserted.media_urls || [],
       status: inserted.status,
       scheduled_for: inserted.scheduled_for,
+      published_at: inserted.published_at,
       tags: inserted.tags || [],
       first_comment: inserted.first_comment,
       target_accounts: validated.target_accounts,
@@ -225,12 +218,12 @@ export async function PUT(req: NextRequest) {
       throw new ApiError(404, 'POST_NOT_FOUND', 'Publication introuvable');
     }
 
-    const { id, ...updates } = validated;
-    const updateKeys = Object.keys(updates);
+    const { id, target_accounts: nextTargets, ...otherUpdates } = validated;
+    const updateKeys = Object.keys({ ...otherUpdates, ...(nextTargets ? { target_accounts: nextTargets } : {}) });
     const isClientApprovalOnly =
       updateKeys.length === 1 &&
       updateKeys[0] === 'status' &&
-      ['approved', 'draft', 'needs_approval'].includes(String(updates.status));
+      ['approved', 'draft', 'needs_approval'].includes(String(otherUpdates.status));
 
     const allowedUpdateRoles: ('super_admin' | 'admin' | 'manager' | 'editor' | 'client')[] = isClientApprovalOnly
       ? ['super_admin', 'admin', 'manager', 'editor', 'client']
@@ -246,18 +239,29 @@ export async function PUT(req: NextRequest) {
     const { data: updated, error } = await supabase
       .from('posts')
       .update({
-        ...updates,
+        ...otherUpdates,
+        ...(nextTargets ? { channel_customizations: { target_accounts: nextTargets } } : {}),
         updated_at: new Date().toISOString(),
       })
       .eq('id', id)
-      .select('id, workspace_id, author_name, content, post_type, media_urls, status, scheduled_for, tags, first_comment, created_at, updated_at')
+      .select('id, workspace_id, author_name, content, post_type, media_urls, status, scheduled_for, published_at, tags, first_comment, channel_customizations, created_at, updated_at')
       .single();
 
     if (error) {
       throw new ApiError(500, 'POST_UPDATE_FAILED', 'Impossible de mettre à jour la publication');
     }
 
-    return NextResponse.json({ post: updated, success: true });
+    const updatedCcTargets = Array.isArray((updated as any)?.channel_customizations?.target_accounts)
+      ? (updated as any).channel_customizations.target_accounts
+      : [];
+
+    return NextResponse.json({
+      post: {
+        ...updated,
+        target_accounts: nextTargets || updatedCcTargets,
+      },
+      success: true,
+    });
   } catch (err) {
     return handleApiError(err);
   }

@@ -5,6 +5,8 @@ export const dynamic = 'force-dynamic';
 import React, { useState, useEffect } from 'react';
 import { SocialAccount } from '@/lib/types';
 import { getRoleCapabilities, normalizeRole, ROLE_BADGE_STYLES, ROLE_LABELS, UserRole } from '@/lib/permissions';
+import { buildUrlWithParams, sanitizeAllowedValue } from '@/lib/usePersistentState';
+import { isSuccessfulPaymentStatus } from '@/lib/payment-payer';
 import {
   Settings,
   Share2,
@@ -133,6 +135,11 @@ const OAUTH_PROVIDERS = [
   },
 ];
 
+const SETTINGS_TABS = ['oauth', 'tokens', 'accounts', 'team', 'supervision', 'api', 'profile', 'security'] as const;
+type SettingsTab = (typeof SETTINGS_TABS)[number];
+const SUPER_SUB_TABS = ['overview', 'workspaces', 'payments', 'accounts'] as const;
+type SuperSubTab = (typeof SUPER_SUB_TABS)[number];
+
 export default function SettingsPage() {
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [userRole, setUserRole] = useState<UserRole>('client');
@@ -142,9 +149,7 @@ export default function SettingsPage() {
     email: string;
     workspaceName: string;
   }>({ id: '', fullName: 'Utilisateur', email: '', workspaceName: 'Mon Espace' });
-  const [activeTab, setActiveTab] = useState<
-    'oauth' | 'tokens' | 'accounts' | 'team' | 'supervision' | 'api' | 'profile' | 'security'
-  >('profile');
+  const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
   const [connectingPlatform, setConnectingPlatform] = useState<string | null>(null);
   const [connectMessage, setConnectMessage] = useState<string | null>(null);
 
@@ -214,7 +219,53 @@ export default function SettingsPage() {
   // Super-Admin global overview state
   const [adminOverviewLoading, setAdminOverviewLoading] = useState(false);
   const [adminSearch, setAdminSearch] = useState('');
-  const [superSubTab, setSuperSubTab] = useState<'overview' | 'workspaces' | 'payments' | 'accounts'>('overview');
+  const [superSubTab, setSuperSubTab] = useState<SuperSubTab>('overview');
+
+  const isTabAllowedForRole = (tab: SettingsTab, role: UserRole): boolean => {
+    const caps = getRoleCapabilities(role);
+    if (tab === 'profile' || tab === 'security') return true;
+    if (tab === 'oauth' || tab === 'accounts') return caps.canManageSocialAccounts;
+    if (tab === 'team') return caps.canManageTeam;
+    if (tab === 'supervision') return role === 'super_admin';
+    if (tab === 'tokens') return caps.canManageManualTokens;
+    if (tab === 'api') return caps.canTestInfrastructure;
+    return false;
+  };
+
+  const handleSelectTab = (nextTab: SettingsTab) => {
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem('pulsesocial_settings_tab', nextTab);
+        const nextUrl = buildUrlWithParams(
+          `${window.location.pathname}${window.location.search}${window.location.hash}`,
+          {
+            tab: nextTab,
+            subtab: nextTab === 'supervision' ? superSubTab : null,
+          }
+        );
+        window.history.replaceState({}, '', nextUrl);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleSelectSuperSubTab = (nextSubTab: SuperSubTab) => {
+    setSuperSubTab(nextSubTab);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem('pulsesocial_settings_subtab', nextSubTab);
+        const nextUrl = buildUrlWithParams(
+          `${window.location.pathname}${window.location.search}${window.location.hash}`,
+          { tab: 'supervision', subtab: nextSubTab }
+        );
+        window.history.replaceState({}, '', nextUrl);
+      } catch {
+        // ignore
+      }
+    }
+  };
   const [maintenanceForm, setMaintenanceForm] = useState({
     enabled: false,
     message: 'PulseSocial est actuellement en maintenance planifiée. Nos équipes rétablissent le service très rapidement.',
@@ -252,6 +303,11 @@ export default function SettingsPage() {
       id: string;
       workspace_id: string;
       workspace_name: string;
+      payer_user_id?: string | null;
+      payer_name?: string;
+      payer_email?: string;
+      payer_phone?: string;
+      payer_source?: string;
       provider: string;
       currency: string;
       amount: number;
@@ -280,6 +336,15 @@ export default function SettingsPage() {
   } | null>(null);
 
   // Real API Tokens form
+  const [userWorkspaces, setUserWorkspaces] = useState<
+    Array<{ id: string; name: string; slug: string; plan: string; role: string }>
+  >([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
+  const [workspaceFormOpen, setWorkspaceFormOpen] = useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [newWorkflowMode, setNewWorkflowMode] = useState<'solo' | 'team' | 'agency'>('team');
+  const [workspaceSaving, setWorkspaceSaving] = useState(false);
+
   const [tokens, setTokens] = useState({
     composioApiKey: '',
     saspayApiKey: '',
@@ -332,6 +397,85 @@ export default function SettingsPage() {
       console.warn('Failed to fetch team members');
     } finally {
       setTeamLoading(false);
+    }
+  };
+
+  // Fetch user's workspaces & active workflow plan
+  const fetchUserWorkspaces = async () => {
+    try {
+      const res = await fetch('/api/workspaces', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.workspaces)) setUserWorkspaces(data.workspaces);
+        if (data.activeWorkspaceId) setActiveWorkspaceId(data.activeWorkspaceId);
+      }
+    } catch {
+      // non-blocking
+    }
+  };
+
+  const handleCreateWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newWorkspaceName.trim().length < 2) return;
+    setWorkspaceSaving(true);
+    setConnectMessage(null);
+    try {
+      const res = await fetch('/api/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: newWorkspaceName.trim(),
+          workflowMode: newWorkflowMode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setConnectMessage(`Erreur : ${data.error || 'Création impossible'}`);
+      } else {
+        setConnectMessage(`✓ ${data.message || 'Workspace créé en plan Free !'}`);
+        setNewWorkspaceName('');
+        setWorkspaceFormOpen(false);
+        await fetchUserWorkspaces();
+        await fetchTeamMembers();
+        await fetchAccounts();
+        window.dispatchEvent(new Event('profile-updated'));
+      }
+    } catch {
+      setConnectMessage('Erreur réseau lors de la création du workspace.');
+    } finally {
+      setWorkspaceSaving(false);
+    }
+  };
+
+  const handleSwitchWorkspace = async (workspaceId: string) => {
+    if (!workspaceId || workspaceId === activeWorkspaceId) return;
+    setWorkspaceSaving(true);
+    setConnectMessage(null);
+    try {
+      const res = await fetch('/api/workspaces', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setActiveWorkspaceId(workspaceId);
+        if (data.workspace?.name) {
+          setCurrentUser((prev) => ({ ...prev, workspaceName: data.workspace.name }));
+          setProfileForm((prev) => ({ ...prev, workspaceName: data.workspace.name }));
+        }
+        setConnectMessage(`✓ ${data.message}`);
+        await fetchUserWorkspaces();
+        await fetchTeamMembers();
+        await fetchAccounts();
+        window.dispatchEvent(new Event('profile-updated'));
+      } else {
+        setConnectMessage(`Erreur : ${data.error || 'Changement impossible'}`);
+      }
+    } catch {
+      setConnectMessage('Erreur réseau lors du changement de workspace.');
+    } finally {
+      setWorkspaceSaving(false);
     }
   };
 
@@ -702,7 +846,83 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    // 1. Synchronous role hydration from localStorage to avoid tab flash
+    // 1. Resolve persisted tab & subtab from URL query params first, then sessionStorage
+    let restoredTab: SettingsTab | null = null;
+    let restoredSubTab: SuperSubTab | null = null;
+
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      const tabParam = sp.get('tab');
+      const subTabParam = sp.get('subtab');
+      const connectedParam = sp.get('connected');
+      const composioErrParam = sp.get('composio_error');
+      const toolkitErrParam = sp.get('toolkit');
+
+      if (tabParam && (SETTINGS_TABS as readonly string[]).includes(tabParam)) {
+        restoredTab = tabParam as SettingsTab;
+      } else {
+        try {
+          const savedTab = sessionStorage.getItem('pulsesocial_settings_tab');
+          if (savedTab && (SETTINGS_TABS as readonly string[]).includes(savedTab)) {
+            restoredTab = savedTab as SettingsTab;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (subTabParam && (SUPER_SUB_TABS as readonly string[]).includes(subTabParam)) {
+        restoredSubTab = subTabParam as SuperSubTab;
+      } else {
+        try {
+          const savedSubTab = sessionStorage.getItem('pulsesocial_settings_subtab');
+          if (savedSubTab && (SUPER_SUB_TABS as readonly string[]).includes(savedSubTab)) {
+            restoredSubTab = savedSubTab as SuperSubTab;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (connectedParam) {
+        setConnectMessage(
+          `✓ Compte ${connectedParam.toUpperCase()} connecté et synchronisé avec succès via Composio !`
+        );
+        if (!restoredTab) {
+          restoredTab = 'accounts';
+        }
+        window.history.replaceState(
+          {},
+          '',
+          buildUrlWithParams(`${window.location.pathname}${window.location.search}`, {
+            tab: restoredTab,
+            connected: null,
+            composio_error: null,
+            toolkit: null,
+          })
+        );
+      } else if (composioErrParam) {
+        setConnectMessage(
+          `Erreur OAuth Composio (${toolkitErrParam || 'réseau'}) : ${composioErrParam}`
+        );
+        window.history.replaceState(
+          {},
+          '',
+          buildUrlWithParams(`${window.location.pathname}${window.location.search}`, {
+            tab: restoredTab || 'oauth',
+            connected: null,
+            composio_error: null,
+            toolkit: null,
+          })
+        );
+      }
+    }
+
+    if (restoredSubTab) {
+      setSuperSubTab(restoredSubTab);
+    }
+
+    // 2. Synchronous role hydration from localStorage to avoid tab flash
     let initialRole: UserRole = 'client';
     try {
       const cachedUser = localStorage.getItem('pulsesocial_user');
@@ -717,49 +937,26 @@ export default function SettingsPage() {
             email: parsed.email || '',
             workspaceName: parsed.workspaceName || parsed.workspace?.name || 'Mon Espace',
           });
-          if (initialRole === 'super_admin' || initialRole === 'admin') {
-            setActiveTab('oauth');
-          } else {
-            setActiveTab('profile');
-          }
         }
       }
     } catch {
       // ignore
     }
 
-    // Handle OAuth callback return query parameters (?tab=accounts&connected=... or ?composio_error=...)
-    let requestedUrlTab: 'oauth' | 'accounts' | null = null;
-    if (typeof window !== 'undefined') {
-      const sp = new URLSearchParams(window.location.search);
-      const tabParam = sp.get('tab');
-      const connectedParam = sp.get('connected');
-      const composioErrParam = sp.get('composio_error');
-      const toolkitErrParam = sp.get('toolkit');
-
-      if (tabParam === 'accounts' || tabParam === 'oauth') {
-        requestedUrlTab = tabParam;
-        setActiveTab(tabParam);
+    if (restoredTab) {
+      setActiveTab(restoredTab);
+      try {
+        sessionStorage.setItem('pulsesocial_settings_tab', restoredTab);
+      } catch {
+        // ignore
       }
-
-      if (connectedParam) {
-        setConnectMessage(
-          `✓ Compte ${connectedParam.toUpperCase()} connecté et synchronisé avec succès via Composio !`
-        );
-        if (!requestedUrlTab) {
-          requestedUrlTab = 'accounts';
-          setActiveTab('accounts');
-        }
-        window.history.replaceState({}, '', '/settings');
-      } else if (composioErrParam) {
-        setConnectMessage(
-          `Erreur OAuth Composio (${toolkitErrParam || 'réseau'}) : ${composioErrParam}`
-        );
-        window.history.replaceState({}, '', '/settings');
-      }
+    } else if (initialRole === 'super_admin' || initialRole === 'admin') {
+      setActiveTab('oauth');
+    } else {
+      setActiveTab('profile');
     }
 
-    // 2. Authoritative verification from /api/auth/me
+    // 3. Authoritative verification from /api/auth/me
     fetch('/api/auth/me', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -772,21 +969,41 @@ export default function SettingsPage() {
             email: data.user.email || '',
             workspaceName: data.user.workspace?.name || 'Mon Espace',
           });
+          fetchUserWorkspaces();
           if (r === 'super_admin' || r === 'admin') {
             fetchAccounts();
             fetchTeamMembers();
             if (r === 'super_admin') {
               fetchAdminOverview();
             }
-            setActiveTab((prev) =>
-              requestedUrlTab || (prev === 'profile' && initialRole === 'client' ? 'oauth' : prev)
-            );
-          } else {
-            setActiveTab((prev) => (['profile', 'security'].includes(prev) ? prev : 'profile'));
           }
+          setActiveTab((prev) => {
+            const candidate = restoredTab || (prev === 'profile' && initialRole === 'client' && (r === 'super_admin' || r === 'admin') ? 'oauth' : prev);
+            const finalTab: SettingsTab = isTabAllowedForRole(candidate, r)
+              ? candidate
+              : r === 'super_admin' || r === 'admin'
+                ? 'oauth'
+                : 'profile';
+            if (typeof window !== 'undefined') {
+              try {
+                sessionStorage.setItem('pulsesocial_settings_tab', finalTab);
+                const syncedUrl = buildUrlWithParams(
+                  `${window.location.pathname}${window.location.search}${window.location.hash}`,
+                  {
+                    tab: finalTab,
+                    subtab: finalTab === 'supervision' ? (restoredSubTab || superSubTab) : null,
+                  }
+                );
+                window.history.replaceState({}, '', syncedUrl);
+              } catch {
+                // ignore
+              }
+            }
+            return finalTab;
+          });
         }
       })
-      .catch(() => { });
+      .catch(() => {});
 
     fetchMfaStatus();
     fetchUserProfile();
@@ -1129,7 +1346,7 @@ export default function SettingsPage() {
           <>
             <button
               type="button"
-              onClick={() => setActiveTab('oauth')}
+              onClick={() => handleSelectTab('oauth')}
               className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'oauth'
                 ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
                 : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
@@ -1140,7 +1357,7 @@ export default function SettingsPage() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('accounts')}
+              onClick={() => handleSelectTab('accounts')}
               className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'accounts'
                 ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
                 : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
@@ -1155,7 +1372,7 @@ export default function SettingsPage() {
         {capabilities.canManageTeam && (
           <button
             type="button"
-            onClick={() => setActiveTab('team')}
+            onClick={() => handleSelectTab('team')}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'team'
               ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
               : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
@@ -1171,7 +1388,7 @@ export default function SettingsPage() {
             type="button"
             data-testid="tab-supervision"
             onClick={() => {
-              setActiveTab('supervision');
+              handleSelectTab('supervision');
               fetchAdminOverview();
             }}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'supervision'
@@ -1187,7 +1404,7 @@ export default function SettingsPage() {
         <button
           type="button"
           data-testid="tab-profile"
-          onClick={() => setActiveTab('profile')}
+          onClick={() => handleSelectTab('profile')}
           className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'profile'
             ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
             : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
@@ -1200,7 +1417,7 @@ export default function SettingsPage() {
         <button
           type="button"
           data-testid="tab-security"
-          onClick={() => setActiveTab('security')}
+          onClick={() => handleSelectTab('security')}
           className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'security'
             ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
             : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
@@ -1213,7 +1430,7 @@ export default function SettingsPage() {
         {capabilities.canManageManualTokens && (
           <button
             type="button"
-            onClick={() => setActiveTab('tokens')}
+            onClick={() => handleSelectTab('tokens')}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'tokens'
               ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
               : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
@@ -1227,7 +1444,7 @@ export default function SettingsPage() {
         {capabilities.canTestInfrastructure && (
           <button
             type="button"
-            onClick={() => setActiveTab('api')}
+            onClick={() => handleSelectTab('api')}
             className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'api'
               ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
               : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
@@ -1370,7 +1587,7 @@ export default function SettingsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('oauth')}
+                onClick={() => handleSelectTab('oauth')}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500 transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1387,7 +1604,7 @@ export default function SettingsPage() {
               </p>
               <button
                 type="button"
-                onClick={() => setActiveTab('oauth')}
+                onClick={() => handleSelectTab('oauth')}
                 className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500 cursor-pointer"
               >
                 Connecter en 1 Clic
@@ -1446,6 +1663,78 @@ export default function SettingsPage() {
       {/* TAB 2: TEAM & ROLES (REAL DATABASE CRUD) */}
       {activeTab === 'team' && (
         <div className="pulse-card p-6 space-y-5">
+          {/* Active Workspace & Free Plan Workflow Switcher */}
+          <div className="p-4 rounded-2xl bg-violet-50/70 border border-violet-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-extrabold text-[#1E1B4B] flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-[#7C3AED]" />
+                  <span>Workspace &amp; Workflow d&apos;Équipe actif</span>
+                  <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-white text-[#7C3AED] border border-violet-200">
+                    Plan {(userWorkspaces.find((w) => w.id === activeWorkspaceId)?.plan || 'free').toUpperCase()}
+                  </span>
+                </h4>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Créez un workspace gratuit pour votre workflow solo ou collaboratif et invitez votre équipe.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                {userWorkspaces.length > 1 && (
+                  <select
+                    value={activeWorkspaceId}
+                    onChange={(e) => handleSwitchWorkspace(e.target.value)}
+                    disabled={workspaceSaving}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-violet-200 text-xs font-bold text-slate-800"
+                  >
+                    {userWorkspaces.map((ws) => (
+                      <option key={ws.id} value={ws.id}>
+                        {ws.name} ({ws.plan.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceFormOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-violet-100 text-[#7C3AED] border border-violet-300 text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Nouveau Workspace / Workflow</span>
+                </button>
+              </div>
+            </div>
+
+            {workspaceFormOpen && (
+              <form onSubmit={handleCreateWorkspace} className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-violet-200/70">
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={newWorkspaceName}
+                  onChange={(e) => setNewWorkspaceName(e.target.value)}
+                  placeholder="Nom de votre espace ou équipe (ex: Studio Marketing)"
+                  className="sm:col-span-1 px-3 py-2 rounded-xl border border-violet-200 bg-white text-xs text-slate-900"
+                />
+                <select
+                  value={newWorkflowMode}
+                  onChange={(e) => setNewWorkflowMode(e.target.value as 'solo' | 'team' | 'agency')}
+                  className="px-3 py-2 rounded-xl border border-violet-200 bg-white text-xs text-slate-900"
+                >
+                  <option value="team">Workflow Équipe (Collaboratif — Plan Free)</option>
+                  <option value="solo">Workflow Personnel Solo (Plan Free)</option>
+                  <option value="agency">Workflow Multi-Marques (Plan Free)</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={workspaceSaving}
+                  className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {workspaceSaving ? 'Création...' : 'Créer en Plan Free'}
+                </button>
+              </form>
+            )}
+          </div>
+
           <div className="flex items-center justify-between pb-3 border-b border-slate-200">
             <div>
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
@@ -2084,6 +2373,46 @@ export default function SettingsPage() {
               </div>
             </>
           )}
+
+          {/* Personal / Team Free Workspace Creator */}
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-extrabold text-[#1E1B4B] flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-[#7C3AED]" />
+                  <span>Mes Espaces &amp; Workflows d&apos;Équipe ({userWorkspaces.length || 1})</span>
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Chaque nouvel inscrit dispose d&apos;un plan Free pour créer son workflow et inviter son équipe.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWorkspaceFormOpen((v) => !v)}
+                className="px-3 py-1.5 rounded-xl bg-violet-50 hover:bg-violet-100 text-[#7C3AED] border border-violet-200 text-xs font-bold cursor-pointer"
+              >
+                + Créer un workspace Free
+              </button>
+            </div>
+            {userWorkspaces.length > 1 && (
+              <div className="flex flex-wrap gap-2">
+                {userWorkspaces.map((ws) => (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    onClick={() => handleSwitchWorkspace(ws.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                      ws.id === activeWorkspaceId
+                        ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-violet-300'
+                    }`}
+                  >
+                    {ws.name} • {ws.plan.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </form>
       )}
 
@@ -2311,7 +2640,7 @@ export default function SettingsPage() {
                 <button
                   key={st.id}
                   type="button"
-                  onClick={() => setSuperSubTab(st.id as any)}
+                  onClick={() => handleSelectSuperSubTab(st.id as SuperSubTab)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${superSubTab === st.id
                     ? 'bg-[#7C3AED] text-white shadow-xs'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -2655,56 +2984,104 @@ export default function SettingsPage() {
 
               {/* SUB-TAB 3: PAIEMENTS SASPAY */}
               {superSubTab === 'payments' && (
-                <div className="overflow-x-auto rounded-2xl border border-slate-200">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
-                      <tr>
-                        <th className="px-4 py-3">Référence</th>
-                        <th className="px-4 py-3">Workspace</th>
-                        <th className="px-4 py-3">Formule</th>
-                        <th className="px-4 py-3">Opérateur</th>
-                        <th className="px-4 py-3">Montant</th>
-                        <th className="px-4 py-3">Statut</th>
-                        <th className="px-4 py-3">Date</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 bg-white">
-                      {(adminOverview?.payments || []).length === 0 ? (
+                <div className="space-y-3">
+                  <input
+                    type="text"
+                    value={adminSearch}
+                    onChange={(e) => setAdminSearch(e.target.value)}
+                    placeholder="Filtrer les paiements par payeur, email, workspace ou référence..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
+                  />
+
+                  <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
                         <tr>
-                          <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                            Aucune transaction enregistrée.
-                          </td>
+                          <th className="px-4 py-3">Référence</th>
+                          <th className="px-4 py-3">Payeur</th>
+                          <th className="px-4 py-3">Workspace</th>
+                          <th className="px-4 py-3">Formule</th>
+                          <th className="px-4 py-3">Opérateur</th>
+                          <th className="px-4 py-3">Montant</th>
+                          <th className="px-4 py-3">Statut</th>
+                          <th className="px-4 py-3">Date</th>
                         </tr>
-                      ) : (
-                        (adminOverview?.payments || []).map((tx) => (
-                          <tr key={tx.id} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-3 font-mono text-[11px] text-slate-700">{tx.transaction_ref}</td>
-                            <td className="px-4 py-3 font-semibold text-slate-900">{tx.workspace_name}</td>
-                            <td className="px-4 py-3 uppercase font-bold text-violet-700">{tx.plan}</td>
-                            <td className="px-4 py-3 uppercase text-slate-600">{tx.provider}</td>
-                            <td className="px-4 py-3 font-bold text-slate-900">
-                              {tx.amount.toLocaleString('fr-FR')} {tx.currency}
-                            </td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${String(tx.status).toUpperCase() === 'SUCCESS'
-                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                  : String(tx.status).toUpperCase() === 'PENDING'
-                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                    : 'bg-rose-50 text-rose-700 border-rose-200'
-                                  }`}
-                              >
-                                {tx.status}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-[11px] text-slate-500">
-                              {tx.created_at ? new Date(tx.created_at).toLocaleDateString('fr-FR') : '-'}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {(() => {
+                          const q = adminSearch.trim().toLowerCase();
+                          const filteredPayments = (adminOverview?.payments || []).filter((tx) => {
+                            if (!q) return true;
+                            return (
+                              String(tx.transaction_ref || '').toLowerCase().includes(q) ||
+                              String(tx.workspace_name || '').toLowerCase().includes(q) ||
+                              String(tx.payer_name || '').toLowerCase().includes(q) ||
+                              String(tx.payer_email || '').toLowerCase().includes(q) ||
+                              String(tx.payer_phone || '').toLowerCase().includes(q)
+                            );
+                          });
+
+                          if (filteredPayments.length === 0) {
+                            return (
+                              <tr>
+                                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                                  Aucune transaction enregistrée.
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return filteredPayments.map((tx) => {
+                            const isPaid = isSuccessfulPaymentStatus(tx.status);
+                            return (
+                              <tr key={tx.id} className="hover:bg-slate-50/60">
+                                <td className="px-4 py-3 font-mono text-[11px] text-slate-700">{tx.transaction_ref}</td>
+                                <td className="px-4 py-3">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-bold text-slate-900">
+                                      {tx.payer_name || 'Client Workspace'}
+                                    </span>
+                                    {tx.payer_source === 'workspace_owner' && (
+                                      <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                                        Titulaire
+                                      </span>
+                                    )}
+                                  </div>
+                                  {(tx.payer_email || tx.payer_phone) && (
+                                    <p className="text-[10px] text-slate-500">
+                                      {[tx.payer_email, tx.payer_phone].filter(Boolean).join(' • ')}
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 font-semibold text-slate-900">{tx.workspace_name}</td>
+                                <td className="px-4 py-3 uppercase font-bold text-violet-700">{tx.plan}</td>
+                                <td className="px-4 py-3 uppercase text-slate-600">{tx.provider}</td>
+                                <td className="px-4 py-3 font-bold text-slate-900">
+                                  {tx.amount.toLocaleString('fr-FR')} {tx.currency}
+                                </td>
+                                <td className="px-4 py-3">
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                      isPaid
+                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                        : String(tx.status).toUpperCase() === 'PENDING'
+                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                                    }`}
+                                  >
+                                    {isPaid ? 'SUCCESS' : tx.status}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-3 text-[11px] text-slate-500">
+                                  {tx.created_at ? new Date(tx.created_at).toLocaleDateString('fr-FR') : '-'}
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 

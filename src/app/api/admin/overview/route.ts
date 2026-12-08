@@ -4,6 +4,7 @@ import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { getMaintenanceStatus } from '@/lib/maintenance';
+import { isSuccessfulPaymentStatus, resolvePaymentPayer } from '@/lib/payment-payer';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -59,7 +60,7 @@ export async function GET(req: NextRequest) {
           .order('created_at', { ascending: false }),
         supabase
           .from('mobile_money_transactions')
-          .select('id, workspace_id, provider, currency, amount, plan, status, transaction_ref, created_at, verified_at')
+          .select('id, workspace_id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, metadata, created_at, verified_at')
           .order('created_at', { ascending: false })
           .limit(50),
         supabase
@@ -83,7 +84,15 @@ export async function GET(req: NextRequest) {
     const workspacesRaw = wsRes.data || [];
     const membershipsRaw = membersRes.data || [];
     const profilesRaw = profilesRes.data || [];
-    const transactionsRaw = txRes.data || [];
+    let transactionsRaw = (txRes.data || []) as Array<Record<string, any>>;
+    if (txRes.error) {
+      const fallbackTxRes = await supabase
+        .from('mobile_money_transactions')
+        .select('id, workspace_id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, created_at, verified_at')
+        .order('created_at', { ascending: false })
+        .limit(50);
+      transactionsRaw = (fallbackTxRes.data || []) as Array<Record<string, any>>;
+    }
     const subscriptionsRaw = subsRes.data || [];
     const socialAccountsRaw = socialRes.data || [];
     const postsRaw = postsRes.data || [];
@@ -195,19 +204,46 @@ export async function GET(req: NextRequest) {
         created_at: p.created_at,
       }));
 
-    const payments = transactionsRaw.map((tx) => ({
-      id: tx.id,
-      workspace_id: tx.workspace_id,
-      workspace_name: tx.workspace_id ? workspaceNameById.get(tx.workspace_id) || 'Workspace' : 'Inconnu',
-      provider: tx.provider,
-      currency: tx.currency || 'XOF',
-      amount: Number(tx.amount || 0),
-      plan: tx.plan,
-      status: tx.status,
-      transaction_ref: tx.transaction_ref,
-      created_at: tx.created_at,
-      verified_at: tx.verified_at || null,
-    }));
+    const workspaceOwnerByWsId = new Map<string, OverviewMember>();
+    for (const ws of workspaces) {
+      const preferredOwner =
+        ws.members.find((m) => m.role === 'admin' || m.role === 'super_admin') ||
+        ws.members[0];
+      if (preferredOwner) {
+        workspaceOwnerByWsId.set(ws.id, preferredOwner);
+      }
+    }
+
+    const payments = transactionsRaw.map((tx) => {
+      const payer = resolvePaymentPayer({
+        tx: {
+          user_id: tx.user_id || null,
+          phone_number: tx.phone_number || null,
+          metadata: (tx.metadata as Record<string, unknown> | null) || null,
+        },
+        profileById,
+        workspaceOwner: tx.workspace_id ? workspaceOwnerByWsId.get(tx.workspace_id) || null : null,
+      });
+
+      return {
+        id: tx.id,
+        workspace_id: tx.workspace_id,
+        workspace_name: tx.workspace_id ? workspaceNameById.get(tx.workspace_id) || 'Workspace' : 'Inconnu',
+        payer_user_id: payer.payer_user_id,
+        payer_name: payer.payer_name,
+        payer_email: payer.payer_email,
+        payer_phone: payer.payer_phone,
+        payer_source: payer.payer_source,
+        provider: tx.provider,
+        currency: tx.currency || 'XOF',
+        amount: Number(tx.amount || 0),
+        plan: tx.plan,
+        status: tx.status,
+        transaction_ref: tx.transaction_ref,
+        created_at: tx.created_at,
+        verified_at: tx.verified_at || null,
+      };
+    });
 
     const socialAccounts = socialAccountsRaw.map((acc) => ({
       id: acc.id,
@@ -222,7 +258,7 @@ export async function GET(req: NextRequest) {
       updated_at: acc.updated_at,
     }));
 
-    const successfulPayments = payments.filter((p) => String(p.status).toUpperCase() === 'SUCCESS');
+    const successfulPayments = payments.filter((p) => isSuccessfulPaymentStatus(p.status));
     const pendingPayments = payments.filter((p) => String(p.status).toUpperCase() === 'PENDING');
     const totalRevenueXof = successfulPayments.reduce((sum, p) => {
       if (p.currency === 'XOF' || p.currency === 'FCFA') return sum + p.amount;

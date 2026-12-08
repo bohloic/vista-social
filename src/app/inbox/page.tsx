@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { InboxConversation, InboxMessage, SocialPlatform } from '@/lib/types';
 import { Avatar } from '@/components/Avatar';
 import { FormattedDate } from '@/components/FormattedDate';
+import { buildUrlWithParams } from '@/lib/usePersistentState';
 import {
   Inbox,
   Send,
@@ -226,7 +227,20 @@ export default function InboxPage() {
       if (savedConvs) {
         const parsed = JSON.parse(savedConvs);
         setConversations(parsed);
-        if (parsed.length > 0) setActiveConvId(parsed[0].id);
+        let preferredId: string | null = null;
+        if (typeof window !== 'undefined') {
+          const urlConv = new URLSearchParams(window.location.search).get('conv');
+          const storedConv = sessionStorage.getItem('pulsesocial_inbox_active_conv');
+          const candidate = urlConv || storedConv;
+          if (candidate && parsed.some((c: InboxConversation) => c.id === candidate)) {
+            preferredId = candidate;
+          }
+        }
+        if (preferredId) {
+          setActiveConvId(preferredId);
+        } else if (parsed.length > 0) {
+          setActiveConvId(parsed[0].id);
+        }
       } else {
         setConversations(INITIAL_DEMO_CONVERSATIONS);
         setActiveConvId(INITIAL_DEMO_CONVERSATIONS[0].id);
@@ -306,6 +320,18 @@ export default function InboxPage() {
   const handleSelectConversation = (conv: InboxConversation) => {
     setActiveConvId(conv.id);
     setMobileShowThread(true);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem('pulsesocial_inbox_active_conv', conv.id);
+        const nextUrl = buildUrlWithParams(
+          `${window.location.pathname}${window.location.search}${window.location.hash}`,
+          { conv: conv.id }
+        );
+        window.history.replaceState({}, '', nextUrl);
+      } catch {
+        // ignore
+      }
+    }
     if ((conv.unread_count || 0) > 0) {
       persistConversations(
         conversations.map((c) => (c.id === conv.id ? { ...c, unread_count: 0 } : c))

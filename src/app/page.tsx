@@ -6,27 +6,27 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Post, SocialAccount, CRMProspect } from '@/lib/types';
-import { getRoleCapabilities, normalizeRole, ROLE_LABELS, UserRole } from '@/lib/permissions';
+import { canAccessRoute, getRoleCapabilities, normalizeRole, ROLE_LABELS, UserRole } from '@/lib/permissions';
 import {
   Users,
   Calendar,
-  MessageSquare,
   ArrowUpRight,
-  Clock,
   CheckCircle2,
-  TrendingUp,
   Globe2,
   ChevronRight,
   Plus,
   ShieldCheck,
   CreditCard,
   Briefcase,
-  MoreVertical,
-  Flame,
   Zap,
-  ShoppingBag,
   Target,
-  Send,
+  BarChart3,
+  Inbox,
+  Radio,
+  Star,
+  Sparkles,
+  Layers,
+  Settings,
 } from 'lucide-react';
 import {
   PieChart,
@@ -78,10 +78,14 @@ export default function DashboardPage() {
           }
 
           const authRes = await fetch('/api/auth/me', { cache: 'no-store' });
+          if (authRes.status === 401) {
+            window.location.href = `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+            return;
+          }
           if (authRes.ok) {
             const authData = await authRes.json();
             if (!authData.authenticated) {
-              window.location.href = '/login';
+              window.location.href = `/login?redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`;
               return;
             }
             const name = authData.user?.workspace?.name || authData.user?.fullName || 'Pulse Social Studio';
@@ -99,9 +103,6 @@ export default function DashboardPage() {
             } catch {
               // ignore
             }
-          } else {
-            window.location.href = '/login';
-            return;
           }
         }
       } catch (err) {
@@ -281,15 +282,19 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* TOP 4 CLAYMORPHIC KPI CARDS WITH 3D CLAY ICONS */}
+      {/* TOP 4 CLAYMORPHIC KPI CARDS WITH DIRECT FEATURE LINKS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {/* Card 1: Portée Globale (Reach) */}
-        <div className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group">
+        <Link
+          href="/analytics"
+          className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group hover:border-violet-300 transition-all"
+        >
           <div className="flex items-center justify-between text-slate-500 mb-2">
             <span className="text-xs font-bold text-slate-500 tracking-tight">Portée Globale (Reach)</span>
-            <button className="text-slate-400 hover:text-slate-700 p-1" aria-label="Options">
-              <MoreVertical className="w-4 h-4" />
-            </button>
+            <span className="text-slate-400 group-hover:text-[#7C3AED] p-1 inline-flex items-center gap-0.5 text-[10px] font-bold">
+              <span>Analytics</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="flex items-center justify-between gap-2 mt-1">
             <div>
@@ -303,15 +308,19 @@ export default function DashboardPage() {
             </div>
             <ClayWalletIcon className="w-14 h-14 shrink-0 drop-shadow-md group-hover:scale-105 transition-transform" />
           </div>
-        </div>
+        </Link>
 
         {/* Card 2: Engagements & Interactions */}
-        <div className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group">
+        <Link
+          href={canAccessRoute(userRole, '/inbox') ? '/inbox' : '/analytics'}
+          className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group hover:border-violet-300 transition-all"
+        >
           <div className="flex items-center justify-between text-slate-500 mb-2">
             <span className="text-xs font-bold text-slate-500 tracking-tight">Engagements Clients</span>
-            <button className="text-slate-400 hover:text-slate-700 p-1" aria-label="Options">
-              <MoreVertical className="w-4 h-4" />
-            </button>
+            <span className="text-slate-400 group-hover:text-[#7C3AED] p-1 inline-flex items-center gap-0.5 text-[10px] font-bold">
+              <span>{canAccessRoute(userRole, '/inbox') ? 'Inbox' : 'Stats'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="flex items-center justify-between gap-2 mt-1">
             <div>
@@ -325,15 +334,19 @@ export default function DashboardPage() {
             </div>
             <ClayMoneyBagIcon className="w-14 h-14 shrink-0 drop-shadow-md group-hover:scale-105 transition-transform" />
           </div>
-        </div>
+        </Link>
 
         {/* Card 3: Publications Planifiées */}
-        <div className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group">
+        <Link
+          href="/publish"
+          className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group hover:border-violet-300 transition-all"
+        >
           <div className="flex items-center justify-between text-slate-500 mb-2">
             <span className="text-xs font-bold text-slate-500 tracking-tight">Publications Planifiées</span>
-            <button className="text-slate-400 hover:text-slate-700 p-1" aria-label="Options">
-              <MoreVertical className="w-4 h-4" />
-            </button>
+            <span className="text-slate-400 group-hover:text-[#7C3AED] p-1 inline-flex items-center gap-0.5 text-[10px] font-bold">
+              <span>Calendrier</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="flex items-center justify-between gap-2 mt-1">
             <div>
@@ -347,21 +360,25 @@ export default function DashboardPage() {
             </div>
             <ClayCalendarIcon className="w-14 h-14 shrink-0 drop-shadow-md group-hover:scale-105 transition-transform" />
           </div>
-        </div>
+        </Link>
 
         {/* Card 4: Role-Adapted 4th KPI Card */}
-        <div className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group">
+        <Link
+          href={userRole === 'client' || userRole === 'editor' || !canAccessRoute(userRole, '/crm') ? '/publish' : '/crm'}
+          className="clay-card p-5 sm:p-6 flex flex-col justify-between relative group hover:border-violet-300 transition-all"
+        >
           <div className="flex items-center justify-between text-slate-500 mb-2">
             <span className="text-xs font-bold text-slate-500 tracking-tight">
               {userRole === 'client'
                 ? 'Posts à Valider'
                 : userRole === 'editor'
-                ? 'Mes Brouillons'
-                : 'Pipeline Ventes CRM'}
+                  ? 'Mes Brouillons'
+                  : 'Pipeline Ventes CRM'}
             </span>
-            <button className="text-slate-400 hover:text-slate-700 p-1" aria-label="Options">
-              <MoreVertical className="w-4 h-4" />
-            </button>
+            <span className="text-slate-400 group-hover:text-[#7C3AED] p-1 inline-flex items-center gap-0.5 text-[10px] font-bold">
+              <span>{userRole === 'client' || userRole === 'editor' ? 'Ouvrir' : 'CRM'}</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </span>
           </div>
           <div className="flex items-center justify-between gap-2 mt-1">
             <div>
@@ -377,8 +394,8 @@ export default function DashboardPage() {
                       ? 'En attente de revue'
                       : '0 en attente'
                     : totalPipelineAmount > 0
-                    ? '↑ Actif'
-                    : '0 opportunité'}
+                      ? '↑ Actif'
+                      : '0 opportunité'}
                 </span>
                 <span className="text-slate-400 font-normal">
                   {userRole === 'client' || userRole === 'editor' ? 'calendrier éditorial' : 'pipeline social'}
@@ -387,6 +404,56 @@ export default function DashboardPage() {
             </div>
             <ClayCoinsStackIcon className="w-14 h-14 shrink-0 drop-shadow-md group-hover:scale-105 transition-transform" />
           </div>
+        </Link>
+      </div>
+
+      {/* QUICK ACCESS STRIP TO ALL WORKSPACE FEATURES */}
+      <div className="clay-card p-4 sm:p-5">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+            Accès rapide aux fonctionnalités
+          </h2>
+          <Link href="/settings" className="text-[11px] font-bold text-[#7C3AED] hover:underline">
+            Configurer mon espace →
+          </Link>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {[
+            { href: '/publish', label: 'Planificateur', desc: 'Posts & Calendrier', icon: Calendar, color: 'bg-violet-100 text-[#7C3AED]' },
+            { href: '/studio', label: 'Studio Motion IA', desc: 'Vidéo & Visuels', icon: Sparkles, color: 'bg-pink-100 text-pink-600' },
+            { href: '/inbox', label: 'Boîte de réception', desc: 'DMs & Commentaires', icon: Inbox, color: 'bg-indigo-100 text-indigo-600' },
+            { href: '/crm', label: 'Pipeline CRM', desc: 'Ventes & Leads', icon: Briefcase, color: 'bg-emerald-100 text-emerald-600' },
+            { href: '/analytics', label: 'Analytics', desc: 'Audience & Portée', icon: BarChart3, color: 'bg-sky-100 text-sky-600' },
+            { href: '/pulse-pages', label: 'Pulse Pages', desc: 'Lien en bio', icon: Globe2, color: 'bg-amber-100 text-amber-700' },
+            { href: '/listening', label: 'Listening', desc: 'Veille & Mentions', icon: Radio, color: 'bg-purple-100 text-purple-600' },
+            { href: '/reviews', label: 'Avis Clients', desc: 'Google & Social', icon: Star, color: 'bg-yellow-100 text-yellow-700' },
+            { href: '/chat', label: 'Copilote IA', desc: 'Assistant Vocal', icon: Layers, color: 'bg-fuchsia-100 text-fuchsia-600' },
+            { href: '/settings?tab=team', label: 'Équipe & Workflow', desc: 'Collaborateurs', icon: Users, color: 'bg-teal-100 text-teal-700' },
+            { href: '/billing', label: 'Abonnement', desc: 'SasPay & Plans', icon: CreditCard, color: 'bg-rose-100 text-rose-600' },
+            { href: '/settings?tab=oauth', label: 'Réseaux Sociaux', desc: 'Connexions OAuth', icon: Settings, color: 'bg-slate-200 text-slate-700' },
+          ]
+            .filter((item) => canAccessRoute(userRole, item.href.split('?')[0]))
+            .slice(0, 12)
+            .map((item) => {
+              const Icon = item.icon;
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className="p-2.5 rounded-2xl bg-slate-50/90 hover:bg-white border border-slate-200/80 hover:border-violet-300 flex items-center gap-2.5 transition-all group shadow-2xs"
+                >
+                  <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${item.color}`}>
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-extrabold text-slate-900 truncate group-hover:text-[#7C3AED]">
+                      {item.label}
+                    </p>
+                    <p className="text-[10px] text-slate-500 truncate">{item.desc}</p>
+                  </div>
+                </Link>
+              );
+            })}
         </div>
       </div>
 
@@ -399,9 +466,13 @@ export default function DashboardPage() {
               <h3 className="font-extrabold text-sm sm:text-base text-slate-900">
                 Audience &amp; Portée Sociale
               </h3>
-              <span className="text-[11px] font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full whitespace-nowrap inline-flex items-center gap-1">
-                Ce Mois ▾
-              </span>
+              <Link
+                href="/analytics"
+                className="text-xs font-bold text-[#6366F1] hover:underline inline-flex items-center gap-1"
+              >
+                <span>Détails</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </Link>
             </div>
 
             {/* Donut Chart with Center Label or Empty State */}
@@ -417,7 +488,7 @@ export default function DashboardPage() {
                   </p>
                 </div>
                 <Link
-                  href="/settings"
+                  href="/settings?tab=oauth"
                   className="clay-btn-gradient px-4 py-2 text-xs font-bold text-white shadow-sm flex items-center gap-1.5 cursor-pointer mt-1"
                 >
                   <Plus className="w-3.5 h-3.5" />
@@ -463,10 +534,14 @@ export default function DashboardPage() {
                   </div>
                 </div>
 
-                {/* Network breakdown pills list */}
+                {/* Network breakdown pills list + manage link */}
                 <div className="space-y-2 pt-2">
                   {donutData.slice(0, 5).map((d) => (
-                    <div key={d.name} className="flex items-center justify-between text-xs">
+                    <Link
+                      key={d.name}
+                      href="/analytics"
+                      className="flex items-center justify-between text-xs hover:bg-slate-50 px-1.5 py-1 rounded-lg transition-colors"
+                    >
                       <div className="flex items-center gap-2">
                         <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: d.color }} />
                         <span className="font-semibold text-slate-700">{d.name}</span>
@@ -475,8 +550,16 @@ export default function DashboardPage() {
                         <span className="font-bold text-slate-900">{d.value.toLocaleString('fr-FR')}</span>
                         <span className="text-[11px]">{d.percentage}</span>
                       </div>
-                    </div>
+                    </Link>
                   ))}
+                  {capabilities.canManageSocialAccounts && (
+                    <Link
+                      href="/settings?tab=accounts"
+                      className="block text-center text-[11px] font-bold text-[#7C3AED] hover:underline pt-1"
+                    >
+                      Gérer mes comptes connectés →
+                    </Link>
+                  )}
                 </div>
               </>
             )}
@@ -534,8 +617,9 @@ export default function DashboardPage() {
             ) : (
               <div className="space-y-3">
                 {crmProspects.slice(0, 4).map((p) => (
-                  <div
+                  <Link
                     key={p.id}
+                    href="/crm"
                     className="flex items-center justify-between p-2.5 rounded-2xl hover:bg-slate-50 transition-colors"
                   >
                     <div className="flex items-center gap-3">
@@ -552,7 +636,7 @@ export default function DashboardPage() {
                     <span className="text-xs font-black text-emerald-700">
                       {(Number(p.deal_value) || 0).toLocaleString('fr-FR')} FCFA
                     </span>
-                  </div>
+                  </Link>
                 ))}
               </div>
             )}
@@ -594,29 +678,61 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-800 mt-4 flex items-center justify-between text-xs font-jakarta">
-              <span className="text-emerald-400 font-black flex items-center gap-1">
-                {wonRevenueAmount > 0 ? '↗ Actif' : '0 FCFA encaissé'}{' '}
-                <span className="text-slate-300 font-medium text-[11px]">ce mois</span>
-              </span>
+            <div className="pt-3 border-t border-slate-800 mt-4 flex items-center justify-between text-xs font-jakarta gap-2 flex-wrap">
+              <Link
+                href={canAccessRoute(userRole, '/billing') ? '/billing' : '/publish'}
+                className="text-emerald-400 hover:text-emerald-300 font-black flex items-center gap-1"
+              >
+                <span>{wonRevenueAmount > 0 ? '↗ Actif' : '0 FCFA encaissé'}</span>
+                <span className="text-slate-300 font-medium text-[11px]">• Abonnements →</span>
+              </Link>
               <div className="flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">Wave</span>
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">MoMo</span>
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200">Orange</span>
+                {canAccessRoute(userRole, '/studio') && (
+                  <Link
+                    href="/studio"
+                    className="px-2.5 py-0.5 rounded-md bg-violet-600 hover:bg-violet-500 text-[10px] font-bold text-white"
+                  >
+                    Studio Motion IA
+                  </Link>
+                )}
+                <Link
+                  href="/billing"
+                  className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200"
+                >
+                  SasPay MoMo
+                </Link>
               </div>
             </div>
           </div>
 
-          {/* Smart Tip Card (Exact FinTrack style with 3D Lightbulb) */}
-          <div className="clay-card p-4 sm:p-5 bg-gradient-to-r from-[#fefce8] to-[#fef9c3] border border-amber-200/80 flex items-center gap-3 shadow-sm">
+          {/* Smart Tip Card (Exact FinTrack style with 3D Lightbulb + Direct Actions) */}
+          <div className="clay-card p-4 sm:p-5 bg-gradient-to-r from-[#fefce8] to-[#fef9c3] border border-amber-200/80 flex items-start gap-3 shadow-sm">
             <ClayLightbulbIcon className="w-11 h-11 shrink-0 drop-shadow-sm" />
-            <div>
-              <h4 className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
-                <span>Conseil Stratégique Pulse</span>
-              </h4>
-              <p className="text-[11px] text-amber-900 mt-0.5 leading-snug">
-                Votre audience TikTok et Instagram interagit 35% plus entre 18h et 21h GMT. Programmez vos 2 prochains posts vidéo pour maximiser vos conversions Mobile Money ! 🚀
-              </p>
+            <div className="space-y-2">
+              <div>
+                <h4 className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                  <span>Conseil Stratégique Pulse</span>
+                </h4>
+                <p className="text-[11px] text-amber-900 mt-0.5 leading-snug">
+                  Votre audience TikTok et Instagram interagit 35% plus entre 18h et 21h GMT. Programmez vos prochains posts vidéo pour maximiser vos conversions !
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Link
+                  href="/publish?openComposer=1"
+                  className="px-2.5 py-1 rounded-lg bg-amber-900 text-white text-[10px] font-bold hover:bg-amber-800 transition-colors"
+                >
+                  Programmer un post →
+                </Link>
+                {canAccessRoute(userRole, '/chat') && (
+                  <Link
+                    href="/chat"
+                    className="px-2.5 py-1 rounded-lg bg-white/80 text-amber-950 border border-amber-300 text-[10px] font-bold hover:bg-white transition-colors"
+                  >
+                    Ouvrir le Copilote IA
+                  </Link>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -637,7 +753,10 @@ export default function DashboardPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Goal 1: Campagne Ventes Mobile Money */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center gap-3">
+            <Link
+              href={canAccessRoute(userRole, '/crm') ? '/crm' : '/billing'}
+              className="p-4 rounded-2xl bg-slate-50 hover:bg-white border border-slate-200/80 hover:border-violet-300 flex items-center gap-3 transition-all"
+            >
               <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 shadow-sm">
                 <Target className="w-6 h-6" />
               </div>
@@ -651,10 +770,13 @@ export default function DashboardPage() {
                   <span className="text-[#6366F1]">{campaignGoalProgress}%</span>
                 </div>
               </div>
-            </div>
+            </Link>
 
             {/* Goal 2: Acquisition Prospects Qualifiés */}
-            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center gap-3">
+            <Link
+              href="/analytics"
+              className="p-4 rounded-2xl bg-slate-50 hover:bg-white border border-slate-200/80 hover:border-violet-300 flex items-center gap-3 transition-all"
+            >
               <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-[#6366F1] flex items-center justify-center shrink-0 shadow-sm">
                 <Users className="w-6 h-6" />
               </div>
@@ -668,7 +790,7 @@ export default function DashboardPage() {
                   <span className="text-emerald-700">{followersGoalProgress}%</span>
                 </div>
               </div>
-            </div>
+            </Link>
           </div>
         </div>
 

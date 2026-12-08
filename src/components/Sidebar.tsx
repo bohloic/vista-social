@@ -25,6 +25,7 @@ import {
   Search,
   Bell,
   MessageSquare,
+  Sparkles,
 } from 'lucide-react';
 import { ClayPiggyBankIcon } from '@/components/Clay3DIcons';
 import {
@@ -53,6 +54,7 @@ const navItems = [
   { href: '/', label: 'Tableau de bord', icon: LayoutDashboard },
   { href: '/chat', label: 'Copilote Vocal', icon: Layers, badge: 'Vocal' },
   { href: '/publish', label: 'Planificateur', icon: Calendar, badge: 'Smart' },
+  { href: '/studio', label: 'Studio Motion IA', icon: Sparkles, badge: 'Studio' },
   { href: '/inbox', label: 'Boîte de réception', icon: Inbox },
   { href: '/crm', label: 'Pipeline CRM', icon: Briefcase, badge: 'Kanban' },
   { href: '/analytics', label: 'Analytics', icon: BarChart3 },
@@ -66,6 +68,7 @@ const navItems = [
 const QUICK_SEARCH_ITEMS = [
   { label: 'Tableau de bord', href: '/', icon: LayoutDashboard },
   { label: 'Planificateur', href: '/publish', icon: Calendar },
+  { label: 'Studio Motion IA', href: '/studio', icon: Sparkles },
   { label: 'Boîte de réception', href: '/inbox', icon: MessageSquare },
   { label: 'Pipeline CRM', href: '/crm', icon: Briefcase },
   { label: 'Analytics', href: '/analytics', icon: BarChart3 },

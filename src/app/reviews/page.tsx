@@ -6,6 +6,7 @@ import React, { useState, useEffect } from 'react';
 import { ReviewItem, SocialAccount } from '@/lib/types';
 import { FormattedDate } from '@/components/FormattedDate';
 import Link from 'next/link';
+import { useUrlSyncedTab } from '@/lib/usePersistentState';
 import {
   Star,
   Sparkles,
@@ -54,11 +55,21 @@ const PROJECTED_REVIEWS: ReviewItem[] = [
   },
 ];
 
+const RATING_FILTER_OPTIONS = ['all', '5', '4', '3', '2', '1'] as const;
+
 export default function ReviewsPage() {
   const [realReviews, setRealReviews] = useState<ReviewItem[]>([]);
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [projectionMode, setProjectionMode] = useState<boolean>(false);
-  const [ratingFilter, setRatingFilter] = useState<number | 'all'>('all');
+  const [ratingFilterParam, setRatingFilterParam] = useUrlSyncedTab<'all' | '5' | '4' | '3' | '2' | '1'>({
+    paramName: 'rating',
+    allowed: RATING_FILTER_OPTIONS,
+    defaultValue: 'all',
+    storageKey: 'pulsesocial_reviews_rating',
+  });
+  const ratingFilter: number | 'all' = ratingFilterParam === 'all' ? 'all' : Number(ratingFilterParam);
+  const setRatingFilter = (next: number | 'all') =>
+    setRatingFilterParam(next === 'all' ? 'all' : (String(next) as '5' | '4' | '3' | '2' | '1'));
   const [replyInputs, setReplyInputs] = useState<Record<string, string>>({});
   const [loadingAi, setLoadingAi] = useState<Record<string, boolean>>({});
   const [workspaceName, setWorkspaceName] = useState<string>('Votre Établissement');

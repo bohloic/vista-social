@@ -110,7 +110,7 @@ export function getLocalFlyerFallback(prompt: string = ''): string {
   if (/solde|promo|vente|flash|discount|reduction|offre/i.test(p)) {
     return '/flyers/sale-flash.svg';
   }
-  return '/flyers/food-burger.svg';
+  return '/flyers/tech-saas.svg';
 }
 
 export interface FlyerCanvasOptions {

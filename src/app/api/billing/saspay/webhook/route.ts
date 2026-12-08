@@ -101,6 +101,10 @@ export async function POST(req: NextRequest) {
         const expectedAmount = getServerPlanPrice(planToApply, currency);
         if (payerTotal >= expectedAmount) {
           const customer = (data.customer || {}) as Record<string, unknown>;
+          const payerUserId =
+            typeof metadata.user_id === 'string' && isUuid(metadata.user_id)
+              ? metadata.user_id
+              : undefined;
           await recordSubscriptionPayment({
             supabase,
             reference,
@@ -119,10 +123,20 @@ export async function POST(req: NextRequest) {
             customerEmail:
               typeof customer.email === 'string'
                 ? customer.email
-                : typeof metadata.email === 'string'
-                  ? metadata.email
-                  : undefined,
-            customerName: typeof customer.name === 'string' ? customer.name : undefined,
+                : typeof metadata.payer_email === 'string'
+                  ? metadata.payer_email
+                  : typeof metadata.email === 'string'
+                    ? metadata.email
+                    : undefined,
+            customerName:
+              typeof customer.name === 'string'
+                ? customer.name
+                : typeof metadata.payer_name === 'string'
+                  ? metadata.payer_name
+                  : typeof metadata.customerName === 'string'
+                    ? metadata.customerName
+                    : undefined,
+            payerUserId,
           });
         }
       }

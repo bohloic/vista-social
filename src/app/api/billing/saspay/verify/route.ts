@@ -219,6 +219,13 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    const { data: payerProfile } = await supabase
+      .from('user_profiles')
+      .select('full_name')
+      .eq('id', user.id)
+      .maybeSingle();
+    const customerName = payerProfile?.full_name || user.email?.split('@')[0] || undefined;
+
     const finalRef = reference || verification.paymentId;
     const subRes = await recordSubscriptionPayment({
       supabase,
@@ -227,9 +234,12 @@ export async function GET(req: NextRequest) {
       amount: verification.netAmount ?? paidAmount,
       currency: effectiveCurrency,
       provider,
+      phoneNumber:
+        typeof verification.dbTx?.phone_number === 'string' ? verification.dbTx.phone_number : undefined,
       workspaceId,
       providerRef: `SASPAY-${verification.paymentId}`,
       customerEmail: user.email,
+      customerName,
       appOrigin: origin,
       payerUserId: user.id,
     });
@@ -388,6 +398,13 @@ export async function POST(req: NextRequest) {
     const finalRef = validated.reference || verification.paymentId;
     let upgradedRole: 'admin' | undefined;
     if (supabase && isUuid(workspaceId)) {
+      const { data: payerProfile } = await supabase
+        .from('user_profiles')
+        .select('full_name')
+        .eq('id', user.id)
+        .maybeSingle();
+      const customerName = payerProfile?.full_name || user.email?.split('@')[0] || undefined;
+
       const subRes = await recordSubscriptionPayment({
         supabase,
         reference: finalRef,
@@ -395,10 +412,13 @@ export async function POST(req: NextRequest) {
         amount: verification.netAmount ?? paidAmount,
         currency: effectiveCurrency,
         provider: validated.provider,
-        phoneNumber: validated.phoneNumber,
+        phoneNumber:
+          validated.phoneNumber ||
+          (typeof verification.dbTx?.phone_number === 'string' ? verification.dbTx.phone_number : undefined),
         workspaceId,
         providerRef: `SASPAY-${verification.paymentId}`,
         customerEmail: user.email,
+        customerName,
         appOrigin: resolveAppOrigin(req),
         payerUserId: user.id,
       });

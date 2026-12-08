@@ -173,7 +173,7 @@ export async function POST(req: NextRequest) {
           const profilePayload: Record<string, unknown> = {
             email: cleanEmail,
             full_name: userDisplayName,
-            role: 'client',
+            role: 'admin',
             is_lifetime_free: false,
             password_hash: String(challenge.passwordHash || ''),
             salt: String(challenge.salt || ''),
@@ -203,7 +203,7 @@ export async function POST(req: NextRequest) {
               await supabase.from('workspace_members').insert({
                 workspace_id: workspaceId,
                 user_id: createdUser.id,
-                role: 'client',
+                role: 'admin',
               });
             } catch {
               // ignore member link if table not present
@@ -214,7 +214,7 @@ export async function POST(req: NextRequest) {
             id: createdUser.id,
             email: createdUser.email,
             fullName: createdUser.full_name,
-            role: createdUser.role || 'client',
+            role: createdUser.role || 'admin',
             isLifetimeFree: false,
             workspaceId: createdUser.workspace_id,
             workspaceName,

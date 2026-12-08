@@ -50,20 +50,23 @@ export default function RootLayout({
     pathname?.startsWith('/confidentialite') ||
     pathname?.startsWith('/oauth-popup');
 
-  // Client-side authentication guard for protected routes
+  // Client-side authentication guard for protected routes (never kick out on transient 5xx/network errors)
   useEffect(() => {
     if (isSetupOrPublic) return;
-    fetch('/api/auth/me')
-      .then((res) => {
-        if (!res.ok) {
-          window.location.href = '/login';
+    fetch('/api/auth/me', { cache: 'no-store' })
+      .then(async (res) => {
+        if (res.status === 401) {
+          const target = `${window.location.pathname}${window.location.search}`;
+          window.location.href = `/login?redirect=${encodeURIComponent(target)}`;
           return null;
         }
+        if (!res.ok) return null;
         return res.json();
       })
       .then((data) => {
-        if (data && !data.authenticated) {
-          window.location.href = '/login';
+        if (data && data.authenticated === false) {
+          const target = `${window.location.pathname}${window.location.search}`;
+          window.location.href = `/login?redirect=${encodeURIComponent(target)}`;
           return;
         }
         if (data?.user?.role === 'super_admin') {
@@ -74,7 +77,7 @@ export default function RootLayout({
         }
       })
       .catch(() => {
-        // network or server offline
+        // network or server offline — keep current page intact
       });
   }, [pathname, isSetupOrPublic]);
 

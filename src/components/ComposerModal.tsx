@@ -5,9 +5,9 @@ import Link from 'next/link';
 import { SocialAccount, Post, SocialPlatform, PostType } from '@/lib/types';
 import { PlatformPreview } from './PlatformPreview';
 import { Avatar } from './Avatar';
+import { MotionStudioPanel } from './MotionStudioPanel';
 import {
   CURATED_FLYER_PRESETS,
-  getLocalFlyerFallback,
   renderFlyerCompositeToDataUrl,
   CuratedFlyerPreset,
 } from '@/lib/flyer-studio';
@@ -17,24 +17,17 @@ import {
   Calendar,
   Clock,
   Image as ImageIcon,
-  Send,
   Check,
   Hash,
   AlertCircle,
   Wand2,
   Loader2,
   Upload,
-  Video,
   Film,
   CheckCircle2,
-  ImagePlus,
-  Type,
-  Download,
   Layers,
-  Tag,
-  Phone,
-  Palette,
-  Eye,
+  RotateCcw,
+  Link2,
 } from 'lucide-react';
 
 interface ComposerModalProps {
@@ -46,6 +39,30 @@ interface ComposerModalProps {
   onUpdatePost?: (updated: Post) => void | Promise<any>;
 }
 
+const PUBLISHING_PLATFORMS: Array<{
+  id: SocialPlatform;
+  label: string;
+  badgeClass: string;
+}> = [
+  { id: 'instagram', label: 'Instagram', badgeClass: 'bg-pink-500/20 text-pink-300 border-pink-500/40' },
+  { id: 'facebook', label: 'Facebook', badgeClass: 'bg-blue-500/20 text-blue-300 border-blue-500/40' },
+  { id: 'tiktok', label: 'TikTok', badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+  { id: 'linkedin', label: 'LinkedIn', badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
+  { id: 'twitter', label: 'X', badgeClass: 'bg-slate-600/30 text-slate-200 border-slate-500/40' },
+  { id: 'pinterest', label: 'Pinterest', badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
+  { id: 'whatsapp', label: 'WhatsApp', badgeClass: 'bg-green-500/20 text-green-300 border-green-500/40' },
+];
+
+const NON_PUBLISHING_PLATFORMS = new Set(['gmail', 'google_calendar', 'google_drive']);
+const COMPOSER_DRAFT_KEY = 'pulsesocial_composer_draft';
+
+function defaultScheduledDateTime(): string {
+  const d = new Date();
+  d.setHours(d.getHours() + 2, 0, 0, 0);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function ComposerModal({
   isOpen,
   onClose,
@@ -54,7 +71,9 @@ export function ComposerModal({
   editingPost,
   onUpdatePost,
 }: ComposerModalProps) {
-  const [availableAccounts, setAvailableAccounts] = useState<SocialAccount[]>(initialAccounts);
+  const [availableAccounts, setAvailableAccounts] = useState<SocialAccount[]>(
+    initialAccounts.filter((a) => !NON_PUBLISHING_PLATFORMS.has(String(a.platform).toLowerCase()))
+  );
   const [isLoadingAccounts, setIsLoadingAccounts] = useState<boolean>(true);
   const [selectedAccounts, setSelectedAccounts] = useState<string[]>([]);
   const [content, setContent] = useState('');
@@ -62,11 +81,7 @@ export function ComposerModal({
   const [postType, setPostType] = useState<PostType>('post');
   const [mediaUrls, setMediaUrls] = useState<string[]>([]);
   const [mediaInput, setMediaInput] = useState('');
-  const [scheduledDate, setScheduledDate] = useState(() => {
-    const d = new Date();
-    d.setHours(d.getHours() + 2);
-    return d.toISOString().slice(0, 16);
-  });
+  const [scheduledDate, setScheduledDate] = useState<string>(defaultScheduledDateTime);
   const [activePreviewPlatform, setActivePreviewPlatform] = useState<SocialPlatform>('instagram');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -84,29 +99,16 @@ export function ComposerModal({
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // AI Visuals & Hybrid Flyer Studio States (Architecture 2026 : Fond IA + Typo Dynamique)
+  // Studio Motion Design & Presets Drawer State
   const [aiVisualOpen, setAiVisualOpen] = useState(false);
-  const [aiVisualTab, setAiVisualTab] = useState<'generate' | 'presets'>('generate');
-  const [aiVisualPrompt, setAiVisualPrompt] = useState('');
-  const [aiVisualRatio, setAiVisualRatio] = useState<'1:1' | '16:9' | '9:16' | '4:5' | 'a4'>('1:1');
-  const [aiVisualStyle, setAiVisualStyle] = useState<
-    'photorealistic' | 'cinematic' | 'vibrant' | 'luxury' | 'corporate' | 'minimalist' | 'flyer_promo' | '3d_clay'
-  >('photorealistic');
-  const [aiVisualLoading, setAiVisualLoading] = useState(false);
-  const [generatedVisualPreview, setGeneratedVisualPreview] = useState<string | null>(null);
+  const [aiVisualTab, setAiVisualTab] = useState<'motion' | 'presets'>('motion');
+  const [isExportingPreset, setIsExportingPreset] = useState(false);
 
-  // Dynamic Typography Overlay States (Cost = $0, real-time client side)
-  const [overlayEnabled, setOverlayEnabled] = useState(true);
-  const [overlayHeadline, setOverlayHeadline] = useState('');
-  const [overlaySubtitle, setOverlaySubtitle] = useState('');
-  const [overlayBadge, setOverlayBadge] = useState('');
-  const [overlayCta, setOverlayCta] = useState('');
-  const [overlayPosition, setOverlayPosition] = useState<'bottom' | 'top' | 'glass'>('bottom');
-  const [overlayAccentColor, setOverlayAccentColor] = useState('#F59E0B');
-  const [isExportingFlyer, setIsExportingFlyer] = useState(false);
-
-  // Populate state when editingPost changes
+  // Populate state when editingPost changes or restore draft for new post
   useEffect(() => {
+    if (!isOpen) return;
+    setValidationError(null);
+
     if (editingPost) {
       setContent(editingPost.content || '');
       setFirstComment(editingPost.first_comment || '');
@@ -116,7 +118,10 @@ export function ComposerModal({
         try {
           const d = new Date(editingPost.scheduled_for);
           if (!isNaN(d.getTime())) {
-            setScheduledDate(d.toISOString().slice(0, 16));
+            const pad = (n: number) => String(n).padStart(2, '0');
+            setScheduledDate(
+              `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+            );
           }
         } catch {
           // ignore
@@ -124,251 +129,269 @@ export function ComposerModal({
       }
       if (editingPost.target_accounts && editingPost.target_accounts.length > 0) {
         setSelectedAccounts(editingPost.target_accounts);
+        const firstPlanned = editingPost.target_accounts.find((t) => t.startsWith('platform:'));
+        if (firstPlanned) {
+          setActivePreviewPlatform(firstPlanned.replace('platform:', '') as SocialPlatform);
+        }
       }
     } else {
+      try {
+        const rawDraft = sessionStorage.getItem(COMPOSER_DRAFT_KEY);
+        if (rawDraft) {
+          const draft = JSON.parse(rawDraft);
+          if (typeof draft.content === 'string') setContent(draft.content);
+          if (typeof draft.firstComment === 'string') setFirstComment(draft.firstComment);
+          if (draft.postType) setPostType(draft.postType);
+          if (Array.isArray(draft.mediaUrls)) setMediaUrls(draft.mediaUrls);
+          if (Array.isArray(draft.selectedAccounts) && draft.selectedAccounts.length > 0) {
+            setSelectedAccounts(draft.selectedAccounts);
+          }
+          if (typeof draft.scheduledDate === 'string' && draft.scheduledDate) {
+            setScheduledDate(draft.scheduledDate);
+          }
+          return;
+        }
+      } catch {
+        // ignore draft parse errors
+      }
       setContent('');
       setFirstComment('');
       setPostType('post');
       setMediaUrls([]);
-      const d = new Date();
-      d.setHours(d.getHours() + 2);
-      setScheduledDate(d.toISOString().slice(0, 16));
+      setScheduledDate(defaultScheduledDateTime());
     }
   }, [editingPost, isOpen]);
 
-  // Sync real accounts
+  // Persist draft in sessionStorage across refreshes (for new posts only)
+  useEffect(() => {
+    if (!isOpen || editingPost) return;
+    try {
+      sessionStorage.setItem(
+        COMPOSER_DRAFT_KEY,
+        JSON.stringify({
+          content,
+          firstComment,
+          postType,
+          mediaUrls,
+          selectedAccounts,
+          scheduledDate,
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [isOpen, editingPost, content, firstComment, postType, mediaUrls, selectedAccounts, scheduledDate]);
+
+  // Sync real publishing social accounts (excluding gmail)
   useEffect(() => {
     const loadAccounts = async () => {
       setIsLoadingAccounts(true);
       try {
-        const res = await fetch('/api/social/connect');
+        const res = await fetch('/api/social/connect', { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
-          if (data.accounts && data.accounts.length > 0) {
-            setAvailableAccounts(data.accounts);
-            if (selectedAccounts.length === 0 && !editingPost) {
-              setSelectedAccounts([data.accounts[0].id]);
-              setActivePreviewPlatform(data.accounts[0].platform);
-            }
-            return;
+          const filtered: SocialAccount[] = Array.isArray(data.accounts)
+            ? data.accounts.filter(
+                (a: SocialAccount) => !NON_PUBLISHING_PLATFORMS.has(String(a.platform).toLowerCase())
+              )
+            : [];
+          setAvailableAccounts(filtered);
+          if (filtered.length > 0 && selectedAccounts.length === 0 && !editingPost) {
+            setSelectedAccounts([filtered[0].id]);
+            setActivePreviewPlatform(filtered[0].platform);
           }
+          return;
         }
-      } catch (err) {
+      } catch {
         console.warn('Could not load accounts from /api/social/connect');
       } finally {
         setIsLoadingAccounts(false);
       }
 
-      if (initialAccounts.length > 0 && selectedAccounts.length === 0 && !editingPost) {
-        setAvailableAccounts(initialAccounts);
-        setSelectedAccounts([initialAccounts[0].id]);
-        setActivePreviewPlatform(initialAccounts[0].platform);
+      const fallbackAccs = initialAccounts.filter(
+        (a) => !NON_PUBLISHING_PLATFORMS.has(String(a.platform).toLowerCase())
+      );
+      if (fallbackAccs.length > 0) {
+        setAvailableAccounts(fallbackAccs);
+        if (selectedAccounts.length === 0 && !editingPost) {
+          setSelectedAccounts([fallbackAccs[0].id]);
+          setActivePreviewPlatform(fallbackAccs[0].platform);
+        }
       }
     };
 
     if (isOpen) {
       loadAccounts();
     }
-  }, [isOpen, initialAccounts, editingPost]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, editingPost]);
 
   if (!isOpen) return null;
 
   const toggleAccount = (id: string) => {
     if (validationError) setValidationError(null);
     if (selectedAccounts.includes(id)) {
-      if (selectedAccounts.length > 1) {
-        setSelectedAccounts(selectedAccounts.filter((a) => a !== id));
-      }
+      setSelectedAccounts(selectedAccounts.filter((a) => a !== id));
     } else {
       setSelectedAccounts([...selectedAccounts, id]);
       const acc = availableAccounts.find((a) => a.id === id);
-      if (acc) setActivePreviewPlatform(acc.platform);
+      if (acc) {
+        setActivePreviewPlatform(acc.platform);
+      } else if (id.startsWith('platform:')) {
+        setActivePreviewPlatform(id.replace('platform:', '') as SocialPlatform);
+      }
     }
+  };
+
+  const isPlatformSelected = (platform: SocialPlatform): boolean => {
+    const connectedForPlat = availableAccounts.filter((a) => a.platform === platform);
+    if (connectedForPlat.some((a) => selectedAccounts.includes(a.id))) return true;
+    return selectedAccounts.includes(`platform:${platform}`);
+  };
+
+  const togglePlatformTarget = (platform: SocialPlatform) => {
+    if (validationError) setValidationError(null);
+    setActivePreviewPlatform(platform);
+
+    const connectedForPlat = availableAccounts.filter((a) => a.platform === platform);
+    if (connectedForPlat.length > 0) {
+      const connectedIds = connectedForPlat.map((a) => a.id);
+      const anySelected = connectedIds.some((id) => selectedAccounts.includes(id));
+      if (anySelected) {
+        setSelectedAccounts((prev) => prev.filter((id) => !connectedIds.includes(id)));
+      } else {
+        setSelectedAccounts((prev) => Array.from(new Set([...prev, connectedIds[0]])));
+      }
+      return;
+    }
+
+    const virtualKey = `platform:${platform}`;
+    if (selectedAccounts.includes(virtualKey)) {
+      setSelectedAccounts((prev) => prev.filter((id) => id !== virtualKey));
+    } else {
+      setSelectedAccounts((prev) => [...prev, virtualKey]);
+    }
+  };
+
+  const handleResetDraft = () => {
+    setContent('');
+    setFirstComment('');
+    setPostType('post');
+    setMediaUrls([]);
+    setMediaInput('');
+    setScheduledDate(defaultScheduledDateTime());
+    setValidationError(null);
+    try {
+      sessionStorage.removeItem(COMPOSER_DRAFT_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleApplyOptimalTime = () => {
+    const currentDatePart = scheduledDate.includes('T')
+      ? scheduledDate.split('T')[0]
+      : new Date().toISOString().slice(0, 10);
+    setScheduledDate(`${currentDatePart}T18:30`);
   };
 
   const handleAddMedia = () => {
     const trimmed = mediaInput.trim();
     if (!trimmed) return;
 
-    // Validate safe URL or local upload path (SEC-09)
-    if (trimmed.startsWith('/') || trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    if (trimmed.startsWith('/uploads/') || trimmed.startsWith('/flyers/') || trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
       try {
         if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
           new URL(trimmed);
         }
         setMediaUrls([...mediaUrls, trimmed]);
         setMediaInput('');
-        setAiError(null);
+        setUploadError(null);
       } catch {
-        setAiError('URL média invalide. Veuillez entrer une URL valide commençant par https://');
+        setUploadError('URL média invalide. Veuillez entrer une URL valide commençant par https://');
       }
     } else {
-      setAiError('URL média non autorisée. Utilisez un lien HTTPS ou un fichier uploadé.');
+      setUploadError('URL média non autorisée. Utilisez un lien HTTPS ou importez un fichier.');
     }
   };
 
-  // Local SVG Studio Visual Fallback (always loads offline/online with zero broken external URLs)
-  const generateRealPhotographicVisual = (promptText: string, _ratio: string, _style: string) => {
-    return getLocalFlyerFallback(promptText);
-  };
-
-  // Upload handler for photos and videos (with instantaneous FileReader fallback)
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Upload handler: try /api/upload first, fall back cleanly to FileReader Data URL
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
 
     setIsUploading(true);
     setUploadError(null);
 
-    const loadedUrls: string[] = [];
-    let completed = 0;
-
+    const newUrls: string[] = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        if (event.target?.result) {
-          loadedUrls.push(event.target.result as string);
-        }
-        completed++;
-        if (completed === files.length) {
-          setMediaUrls((prev) => [...prev, ...loadedUrls]);
-          setIsUploading(false);
-          if (fileInputRef.current) fileInputRef.current.value = '';
-        }
-      };
-      reader.onerror = () => {
-        completed++;
-        if (completed === files.length) {
-          if (loadedUrls.length > 0) setMediaUrls((prev) => [...prev, ...loadedUrls]);
-          setIsUploading(false);
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-  };
+      let uploadedUrl: string | null = null;
 
-  // AI Visual Generator handler (Guaranteed to return REAL photorealistic HD visual)
-  const handleGenerateAiVisual = async () => {
-    if (!aiVisualPrompt.trim()) return;
-
-    setAiVisualLoading(true);
-    setGeneratedVisualPreview(null);
-
-    try {
-      const res = await fetch('/api/ai/generate-media', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: aiVisualPrompt,
-          aspectRatio: aiVisualRatio,
-          style: aiVisualStyle,
-          platform: activePreviewPlatform,
-          optimizeWithLLM: true,
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const outputUrl = data.imageUrl || data.url;
-        if (outputUrl) {
-          setGeneratedVisualPreview(outputUrl);
-          if (data.overlayData) {
-            setOverlayHeadline(data.overlayData.headline || '');
-            setOverlaySubtitle(data.overlayData.subtitle || '');
-            setOverlayBadge(data.overlayData.badge || '');
-            setOverlayCta(data.overlayData.cta || '');
-            if (data.overlayData.suggestedLayout) {
-              setOverlayPosition(data.overlayData.suggestedLayout);
-            }
-            if (data.overlayData.accentColor) {
-              setOverlayAccentColor(data.overlayData.accentColor);
-            }
-          }
-          setAiVisualLoading(false);
-          return;
-        }
-      }
-    } catch {
-      // fallback to generated visual
-    }
-
-    // Direct Instantaneous High Definition visual generation
-    const fallbackVisual = generateRealPhotographicVisual(aiVisualPrompt, aiVisualRatio, aiVisualStyle);
-    setGeneratedVisualPreview(fallbackVisual);
-    setAiVisualLoading(false);
-  };
-
-  const handleSelectPreset = (preset: CuratedFlyerPreset) => {
-    setGeneratedVisualPreview(preset.imageUrl);
-    setOverlayHeadline(preset.headline);
-    setOverlaySubtitle(preset.subtitle);
-    setOverlayBadge(preset.badge);
-    setOverlayCta(preset.cta);
-    setOverlayAccentColor(preset.accentColor);
-    setAiVisualRatio(preset.ratio);
-    setOverlayEnabled(true);
-  };
-
-  const handleApplyAiVisual = async () => {
-    if (!generatedVisualPreview) return;
-    setIsExportingFlyer(true);
-
-    try {
-      if (overlayEnabled && (overlayHeadline || overlayBadge || overlaySubtitle || overlayCta)) {
-        const compositeUrl = await renderFlyerCompositeToDataUrl({
-          imageUrl: generatedVisualPreview,
-          headline: overlayHeadline,
-          subtitle: overlaySubtitle,
-          badge: overlayBadge,
-          cta: overlayCta,
-          ratio: aiVisualRatio,
-          position: overlayPosition,
-          accentColor: overlayAccentColor,
+      try {
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          body: formData,
         });
-        setMediaUrls((prev) => [...prev, compositeUrl]);
-      } else {
-        setMediaUrls((prev) => [...prev, generatedVisualPreview]);
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.url) uploadedUrl = data.url;
+        } else if (res.status === 400) {
+          const err = await res.json().catch(() => ({}));
+          setUploadError(err.error || 'Format ou taille de fichier non supporté.');
+          continue;
+        }
+      } catch {
+        // fallback to FileReader
       }
-      setGeneratedVisualPreview(null);
-      setAiVisualOpen(false);
-      setAiVisualPrompt('');
-    } catch {
-      setMediaUrls((prev) => [...prev, generatedVisualPreview]);
-      setGeneratedVisualPreview(null);
-      setAiVisualOpen(false);
-    } finally {
-      setIsExportingFlyer(false);
+
+      if (!uploadedUrl) {
+        uploadedUrl = await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = (ev) => resolve((ev.target?.result as string) || null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(file);
+        });
+      }
+
+      if (uploadedUrl) {
+        newUrls.push(uploadedUrl);
+      }
     }
+
+    if (newUrls.length > 0) {
+      setMediaUrls((prev) => [...prev, ...newUrls]);
+    }
+    setIsUploading(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const handleDownloadFlyerHD = async () => {
-    if (!generatedVisualPreview) return;
-    setIsExportingFlyer(true);
+  const handleSelectPreset = async (preset: CuratedFlyerPreset) => {
+    setIsExportingPreset(true);
     try {
-      const dataUrl = await renderFlyerCompositeToDataUrl({
-        imageUrl: generatedVisualPreview,
-        headline: overlayHeadline,
-        subtitle: overlaySubtitle,
-        badge: overlayBadge,
-        cta: overlayCta,
-        ratio: aiVisualRatio,
-        position: overlayPosition,
-        accentColor: overlayAccentColor,
+      const compositeUrl = await renderFlyerCompositeToDataUrl({
+        imageUrl: preset.imageUrl,
+        headline: preset.headline,
+        subtitle: preset.subtitle,
+        badge: preset.badge,
+        cta: preset.cta,
+        ratio: preset.ratio,
+        position: 'bottom',
+        accentColor: preset.accentColor,
       });
-
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      a.download = `pulsesocial-flyer-${Date.now()}.png`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      setMediaUrls((prev) => [...prev, compositeUrl]);
+      setAiVisualOpen(false);
+    } catch {
+      setMediaUrls((prev) => [...prev, preset.imageUrl]);
+      setAiVisualOpen(false);
     } finally {
-      setIsExportingFlyer(false);
+      setIsExportingPreset(false);
     }
   };
 
-  // AI Caption Generator with Social Selling Hook, Body & CTA
+  // AI Caption Generator
   const handleGenerateAi = async () => {
     if (!aiPrompt.trim()) return;
     setAiLoading(true);
@@ -401,35 +424,32 @@ export function ComposerModal({
         }
       } else {
         const errData = await res.json().catch(() => ({}));
-        setAiError(errData.error || 'Génération indisponible. Veuillez réessayer.');
+        setAiError(errData.error || 'Génération indisponible. Utilisation du modèle local.');
       }
     } catch {
-      setAiError('Erreur de connexion avec le serveur IA.');
-    } finally {
-      setAiLoading(false);
+      setAiError('Connexion IA indisponible. Utilisation du modèle local.');
     }
 
-    // Structured multi-paragraph Social Selling generation
     const isB2B = aiTone === 'b2b_expert';
     const isConversational = aiTone === 'conversational_direct';
-
     const hook = isB2B
       ? `💡 Stratégie & Croissance : Comment optimiser vos résultats sur ${aiPrompt.trim()} ?`
       : isConversational
-      ? `👋 Petite question pour votre activité : Que pensez-vous de ${aiPrompt.trim()} ?`
-      : `🔥 Nouveauté exclusive : Tout ce que vous devez savoir sur ${aiPrompt.trim()} !`;
+        ? `👋 Petite question pour votre activité : Que pensez-vous de ${aiPrompt.trim()} ?`
+        : `🔥 Nouveauté exclusive : Tout ce que vous devez savoir sur ${aiPrompt.trim()} !`;
 
-    const body = `Dans un marché où l'attention client est primordiale, voici 3 leviers immédiatement actionnables :\n\n` +
+    const body =
+      `Dans un marché où l'attention client est primordiale, voici 3 leviers immédiatement actionnables :\n\n` +
       `1️⃣ Un gain de visibilité immédiat sur vos canaux prioritaires.\n` +
       `2️⃣ Une approche relationnelle orientée conversion et confiance.\n` +
       `3️⃣ Une méthodologie reproductible pour fidéliser votre audience.`;
 
     const cta = isB2B
-      ? `👇 Commentez INFOS ou DEVIS ci-dessous pour recevoir notre dossier complet et échanger directement en message privé !`
+      ? `👇 Commentez INFOS ou DEVIS ci-dessous pour recevoir notre dossier complet et échanger en message privé !`
       : `👇 Commentez TARIF ou COMMANDE en commentaire pour recevoir les détails en DM dès maintenant ! 📩`;
 
     const cleanTag = aiPrompt.trim().replace(/[^a-zA-Z0-9]/g, '').slice(0, 15) || 'business';
-    const hashtags = `#${cleanTag} #socialselling #croissance #pulsesocial #entrepreneuriat #cm`;
+    const hashtags = `#${cleanTag} #socialselling #croissance #pulsesocial #cm`;
 
     setContent(`${hook}\n\n${body}\n\n${cta}`);
     setFirstComment(hashtags);
@@ -440,14 +460,6 @@ export function ComposerModal({
   const handlePublishOrSchedule = async (isImmediate: boolean) => {
     setValidationError(null);
 
-    if (availableAccounts.length === 0) {
-      setValidationError(
-        'Aucun compte social connecté. Veuillez connecter au moins un réseau social dans Paramètres avant de publier ou programmer un post.'
-      );
-      leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-
     if (!content.trim()) {
       setValidationError('La légende du post est obligatoire. Veuillez saisir un texte avant de programmer.');
       leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -455,7 +467,14 @@ export function ComposerModal({
     }
 
     if (selectedAccounts.length === 0) {
-      setValidationError('Veuillez sélectionner au moins un réseau social de destination.');
+      setValidationError('Veuillez sélectionner au moins un réseau social cible (ex : Facebook, TikTok, Instagram...).');
+      leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const parsedSchedule = new Date(scheduledDate);
+    if (!isImmediate && isNaN(parsedSchedule.getTime())) {
+      setValidationError('Veuillez choisir une date et une heure de publication valides.');
       leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
@@ -469,7 +488,7 @@ export function ComposerModal({
           post_type: postType,
           media_urls: mediaUrls,
           status: isImmediate ? 'published' : editingPost.status || 'scheduled',
-          scheduled_for: isImmediate ? new Date().toISOString() : new Date(scheduledDate).toISOString(),
+          scheduled_for: isImmediate ? new Date().toISOString() : parsedSchedule.toISOString(),
           published_at: isImmediate ? new Date().toISOString() : editingPost.published_at,
           first_comment: firstComment.trim() ? firstComment.trim() : undefined,
           target_accounts: selectedAccounts,
@@ -490,13 +509,18 @@ export function ComposerModal({
         post_type: postType,
         media_urls: mediaUrls,
         status: isImmediate ? 'published' : 'scheduled',
-        scheduled_for: isImmediate ? new Date().toISOString() : new Date(scheduledDate).toISOString(),
+        scheduled_for: isImmediate ? new Date().toISOString() : parsedSchedule.toISOString(),
         published_at: isImmediate ? new Date().toISOString() : undefined,
         first_comment: firstComment.trim() ? firstComment.trim() : undefined,
         target_accounts: selectedAccounts,
         tags: ['PulseSocial Sync'],
       });
 
+      try {
+        sessionStorage.removeItem(COMPOSER_DRAFT_KEY);
+      } catch {
+        // ignore
+      }
       onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Erreur lors de l’enregistrement de la publication';
@@ -507,14 +531,22 @@ export function ComposerModal({
   };
 
   const isVideoUrl = (url: string) => {
-    return url.endsWith('.mp4') || url.endsWith('.webm') || url.endsWith('.mov') || url.includes('/uploads/video-');
+    return (
+      url.endsWith('.mp4') ||
+      url.endsWith('.webm') ||
+      url.endsWith('.mov') ||
+      url.includes('/uploads/video-') ||
+      url.startsWith('data:video/')
+    );
   };
 
-  // Character limit calculation for X / Twitter
-  const isTwitterSelected = selectedAccounts.some(
-    (id) => availableAccounts.find((a) => a.id === id)?.platform === 'twitter'
-  );
+  const isTwitterSelected = isPlatformSelected('twitter');
   const twitterCharsLeft = 280 - content.length;
+
+  // Match active preview account metadata
+  const previewAccount =
+    availableAccounts.find((a) => a.platform === activePreviewPlatform && selectedAccounts.includes(a.id)) ||
+    availableAccounts.find((a) => a.platform === activePreviewPlatform);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto animate-in fade-in duration-200">
@@ -532,23 +564,36 @@ export function ComposerModal({
               <p className="text-xs text-slate-400">
                 {editingPost
                   ? 'Modifiez le texte, médias, date et réseaux cibles de votre post.'
-                  : 'Créez, importez photos & vidéos, générez des visuels IA et programmez en simultané.'}
+                  : 'Sélectionnez vos réseaux, créez en Motion Design HD et programmez en simultané.'}
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {!editingPost && (
+              <button
+                type="button"
+                onClick={handleResetDraft}
+                title="Réinitialiser le brouillon"
+                className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 flex items-center gap-1 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Réinitialiser</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Modal Body: Split view Editor & Live Device Simulator */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-y-auto">
           {/* LEFT: Composer Controls */}
           <div ref={leftPanelRef} className="lg:col-span-7 p-6 space-y-5 border-r border-slate-800 overflow-y-auto">
-            {/* Inline Strict Validation Alert */}
             {validationError && (
               <div
                 className="p-3.5 rounded-2xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2.5 animate-in fade-in"
@@ -559,25 +604,33 @@ export function ComposerModal({
               </div>
             )}
 
-            {/* Account Selector */}
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-2">
-                1. Sélectionner les réseaux cibles :
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {isLoadingAccounts ? (
-                  <div className="flex items-center gap-2">
-                    <div className="w-32 h-8 rounded-xl bg-slate-800/80 animate-pulse border border-slate-700/50" />
-                    <div className="w-28 h-8 rounded-xl bg-slate-800/80 animate-pulse border border-slate-700/50" />
-                    <div className="w-24 h-8 rounded-xl bg-slate-800/80 animate-pulse border border-slate-700/50" />
-                  </div>
-                ) : availableAccounts.length === 0 ? (
-                  <p className="text-xs text-amber-500 italic">
-                    Aucun réseau connecté. Rendez-vous dans Paramètres &gt; Connexion Automatique.
-                  </p>
-                ) : (
-                  availableAccounts.map((acc) => {
+            {/* 1. Target Networks & Connected Social Accounts */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="block text-xs font-semibold text-slate-200">
+                  1. Sélectionner les réseaux cibles :
+                </label>
+                <Link
+                  href="/settings?tab=oauth"
+                  onClick={onClose}
+                  className="text-[11px] font-semibold text-violet-400 hover:text-violet-300 inline-flex items-center gap-1"
+                >
+                  <Link2 className="w-3 h-3" />
+                  <span>Connecter un compte social →</span>
+                </Link>
+              </div>
+
+              {/* Connected social accounts list (never shows Gmail) */}
+              {isLoadingAccounts ? (
+                <div className="flex items-center gap-2">
+                  <div className="w-32 h-8 rounded-xl bg-slate-800/80 animate-pulse border border-slate-700/50" />
+                  <div className="w-28 h-8 rounded-xl bg-slate-800/80 animate-pulse border border-slate-700/50" />
+                </div>
+              ) : availableAccounts.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {availableAccounts.map((acc) => {
                     const isSelected = selectedAccounts.includes(acc.id);
+                    const platLabel = acc.platform === 'twitter' ? 'X' : acc.platform;
                     return (
                       <button
                         key={acc.id}
@@ -585,27 +638,63 @@ export function ComposerModal({
                         onClick={() => toggleAccount(acc.id)}
                         className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
                           isSelected
-                            ? 'bg-violet-950/60 border-violet-500 text-violet-300 shadow-sm'
-                            : 'bg-slate-800/80 border-slate-700 text-slate-300 opacity-70 hover:opacity-100 hover:bg-slate-800'
+                            ? 'bg-violet-950/70 border-violet-500 text-violet-200 shadow-sm'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-300 opacity-80 hover:opacity-100 hover:bg-slate-800'
                         }`}
                       >
                         <Avatar
                           src={acc.avatar_url}
-                          name={acc.username || acc.account_name}
+                          name={acc.account_name || acc.username}
                           size={16}
                           className="w-4 h-4 rounded-full object-cover shrink-0"
                         />
-                        <span>{acc.username}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-violet-400" />}
+                        <span className="text-[9px] uppercase font-extrabold px-1.5 py-0.5 rounded bg-slate-950/70 text-violet-300 border border-violet-500/30">
+                          {platLabel}
+                        </span>
+                        <span className="truncate max-w-[140px]">
+                          {acc.account_name || acc.username}
+                        </span>
+                        {isSelected && <Check className="w-3.5 h-3.5 text-violet-400 shrink-0" />}
                       </button>
                     );
-                  })
-                )}
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                  Aucun compte OAuth social connecté pour l&apos;instant — sélectionnez ci-dessous les réseaux cibles pour préparer et programmer votre publication :
+                </p>
+              )}
+
+              {/* Direct Platform Target Selector (always interactive for Facebook, TikTok, Instagram, etc.) */}
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {PUBLISHING_PLATFORMS.map((plat) => {
+                  const selected = isPlatformSelected(plat.id);
+                  const hasConnected = availableAccounts.some((a) => a.platform === plat.id);
+                  return (
+                    <button
+                      key={plat.id}
+                      type="button"
+                      data-testid={`target-platform-${plat.id}`}
+                      onClick={() => togglePlatformTarget(plat.id)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${
+                        selected
+                          ? `${plat.badgeClass} ring-1 ring-white/30 shadow-sm`
+                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                      }`}
+                    >
+                      <span>{plat.label}</span>
+                      {!hasConnected && selected && (
+                        <span className="text-[9px] opacity-80">(Planifié)</span>
+                      )}
+                      {selected && <Check className="w-3 h-3" />}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             {/* Post Format Selector */}
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex items-center gap-2 pt-1 flex-wrap">
               <span className="text-xs font-semibold text-slate-300">Format :</span>
               {(['post', 'reel', 'story', 'carousel'] as PostType[]).map((fmt) => (
                 <button
@@ -651,7 +740,7 @@ export function ComposerModal({
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <select
                       value={aiTone}
-                      onChange={(e) => setAiTone(e.target.value as any)}
+                      onChange={(e) => setAiTone(e.target.value as typeof aiTone)}
                       className="px-2.5 py-2 text-xs rounded-xl border border-violet-500/30 bg-slate-950 text-slate-200 focus:outline-none"
                     >
                       <option value="b2b_expert">💼 Professionnel &amp; Expert B2B (LinkedIn)</option>
@@ -695,9 +784,7 @@ export function ComposerModal({
                   Légende du post :
                 </label>
                 {isTwitterSelected && (
-                  <span
-                    className={`font-semibold ${twitterCharsLeft < 0 ? 'text-red-400' : 'text-slate-400'}`}
-                  >
+                  <span className={`font-semibold ${twitterCharsLeft < 0 ? 'text-red-400' : 'text-slate-400'}`}>
                     X : {twitterCharsLeft} car. restants
                   </span>
                 )}
@@ -714,7 +801,7 @@ export function ComposerModal({
               />
             </div>
 
-            {/* First Comment field (for Instagram & LinkedIn) */}
+            {/* First Comment field */}
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1 flex items-center gap-1">
                 <Hash className="w-3.5 h-3.5 text-slate-400" />
@@ -729,19 +816,18 @@ export function ComposerModal({
               />
             </div>
 
-            {/* MEDIA SECTION: Upload, AI Generator, and URL input */}
+            {/* MEDIA SECTION: Upload, Motion Design Studio, and URL input */}
             <div className="space-y-3 pt-1">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5 text-violet-400" />
-                  Médias & Visuels du Post :
+                  Médias &amp; Studio Motion Design :
                 </label>
                 <span className="text-[10px] text-slate-400">
-                  Images (JPG, PNG, WEBP) ou Vidéos (MP4, WebM)
+                  PNG, JPG, WebP, MP4, WebM
                 </span>
               </div>
 
-              {/* Action Buttons: File Upload & AI Generation */}
               <div className="flex flex-wrap gap-2">
                 <input
                   type="file"
@@ -756,7 +842,7 @@ export function ComposerModal({
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={isUploading}
-                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-md shadow-violet-600/20 transition-all cursor-pointer active:scale-98 disabled:opacity-50"
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-md shadow-violet-600/20 transition-all cursor-pointer disabled:opacity-50"
                 >
                   {isUploading ? (
                     <>
@@ -774,14 +860,13 @@ export function ComposerModal({
                 <button
                   type="button"
                   onClick={() => setAiVisualOpen(!aiVisualOpen)}
-                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white text-xs font-bold shadow-md shadow-pink-600/20 transition-all cursor-pointer active:scale-98"
+                  className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 hover:from-pink-500 hover:to-purple-500 text-white text-xs font-bold shadow-md shadow-pink-600/20 transition-all cursor-pointer"
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Générer Image IA HD</span>
+                  <Film className="w-3.5 h-3.5" />
+                  <span>{aiVisualOpen ? 'Fermer Studio Motion IA' : 'Studio Motion Design & IA'}</span>
                 </button>
               </div>
 
-              {/* Upload error feedback */}
               {uploadError && (
                 <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
@@ -789,395 +874,100 @@ export function ComposerModal({
                 </div>
               )}
 
-              {/* AI VISUAL & HYBRID FLYER GENERATION DRAWER */}
+              {/* STUDIO MOTION DESIGN & CURATED PRESETS DRAWER */}
               {aiVisualOpen && (
-                <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 via-indigo-950/70 to-purple-950/50 border border-indigo-500/30 space-y-3.5 animate-in fade-in shadow-2xl text-white">
-                  {/* Studio Header */}
-                  <div className="flex items-center justify-between pb-2 border-b border-white/10">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-pink-500 to-indigo-500 flex items-center justify-center shadow-md">
-                        <Sparkles className="w-4 h-4 text-white" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                          Studio d&apos;Affiches &amp; Flyers Hybride HD
-                          <span className="text-[9px] uppercase px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                            Économie -80% API
-                          </span>
-                        </h4>
-                        <p className="text-[10px] text-slate-400">Fond IA (FLUX/Nano) + Typographie vectorielle modifiable sans frais</p>
-                      </div>
-                    </div>
+                <div className="space-y-3 animate-in fade-in">
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
                     <button
                       type="button"
-                      onClick={() => setAiVisualOpen(false)}
-                      className="text-slate-400 hover:text-white text-xs px-2 py-1 rounded-lg hover:bg-white/10 transition-colors"
-                    >
-                      Fermer
-                    </button>
-                  </div>
-
-                  {/* Mode Tabs: AI Generation vs Curated Presets ($0) */}
-                  <div className="flex items-center gap-1 p-1 rounded-xl bg-black/40 border border-white/10">
-                    <button
-                      type="button"
-                      onClick={() => setAiVisualTab('generate')}
-                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
-                        aiVisualTab === 'generate'
-                          ? 'bg-indigo-600 text-white shadow-md'
-                          : 'text-slate-400 hover:text-slate-200'
+                      onClick={() => setAiVisualTab('motion')}
+                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                        aiVisualTab === 'motion'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-400 hover:text-white'
                       }`}
                     >
-                      <Wand2 className="w-3.5 h-3.5" />
-                      <span>Génération IA (Prompt + Negative Space)</span>
+                      <Film className="w-3.5 h-3.5" />
+                      <span>Motion Design &amp; API Sur Mesure</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setAiVisualTab('presets')}
-                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+                      className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
                         aiVisualTab === 'presets'
-                          ? 'bg-purple-600 text-white shadow-md'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-purple-600 text-white'
+                          : 'text-slate-400 hover:text-white'
                       }`}
                     >
                       <Layers className="w-3.5 h-3.5" />
-                      <span>Modèles Prêts &amp; Gratuits (0$)</span>
+                      <span>Modèles Flyer Prêts (0$)</span>
                     </button>
                   </div>
 
-                  {/* Tab 1: AI Prompt Input */}
-                  {aiVisualTab === 'generate' && (
-                    <div className="space-y-3">
-                      <input
-                        type="text"
-                        value={aiVisualPrompt}
-                        onChange={(e) => setAiVisualPrompt(e.target.value)}
-                        placeholder="Décrivez votre visuel (ex: Burger gourmet royal avec frites maison pour restaurant à Abidjan)..."
-                        className="w-full px-3 py-2 text-xs rounded-xl border border-indigo-500/40 bg-slate-950 text-white placeholder-slate-500 focus:outline-none focus:border-indigo-400"
-                      />
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-400 mb-1">
-                            Format &amp; Ratio :
-                          </label>
-                          <select
-                            value={aiVisualRatio}
-                            onChange={(e) => setAiVisualRatio(e.target.value as any)}
-                            className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-white/10 bg-slate-900 text-slate-200"
+                  {aiVisualTab === 'motion' ? (
+                    <MotionStudioPanel
+                      compact
+                      platform={activePreviewPlatform}
+                      initialPrompt={content.slice(0, 140)}
+                      onClose={() => setAiVisualOpen(false)}
+                      onAttachMedia={(url, meta) => {
+                        setMediaUrls((prev) => [...prev, url]);
+                        if (meta?.isVideo && postType === 'post') {
+                          setPostType('reel');
+                        }
+                        setAiVisualOpen(false);
+                      }}
+                    />
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+                      <p className="text-[11px] text-slate-300 font-semibold">
+                        Cliquez sur un modèle pour l&apos;ajouter directement au post :
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+                        {CURATED_FLYER_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            disabled={isExportingPreset}
+                            onClick={() => handleSelectPreset(preset)}
+                            className="group text-left p-2 rounded-xl bg-slate-900 border border-white/10 hover:border-indigo-400 transition-all cursor-pointer disabled:opacity-50"
                           >
-                            <option value="1:1">1:1 - Carré (Feed Instagram / Facebook)</option>
-                            <option value="4:5">4:5 - Portrait (Optimal Feed Instagram)</option>
-                            <option value="9:16">9:16 - Vertical (Story / TikTok / Reels)</option>
-                            <option value="16:9">16:9 - Paysage (LinkedIn / X / Bannière)</option>
-                            <option value="a4">A4 - Affiche &amp; Flyer Print / HD</option>
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-400 mb-1">
-                            Style artistique :
-                          </label>
-                          <select
-                            value={aiVisualStyle}
-                            onChange={(e) => setAiVisualStyle(e.target.value as any)}
-                            className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-white/10 bg-slate-900 text-slate-200"
-                          >
-                            <option value="photorealistic">Photo Réaliste Publicitaire 8K</option>
-                            <option value="cinematic">Cinématique &amp; Lumineux</option>
-                            <option value="luxury">Luxe &amp; Épuré</option>
-                            <option value="vibrant">Vibrant &amp; Coloré</option>
-                            <option value="corporate">Corporate &amp; B2B</option>
-                            <option value="flyer_promo">Affiche Promo &amp; Social Selling</option>
-                            <option value="3d_clay">3D Claymorphism Stylisé</option>
-                            <option value="minimalist">Minimaliste Studio</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleGenerateAiVisual}
-                        disabled={aiVisualLoading || !aiVisualPrompt.trim()}
-                        className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:from-indigo-500 hover:to-pink-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 cursor-pointer"
-                      >
-                        {aiVisualLoading ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Optimisation Gemini &amp; Génération du Fond HD...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Wand2 className="w-3.5 h-3.5" />
-                            <span>Générer le Fond IA avec Espace Typographique</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Tab 2: Curated Zero-Cost Presets */}
-                  {aiVisualTab === 'presets' && (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
-                      {CURATED_FLYER_PRESETS.map((preset) => (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => handleSelectPreset(preset)}
-                          className="group text-left p-2 rounded-xl bg-slate-950/80 border border-white/10 hover:border-indigo-400 transition-all cursor-pointer relative overflow-hidden"
-                        >
-                          <div className="w-full h-16 rounded-lg overflow-hidden mb-1.5 relative">
-                            <img
-                              src={preset.imageUrl}
-                              alt={preset.title}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                            />
-                            <span
-                              className="absolute top-1 left-1 px-1.5 py-0.5 rounded text-[8px] font-bold text-white shadow"
-                              style={{ backgroundColor: preset.accentColor }}
-                            >
-                              {preset.badge}
-                            </span>
-                          </div>
-                          <p className="text-[10px] font-bold text-white truncate">{preset.title}</p>
-                          <p className="text-[9px] text-slate-400 truncate">{preset.category}</p>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Generated Visual + Dynamic Typography Overlay Live Studio */}
-                  {generatedVisualPreview && (
-                    <div className="pt-3 border-t border-white/10 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-emerald-400 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Visuel prêt pour habillage typographique
-                        </span>
-                        <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-300 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={overlayEnabled}
-                            onChange={(e) => setOverlayEnabled(e.target.checked)}
-                            className="rounded border-slate-700 text-indigo-600 focus:ring-0"
-                          />
-                          <span>Superposer le texte (Flyer)</span>
-                        </label>
-                      </div>
-
-                      {/* Interactive Live Composite Preview */}
-                      <div className="relative w-full rounded-2xl overflow-hidden border border-indigo-500/40 bg-black flex items-center justify-center shadow-inner group">
-                        <img
-                          src={generatedVisualPreview}
-                          alt="Fond IA"
-                          className="w-full max-h-56 object-cover"
-                          onError={(e) => {
-                            const target = e.currentTarget;
-                            const fallbackSrc = getLocalFlyerFallback(aiVisualPrompt);
-                            if (!target.src.endsWith(fallbackSrc)) {
-                              target.src = fallbackSrc;
-                            }
-                          }}
-                        />
-
-                        {/* Live CSS Typography Overlay (Matches Canvas Render exactly) */}
-                        {overlayEnabled && (overlayHeadline || overlayBadge || overlaySubtitle || overlayCta) && (
-                          <div
-                            className={`absolute inset-0 flex flex-col justify-end p-4 transition-all pointer-events-none ${
-                              overlayPosition === 'top'
-                                ? 'bg-gradient-to-b from-black/90 via-black/50 to-transparent justify-start'
-                                : overlayPosition === 'glass'
-                                ? 'bg-black/30 items-center justify-center p-3'
-                                : 'bg-gradient-to-t from-black/95 via-black/60 to-transparent justify-end'
-                            }`}
-                          >
-                            <div
-                              className={
-                                overlayPosition === 'glass'
-                                  ? 'p-3 rounded-2xl bg-slate-900/85 backdrop-blur-md border border-white/20 w-full space-y-1 text-center'
-                                  : 'space-y-1'
-                              }
-                            >
-                              {overlayBadge && (
-                                <span
-                                  className="inline-block px-2.5 py-0.5 rounded-md text-[9px] font-black uppercase text-white shadow-sm"
-                                  style={{ backgroundColor: overlayAccentColor }}
-                                >
-                                  {overlayBadge}
-                                </span>
-                              )}
-                              {overlayHeadline && (
-                                <h3 className="text-xs sm:text-sm font-black text-white tracking-tight leading-tight drop-shadow-md">
-                                  {overlayHeadline}
-                                </h3>
-                              )}
-                              {overlaySubtitle && (
-                                <p className="text-[10px] text-slate-200 font-medium drop-shadow-sm">
-                                  {overlaySubtitle}
-                                </p>
-                              )}
-                              {overlayCta && (
-                                <p
-                                  className="text-[10px] font-bold drop-shadow-sm pt-0.5"
-                                  style={{ color: overlayAccentColor }}
-                                >
-                                  👉 {overlayCta}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Real-time Typography Overlay Editor (0$ API cost) */}
-                      {overlayEnabled && (
-                        <div className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-2 text-xs">
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                            <Type className="w-3.5 h-3.5 text-indigo-400" />
-                            Personnalisation instantanée des textes (0$ par retouche)
-                          </p>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-[9px] font-semibold text-slate-400 mb-0.5">
-                                Badge Prix / Promo :
-                              </label>
-                              <input
-                                type="text"
-                                value={overlayBadge}
-                                onChange={(e) => setOverlayBadge(e.target.value)}
-                                placeholder="Ex: 6 500 FCFA, -20%"
-                                className="w-full px-2 py-1 text-xs rounded-lg border border-white/10 bg-slate-900 text-white focus:outline-none focus:border-indigo-400"
+                            <div className="w-full h-16 rounded-lg overflow-hidden mb-1.5 relative">
+                              <img
+                                src={preset.imageUrl}
+                                alt={preset.title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                               />
-                            </div>
-
-                            <div>
-                              <label className="block text-[9px] font-semibold text-slate-400 mb-0.5">
-                                Contact / Action :
-                              </label>
-                              <input
-                                type="text"
-                                value={overlayCta}
-                                onChange={(e) => setOverlayCta(e.target.value)}
-                                placeholder="Ex: WhatsApp: +225 07 00 00 00"
-                                className="w-full px-2 py-1 text-xs rounded-lg border border-white/10 bg-slate-900 text-white focus:outline-none focus:border-indigo-400"
-                              />
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="block text-[9px] font-semibold text-slate-400 mb-0.5">
-                              Titre d&apos;Accroche (Headline) :
-                            </label>
-                            <input
-                              type="text"
-                              value={overlayHeadline}
-                              onChange={(e) => setOverlayHeadline(e.target.value)}
-                              placeholder="Ex: Menu Royal & Frites Maison"
-                              className="w-full px-2 py-1 text-xs rounded-lg border border-white/10 bg-slate-900 text-white focus:outline-none focus:border-indigo-400"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[9px] font-semibold text-slate-400 mb-0.5">
-                              Sous-titre / Détails de l&apos;offre :
-                            </label>
-                            <input
-                              type="text"
-                              value={overlaySubtitle}
-                              onChange={(e) => setOverlaySubtitle(e.target.value)}
-                              placeholder="Ex: Saveurs authentiques • Ingrédients frais du jour"
-                              className="w-full px-2 py-1 text-xs rounded-lg border border-white/10 bg-slate-900 text-white focus:outline-none focus:border-indigo-400"
-                            />
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-2 pt-1">
-                            <div>
-                              <label className="block text-[9px] font-semibold text-slate-400 mb-0.5">
-                                Style d&apos;habillage :
-                              </label>
-                              <select
-                                value={overlayPosition}
-                                onChange={(e) => setOverlayPosition(e.target.value as any)}
-                                className="w-full px-2 py-1 text-xs rounded-lg border border-white/10 bg-slate-900 text-slate-200"
+                              <span
+                                className="absolute top-1 left-1 px-1.5 py-0.5 rounded text-[8px] font-bold text-white shadow"
+                                style={{ backgroundColor: preset.accentColor }}
                               >
-                                <option value="bottom">Bandeau Bas (Dégradé Sombre)</option>
-                                <option value="top">Bandeau Haut (En-tête)</option>
-                                <option value="glass">Cartouche Flottant (Glassmorphism)</option>
-                              </select>
+                                {preset.badge}
+                              </span>
                             </div>
-
-                            <div>
-                              <label className="block text-[9px] font-semibold text-slate-400 mb-0.5">
-                                Couleur d&apos;accent :
-                              </label>
-                              <div className="flex items-center gap-1.5 pt-1">
-                                {['#F59E0B', '#EC4899', '#6366F1', '#10B981', '#EF4444'].map((col) => (
-                                  <button
-                                    key={col}
-                                    type="button"
-                                    onClick={() => setOverlayAccentColor(col)}
-                                    className={`w-5 h-5 rounded-full border transition-transform ${
-                                      overlayAccentColor === col ? 'scale-125 border-white ring-2 ring-indigo-500' : 'border-transparent'
-                                    }`}
-                                    style={{ backgroundColor: col }}
-                                  />
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Final Action Buttons */}
-                      <div className="flex gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={handleApplyAiVisual}
-                          disabled={isExportingFlyer}
-                          className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/30 cursor-pointer"
-                        >
-                          {isExportingFlyer ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Fusion Canvas HD...</span>
-                            </>
-                          ) : (
-                            <>
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Ajouter ce Flyer au Post</span>
-                            </>
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={handleDownloadFlyerHD}
-                          disabled={isExportingFlyer}
-                          className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
-                          title="Télécharger l'affiche haute résolution prête pour impression ou WhatsApp"
-                        >
-                          <Download className="w-3.5 h-3.5 text-indigo-400" />
-                          <span>Télécharger HD</span>
-                        </button>
+                            <p className="text-[10px] font-bold text-white truncate">{preset.title}</p>
+                            <p className="text-[9px] text-slate-400 truncate">{preset.category}</p>
+                          </button>
+                        ))}
                       </div>
                     </div>
                   )}
                 </div>
               )}
 
-              {/* URL fallback input */}
+              {/* URL input */}
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={mediaInput}
                   onChange={(e) => setMediaInput(e.target.value)}
-                  placeholder="Ou collez directement l'URL d'une image/vidéo externe..."
-                  className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/50 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500/20"
+                  placeholder="Ou collez directement l'URL HTTPS d'une image/vidéo..."
+                  className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-700 bg-slate-800/50 text-white focus:outline-none focus:ring-2 focus:ring-violet-500/20"
                 />
                 <button
                   type="button"
                   onClick={handleAddMedia}
-                  className="px-3 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-xs font-semibold text-slate-800 dark:text-white transition-colors cursor-pointer"
+                  className="px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-xs font-semibold text-white transition-colors cursor-pointer"
                 >
                   Ajouter
                 </button>
@@ -1213,63 +1003,94 @@ export function ComposerModal({
             </div>
 
             {/* Date & Time Picker */}
-            <div className="pt-2 border-t border-slate-800 flex items-center gap-3">
-              <Calendar className="w-4 h-4 text-violet-400 shrink-0" />
-              <div className="flex-1">
-                <label className="block text-[11px] font-semibold text-slate-400 mb-0.5">
-                  Date et heure de publication :
-                </label>
-                <input
-                  type="datetime-local"
-                  value={scheduledDate}
-                  onChange={(e) => setScheduledDate(e.target.value)}
-                  className="px-3 py-1.5 text-xs rounded-xl border border-slate-800 bg-slate-950 text-white focus:outline-none focus:border-violet-500"
-                />
+            <div className="pt-2 border-t border-slate-800 flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-3">
+                <Calendar className="w-4 h-4 text-violet-400 shrink-0" />
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-400 mb-0.5">
+                    Date et heure de publication :
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={scheduledDate}
+                    onChange={(e) => setScheduledDate(e.target.value)}
+                    className="px-3 py-1.5 text-xs rounded-xl border border-slate-800 bg-slate-950 text-white focus:outline-none focus:border-violet-500"
+                  />
+                </div>
               </div>
-              <div className="text-right">
-                <span className="text-[10px] text-emerald-400 font-medium block">
-                  ⚡ Heure optimale détectée
+              <button
+                type="button"
+                onClick={handleApplyOptimalTime}
+                className="text-right px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors cursor-pointer"
+                title="Appliquer l'heure optimale 18:30"
+              >
+                <span className="text-[10px] text-emerald-400 font-bold block">
+                  ⚡ Appliquer heure optimale
                 </span>
-                <span className="text-[10px] text-slate-400">18:30 (Pic d&apos;audience)</span>
-              </div>
+                <span className="text-[10px] text-slate-300">18:30 (Pic d&apos;audience)</span>
+              </button>
             </div>
           </div>
 
           {/* RIGHT: Live Platform Preview Simulator */}
           <div className="lg:col-span-5 p-6 bg-slate-950/60 flex flex-col items-center overflow-y-auto border-l border-slate-800/60">
-            {/* Preview Platform Switcher */}
-            <div className="flex items-center gap-1.5 p-1 bg-slate-900 border border-slate-800 rounded-2xl mb-4 shadow-sm flex-wrap justify-center">
+            <div className="flex items-center gap-1.5 p-1 bg-slate-900 border border-slate-800 rounded-2xl mb-3 shadow-sm flex-wrap justify-center">
               {(['instagram', 'linkedin', 'twitter', 'tiktok', 'facebook', 'pinterest'] as SocialPlatform[]).map(
-                (p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setActivePreviewPlatform(p)}
-                    className={`px-2.5 py-1 rounded-xl text-xs font-semibold capitalize transition-all cursor-pointer ${
-                      activePreviewPlatform === p
-                        ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {p === 'twitter' ? 'X' : p}
-                  </button>
-                )
+                (p) => {
+                  const targeted = isPlatformSelected(p);
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setActivePreviewPlatform(p)}
+                      className={`px-2.5 py-1 rounded-xl text-xs font-semibold capitalize transition-all cursor-pointer flex items-center gap-1 ${
+                        activePreviewPlatform === p
+                          ? 'bg-violet-600 text-white shadow-md shadow-violet-600/30'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <span>{p === 'twitter' ? 'X' : p}</span>
+                      {targeted && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                    </button>
+                  );
+                }
               )}
             </div>
 
-            {/* Pixel-perfect Preview component */}
+            <div className="mb-3">
+              <button
+                type="button"
+                onClick={() => togglePlatformTarget(activePreviewPlatform)}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  isPlatformSelected(activePreviewPlatform)
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:border-violet-500'
+                }`}
+              >
+                {isPlatformSelected(activePreviewPlatform) ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Réseau ciblé ({activePreviewPlatform === 'twitter' ? 'X' : activePreviewPlatform})</span>
+                  </>
+                ) : (
+                  <span>+ Cibler {activePreviewPlatform === 'twitter' ? 'X' : activePreviewPlatform} pour ce post</span>
+                )}
+              </button>
+            </div>
+
             <PlatformPreview
               platform={activePreviewPlatform}
               content={content}
               mediaUrls={mediaUrls}
               firstComment={firstComment}
-              accountName="PulseSocial Pro"
-              username="@pulsesocial.app"
+              accountName={previewAccount?.account_name || 'PulseSocial Studio'}
+              username={previewAccount?.username || '@pulsesocial.app'}
+              avatarUrl={previewAccount?.avatar_url}
             />
           </div>
         </div>
 
-        {/* Footer validation banner (always visible next to action buttons) */}
+        {/* Footer validation banner */}
         {validationError && (
           <div
             role="alert"
@@ -1281,7 +1102,7 @@ export function ComposerModal({
             </div>
             {availableAccounts.length === 0 && (
               <Link
-                href="/settings"
+                href="/settings?tab=oauth"
                 onClick={onClose}
                 className="px-3 py-1.5 rounded-lg bg-white text-rose-900 font-bold text-[11px] hover:bg-rose-50 transition-colors shrink-0"
               >
@@ -1329,8 +1150,8 @@ export function ComposerModal({
                 {isSubmitting
                   ? 'Enregistrement en cours...'
                   : editingPost
-                  ? 'Enregistrer les modifications'
-                  : 'Programmer le Post'}
+                    ? 'Enregistrer les modifications'
+                    : 'Programmer le Post'}
               </span>
             </button>
           </div>

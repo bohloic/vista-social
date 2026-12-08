@@ -3,6 +3,7 @@ import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, requireWorkspaceRole, handleApiError } from '@/lib/security/guards';
 import { getRoleCapabilities } from '@/lib/permissions';
 import { getPlanConfig, getWorkspaceUsageAndPlan, normalizePlanId } from '@/lib/plans';
+import { PayerProfileCandidate, resolvePaymentPayer } from '@/lib/payment-payer';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -52,7 +53,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const [{ workspaceName, plan, planConfig, usage }, subRes, txRes] = await Promise.all([
+    const [{ workspaceName, plan, planConfig, usage }, subRes, txRes, wsProfilesRes] = await Promise.all([
       getWorkspaceUsageAndPlan({ supabase, workspaceId }),
       supabase
         .from('subscriptions')
@@ -63,11 +64,62 @@ export async function GET(req: NextRequest) {
         .maybeSingle(),
       supabase
         .from('mobile_money_transactions')
-        .select('id, provider, currency, amount, plan, status, transaction_ref, created_at, verified_at')
+        .select('id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, metadata, created_at, verified_at')
         .eq('workspace_id', workspaceId)
         .order('created_at', { ascending: false })
         .limit(15),
+      supabase
+        .from('user_profiles')
+        .select('id, full_name, email, role')
+        .eq('workspace_id', workspaceId)
+        .limit(20),
     ]);
+
+    let rawTransactions = (txRes.data || []) as Array<Record<string, any>>;
+    if (txRes.error) {
+      const fallbackTxRes = await supabase
+        .from('mobile_money_transactions')
+        .select('id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, created_at, verified_at')
+        .eq('workspace_id', workspaceId)
+        .order('created_at', { ascending: false })
+        .limit(15);
+      rawTransactions = (fallbackTxRes.data || []) as Array<Record<string, any>>;
+    }
+
+    const wsProfiles = (wsProfilesRes.data || []) as PayerProfileCandidate[];
+    const profileById = new Map<string, PayerProfileCandidate>();
+    for (const p of wsProfiles) {
+      if (p.id) profileById.set(p.id, p);
+    }
+    const workspaceOwner =
+      wsProfiles.find((p) => p.role === 'admin' || p.role === 'super_admin') || wsProfiles[0] || null;
+
+    const enrichedTransactions = rawTransactions.map((tx) => {
+      const payer = resolvePaymentPayer({
+        tx: {
+          user_id: tx.user_id || null,
+          phone_number: tx.phone_number || null,
+          metadata: (tx.metadata as Record<string, unknown> | null) || null,
+        },
+        profileById,
+        workspaceOwner,
+      });
+      return {
+        id: tx.id,
+        provider: tx.provider,
+        currency: tx.currency,
+        amount: tx.amount,
+        plan: tx.plan,
+        status: tx.status,
+        transaction_ref: tx.transaction_ref,
+        created_at: tx.created_at,
+        verified_at: tx.verified_at,
+        payer_name: payer.payer_name,
+        payer_email: payer.payer_email,
+        payer_phone: payer.payer_phone,
+        payer_source: payer.payer_source,
+      };
+    });
 
     const subscription = subRes.data || null;
     const isExpired = Boolean(
@@ -88,7 +140,7 @@ export async function GET(req: NextRequest) {
       planConfig: getPlanConfig(effectivePlan),
       subscription: subscription ? { ...subscription, isExpired } : null,
       usage,
-      transactions: txRes.data || [],
+      transactions: enrichedTransactions,
       isLifetimeFree: Boolean(user.isLifetimeFree || user.role === 'super_admin'),
       canManageBilling,
     });

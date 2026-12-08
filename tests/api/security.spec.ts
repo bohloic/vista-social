@@ -719,7 +719,7 @@ test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admi
   );
 });
 
-test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Default signup is client (upgraded to admin on paid SasPay), Dialogue Vocal replaces Tester micro, Super-Admin supports DELETE & Dashboard uses live DB stats', async () => {
+test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free plan + admin workflow owner (client promoted on paid SasPay), Dialogue Vocal replaces Tester micro, Super-Admin supports DELETE & Dashboard uses live DB stats', async () => {
   const fs = await import('node:fs');
   const verifyEmailSrc = fs.readFileSync('src/app/api/auth/verify-email/route.ts', 'utf-8');
   const oauthUserSrc = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
@@ -731,9 +731,15 @@ test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Default signup is clie
   const dashboardSrc = fs.readFileSync('src/app/page.tsx', 'utf-8');
   const settingsSrc = fs.readFileSync('src/app/settings/page.tsx', 'utf-8');
 
-  // 1. Default new user role is client on signup/OAuth, promoted to admin on paid SasPay subscription
-  assert.ok(verifyEmailSrc.includes("role: 'client'"), 'Email registration must assign client role by default');
-  assert.ok(oauthUserSrc.includes("isAdmin ? 'super_admin' : 'client'"), 'OAuth registration must assign client role by default');
+  // 1. Self-signup outside invitations creates a Free plan workspace owned as admin (with client->admin upgrade preserved on paid SasPay)
+  assert.ok(
+    verifyEmailSrc.includes("plan: 'free'") && verifyEmailSrc.includes("role: 'admin'"),
+    'Email registration must assign free plan + admin workspace ownership by default'
+  );
+  assert.ok(
+    oauthUserSrc.includes("isAdmin ? 'super_admin' : 'admin'") && oauthUserSrc.includes("isAdmin ? 'agency' : 'free'"),
+    'OAuth registration must assign free plan + admin workspace ownership by default'
+  );
   assert.ok(plansSrc.includes(".eq('role', 'client')") && plansSrc.includes("role: 'admin'"), 'Paid subscription must auto-promote client to admin');
 
   // 2. Super-Admin DELETE endpoint & no cross-tenant auto-attach in /api/auth/me

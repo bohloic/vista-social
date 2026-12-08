@@ -6,6 +6,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { LegalModal } from '@/components/LegalModals';
 import { getRoleCapabilities, normalizeRole, ROLE_LABELS, UserRole } from '@/lib/permissions';
 import { BillingCurrency, PAID_PLANS, PLAN_CATALOG, PlanId } from '@/lib/plans';
+import { buildUrlWithParams, useUrlSyncedTab } from '@/lib/usePersistentState';
 import {
   CreditCard,
   CheckCircle2,
@@ -49,6 +50,10 @@ interface TransactionItem {
   transaction_ref: string;
   created_at: string;
   verified_at?: string;
+  payer_name?: string;
+  payer_email?: string;
+  payer_phone?: string;
+  payer_source?: string;
 }
 
 const PROVIDERS = [
@@ -59,8 +64,15 @@ const PROVIDERS = [
   { id: 'card', name: 'Carte Bancaire', icon: '💳', code: 'ALL', hint: 'Visa / Mastercard' },
 ];
 
+const CURRENCY_OPTIONS = ['XOF', 'EUR', 'USD'] as const;
+
 export default function BillingPage() {
-  const [currency, setCurrency] = useState<BillingCurrency>('XOF');
+  const [currency, setCurrency] = useUrlSyncedTab<BillingCurrency>({
+    paramName: 'currency',
+    allowed: CURRENCY_OPTIONS,
+    defaultValue: 'XOF',
+    storageKey: 'pulsesocial_billing_currency',
+  });
   const [selectedPlan, setSelectedPlan] = useState<string>('pro');
   const [selectedProvider, setSelectedProvider] = useState<string>('wave');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -144,20 +156,50 @@ export default function BillingPage() {
           message: `Paiement confirmé via SasPay (${amount ? `${Number(amount).toLocaleString('fr-FR')} ${cur || 'XOF'}` : 'Validé'}) ! Votre formule ${planLabel} est maintenant active${ref ? ` (Réf : ${ref})` : ''}.`,
         });
         setPendingRef(null);
-        window.history.replaceState({}, '', '/billing');
+        window.history.replaceState(
+          {},
+          '',
+          buildUrlWithParams(`${window.location.pathname}${window.location.search}`, {
+            payment: null,
+            plan: null,
+            ref: null,
+            amount: null,
+            reason: null,
+          })
+        );
       } else if (paymentStatus === 'pending') {
         setPendingRef(ref || null);
         setPageBanner({
           type: 'pending',
           message: `Paiement SasPay en attente de confirmation opérateur${ref ? ` (Réf : ${ref})` : ''}. Cliquez sur « Vérifier maintenant » une fois votre code validé.`,
         });
-        window.history.replaceState({}, '', '/billing');
+        window.history.replaceState(
+          {},
+          '',
+          buildUrlWithParams(`${window.location.pathname}${window.location.search}`, {
+            payment: null,
+            plan: null,
+            ref: null,
+            amount: null,
+            reason: null,
+          })
+        );
       } else if (paymentStatus === 'failed') {
         setPageBanner({
           type: 'error',
           message: `Le paiement SasPay n'a pas été confirmé (${reason || 'annulé ou refusé'}). Aucun montant n'a été facturé sur votre abonnement.`,
         });
-        window.history.replaceState({}, '', '/billing');
+        window.history.replaceState(
+          {},
+          '',
+          buildUrlWithParams(`${window.location.pathname}${window.location.search}`, {
+            payment: null,
+            plan: null,
+            ref: null,
+            amount: null,
+            reason: null,
+          })
+        );
       }
     }
 
@@ -620,6 +662,7 @@ export default function BillingPage() {
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500">
                   <th className="py-2 pr-4 font-semibold">Référence</th>
+                  <th className="py-2 pr-4 font-semibold">Payé par</th>
                   <th className="py-2 pr-4 font-semibold">Formule</th>
                   <th className="py-2 pr-4 font-semibold">Moyen</th>
                   <th className="py-2 pr-4 font-semibold">Montant</th>
@@ -631,6 +674,14 @@ export default function BillingPage() {
                 {transactions.map((tx) => (
                   <tr key={tx.id}>
                     <td className="py-2.5 pr-4 font-mono text-[11px] text-slate-700">{tx.transaction_ref}</td>
+                    <td className="py-2.5 pr-4">
+                      <p className="font-semibold text-slate-900">{tx.payer_name || 'Titulaire Workspace'}</p>
+                      {(tx.payer_email || tx.payer_phone) && (
+                        <p className="text-[10px] text-slate-500">
+                          {[tx.payer_email, tx.payer_phone].filter(Boolean).join(' • ')}
+                        </p>
+                      )}
+                    </td>
                     <td className="py-2.5 pr-4 font-bold uppercase text-[#1E1B4B]">{tx.plan}</td>
                     <td className="py-2.5 pr-4 text-slate-600">{tx.provider}</td>
                     <td className="py-2.5 pr-4 font-semibold text-slate-800">

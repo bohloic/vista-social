@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { ListeningMention } from '@/lib/types';
 import { FormattedDate } from '@/components/FormattedDate';
+import { useUrlSyncedTab } from '@/lib/usePersistentState';
 import {
   Radio,
   Search,
@@ -21,12 +22,19 @@ import {
   Trash2,
 } from 'lucide-react';
 
+const SENTIMENT_FILTERS = ['all', 'positive', 'neutral', 'negative'] as const;
+
 export default function ListeningPage() {
   const [mentions, setMentions] = useState<ListeningMention[]>([]);
   const [monitoredKeywords, setMonitoredKeywords] = useState<string[]>([]);
   const [workspaceName, setWorkspaceName] = useState<string>('Mon Entreprise');
   const [activeQuery, setActiveQuery] = useState<string>('all');
-  const [sentimentFilter, setSentimentFilter] = useState<string>('all');
+  const [sentimentFilter, setSentimentFilter] = useUrlSyncedTab<'all' | 'positive' | 'neutral' | 'negative'>({
+    paramName: 'sentiment',
+    allowed: SENTIMENT_FILTERS,
+    defaultValue: 'all',
+    storageKey: 'pulsesocial_listening_sentiment',
+  });
   const [modalOpen, setModalOpen] = useState(false);
   const [queryInput, setQueryInput] = useState('');
   const [platformInput, setPlatformInput] = useState<'twitter' | 'instagram' | 'linkedin' | 'tiktok'>('twitter');

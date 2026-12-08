@@ -44,15 +44,16 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     limits: {
       socialAccounts: 1,
       pulsePages: 1,
-      teamMembers: 1,
+      teamMembers: 3,
       monthlyPosts: 10,
       monthlyAiCredits: 15,
     },
     features: [
-      '1 compte social connecté',
+      '1 compte social connecté & workflow complet',
+      'Création de workspace & équipe (jusqu’à 3 membres)',
       '10 publications programmées / mois',
       '1 Pulse Page (Link-in-bio)',
-      '15 générations IA Gemini 3.5 Flash Lite / mois',
+      '15 générations IA & Motion Design / mois',
     ],
     popular: false,
   },
@@ -69,7 +70,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     limits: {
       socialAccounts: 3,
       pulsePages: 2,
-      teamMembers: 2,
+      teamMembers: 5,
       monthlyPosts: 60,
       monthlyAiCredits: 50,
     },
@@ -95,7 +96,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     limits: {
       socialAccounts: 10,
       pulsePages: null,
-      teamMembers: 5,
+      teamMembers: 10,
       monthlyPosts: null,
       monthlyAiCredits: null,
     },
@@ -354,7 +355,7 @@ export async function recordSubscriptionPayment(params: {
 
   const { data: existingTx } = await supabase
     .from('mobile_money_transactions')
-    .select('id, status')
+    .select('id, status, user_id')
     .eq('transaction_ref', reference)
     .maybeSingle();
 
@@ -370,20 +371,39 @@ export async function recordSubscriptionPayment(params: {
     ? provider
     : 'card';
   const nowIso = new Date().toISOString();
+  const isPayerUuid =
+    typeof payerUserId === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(payerUserId);
+  const payerMetadata = {
+    ...(customerName ? { payer_name: customerName } : {}),
+    ...(customerEmail ? { payer_email: customerEmail } : {}),
+    ...(phoneNumber ? { payer_phone: phoneNumber } : {}),
+    plan: effectivePlan,
+    provider: validProvider,
+  };
 
   if (existingTx) {
-    await supabase
+    const baseUpdate: Record<string, unknown> = {
+      status: 'successful',
+      provider: validProvider,
+      provider_ref: providerRef || `SASPAY-${reference}`,
+      verified_at: nowIso,
+      ...(isPayerUuid && !existingTx.user_id ? { user_id: payerUserId } : {}),
+    };
+    const { error: updErr } = await supabase
       .from('mobile_money_transactions')
-      .update({
-        status: 'successful',
-        provider: validProvider,
-        provider_ref: providerRef || `SASPAY-${reference}`,
-        verified_at: nowIso,
-      })
+      .update({ ...baseUpdate, metadata: payerMetadata })
       .eq('id', existingTx.id);
+    if (updErr) {
+      await supabase
+        .from('mobile_money_transactions')
+        .update(baseUpdate)
+        .eq('id', existingTx.id);
+    }
   } else {
-    await supabase.from('mobile_money_transactions').insert({
+    const baseInsert: Record<string, unknown> = {
       workspace_id: workspaceId,
+      ...(isPayerUuid ? { user_id: payerUserId } : {}),
       provider: validProvider,
       phone_number: phoneNumber || '+2250700000000',
       country_code: 'CI',
@@ -394,7 +414,13 @@ export async function recordSubscriptionPayment(params: {
       transaction_ref: reference,
       provider_ref: providerRef || `SASPAY-${reference}`,
       verified_at: nowIso,
-    });
+    };
+    const { error: insErr } = await supabase
+      .from('mobile_money_transactions')
+      .insert({ ...baseInsert, metadata: payerMetadata });
+    if (insErr) {
+      await supabase.from('mobile_money_transactions').insert(baseInsert);
+    }
   }
 
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
