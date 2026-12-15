@@ -13,7 +13,9 @@ import {
   buildPublishPayloadText,
   partitionTargetAccounts,
   buildPublishExecutionReport,
+  reconcilePostTargets,
 } from '../lib/social-publish-helpers.ts';
+import { deduplicateComposioAccounts } from '../lib/composio.ts';
 import {
   buildDeterministicMotionBlueprint,
   computeBackgroundMotionTransform,
@@ -226,4 +228,48 @@ test('6. Post Update Payload Cleaning (Anti-422) & Social Publisher Guardrails',
   assert.equal(unlinkedReport.attempted, 0);
   assert.equal(unlinkedReport.publishedCount, 0);
   assert.deepEqual(unlinkedReport.unlinkedPlatforms, ['linkedin']);
+});
+
+test('7. Composio deduplication prevents UUID churn & reconcilePostTargets heals orphaned UUIDs', () => {
+  const deduped = deduplicateComposioAccounts(
+    [
+      { id: 'ca_new_1', platform: 'linkedin', username: 'konanboh99@gmail.com', accountName: 'Emmanuel Kouassi', status: 'ACTIVE' },
+      { id: 'ca_canonical', platform: 'linkedin', username: '@KonanBoh99@gmail.com', accountName: 'Emmanuel Kouassi', status: 'ACTIVE' },
+    ],
+    new Set(['ca_canonical'])
+  );
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].id, 'ca_canonical');
+
+  const workspaceAccounts = [
+    { id: 'a381072b-a6b3-4997-bdae-9000d852119a', platform: 'linkedin', account_name: 'Emmanuel Kouassi', is_connected: true },
+    { id: '99999999-9999-4999-8999-999999999999', platform: 'gmail', account_name: 'Gmail', is_connected: true },
+  ];
+
+  // Valid UUID + virtual disconnected platform preserved, Gmail excluded
+  const mixed = reconcilePostTargets({
+    rawTargets: ['a381072b-a6b3-4997-bdae-9000d852119a', 'platform:tiktok', 'platform:gmail'],
+    workspaceAccounts,
+  });
+  assert.deepEqual(mixed.targetAccounts, ['a381072b-a6b3-4997-bdae-9000d852119a', 'platform:tiktok']);
+  assert.deepEqual(mixed.targetPlatforms, ['linkedin', 'tiktok']);
+  assert.equal(mixed.resolvedSnapshots.length, 1);
+
+  // Orphaned UUID resolved via targetPlatforms
+  const viaPlatform = reconcilePostTargets({
+    rawTargets: ['de022b04-b7cb-4c24-97a0-a02196b9b16d'],
+    targetPlatforms: ['linkedin'],
+    workspaceAccounts,
+  });
+  assert.deepEqual(viaPlatform.targetAccounts, ['a381072b-a6b3-4997-bdae-9000d852119a']);
+  assert.deepEqual(viaPlatform.targetPlatforms, ['linkedin']);
+
+  // Legacy orphaned UUID with empty targetPlatforms auto-heals to workspace publishing accounts (ignoring gmail)
+  const legacyHealed = reconcilePostTargets({
+    rawTargets: ['de022b04-b7cb-4c24-97a0-a02196b9b16d', '367488b4-5ca2-49e7-a0eb-0f29501dfddb'],
+    workspaceAccounts,
+  });
+  assert.deepEqual(legacyHealed.targetAccounts, ['a381072b-a6b3-4997-bdae-9000d852119a']);
+  assert.deepEqual(legacyHealed.targetPlatforms, ['linkedin']);
+  assert.equal(legacyHealed.resolvedSnapshots[0].account_name, 'Emmanuel Kouassi');
 });

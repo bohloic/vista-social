@@ -7,6 +7,7 @@ import { checkWorkspaceQuota } from '@/lib/plans';
 import { requireFeatureEntitlement } from '@/lib/entitlements';
 import {
   isComposioConfigured,
+  normalizeSocialHandle,
   revokeComposioConnectedAccount,
   syncComposioAccountsToSupabase,
 } from '@/lib/composio';
@@ -88,39 +89,52 @@ export async function GET(req: NextRequest) {
     }
 
     // [C4 Fix]: Strictly omit access_token, refresh_token from select query
+    // Sort oldest-first so canonical UUIDs referenced by post_targets never rotate
     const { data: rawAccounts, error } = await supabase
       .from('social_accounts')
       .select('id, workspace_id, platform, platform_account_id, account_name, username, avatar_url, is_connected, status, followers_count, metadata, created_at, updated_at')
       .eq('workspace_id', targetWsId)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: true });
 
     if (error || !rawAccounts) {
       return NextResponse.json({ accounts: [] });
     }
 
-    // Deduplicate accounts by (platform, normalized_username)
-    const seen = new Set<string>();
+    // Deduplicate accounts by (platform, normalized_username) while preserving canonical UUIDs
+    const canonicalByKey = new Map<string, string>();
     const deduplicatedAccounts: any[] = [];
-    const duplicateIdsToDelete: string[] = [];
+    const duplicateReassigns: Array<{ duplicateId: string; canonicalId: string }> = [];
 
     for (const acc of rawAccounts) {
-      const normalizedHandle = (acc.username || '').toLowerCase().trim().replace(/^@/, '');
+      const normalizedHandle = normalizeSocialHandle(acc.username || acc.account_name) || acc.id;
       const key = `${acc.platform}::${normalizedHandle}`;
+      const existingCanonicalId = canonicalByKey.get(key);
 
-      if (seen.has(key)) {
-        duplicateIdsToDelete.push(acc.id);
+      if (existingCanonicalId) {
+        duplicateReassigns.push({ duplicateId: acc.id, canonicalId: existingCanonicalId });
       } else {
-        seen.add(key);
+        canonicalByKey.set(key, acc.id);
         deduplicatedAccounts.push(acc);
       }
     }
 
-    // Clean up duplicate entries if any exist
-    if (duplicateIdsToDelete.length > 0) {
+    // Re-point any post_targets rows to the canonical UUID BEFORE deleting duplicate social_accounts rows
+    if (duplicateReassigns.length > 0) {
+      for (const item of duplicateReassigns) {
+        try {
+          await supabase
+            .from('post_targets')
+            .update({ social_account_id: item.canonicalId })
+            .eq('social_account_id', item.duplicateId);
+        } catch {
+          // non-blocking
+        }
+      }
       await supabase
         .from('social_accounts')
         .delete()
-        .in('id', duplicateIdsToDelete);
+        .eq('workspace_id', targetWsId)
+        .in('id', duplicateReassigns.map((d) => d.duplicateId));
     }
 
     return NextResponse.json({ accounts: deduplicatedAccounts });

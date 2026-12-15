@@ -78,6 +78,8 @@ export interface Post {
   notes?: string;
   first_comment?: string;
   target_accounts: string[]; // social_account ids
+  target_platforms?: string[];
+  target_snapshots?: Array<{ id: string; platform: string; account_name: string }>;
   created_at: string;
 }
 

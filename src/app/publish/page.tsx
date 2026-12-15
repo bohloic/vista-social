@@ -394,8 +394,8 @@ export default function PublishPage() {
   const fetchPostsAndAccounts = async () => {
     try {
       const [postsRes, accsRes] = await Promise.all([
-        fetch('/api/posts'),
-        fetch('/api/social/connect'),
+        fetch('/api/posts', { cache: 'no-store' }),
+        fetch('/api/social/connect', { cache: 'no-store' }),
       ]);
 
       if (postsRes.ok) {
@@ -712,6 +712,8 @@ export default function PublishPage() {
     if (plat === 'all') return true;
     const targets = post.target_accounts || [];
     if (targets.includes(`platform:${plat}`)) return true;
+    if (post.target_platforms?.includes(plat)) return true;
+    if (post.target_snapshots?.some((s) => s.platform === plat)) return true;
     const matchingAccounts = accounts.filter((a) => targets.includes(a.id));
     return matchingAccounts.some((a) => a.platform === plat);
   };
@@ -1012,7 +1014,29 @@ export default function PublishPage() {
                               {plat === 'twitter' ? 'X' : plat} (Planifié)
                             </span>
                           ))}
-                          {targetAccs.length === 0 && plannedPlatforms.length === 0 && (
+                          {targetAccs.length === 0 &&
+                            plannedPlatforms.length === 0 &&
+                            (post.target_snapshots && post.target_snapshots.length > 0
+                              ? post.target_snapshots.map((snap) => (
+                                  <span
+                                    key={`snap-${snap.id}`}
+                                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase border ${getPlatformPillClass(snap.platform)}`}
+                                  >
+                                    {snap.platform === 'twitter' ? 'X' : snap.platform} • {snap.account_name}
+                                  </span>
+                                ))
+                              : (post.target_platforms || []).map((plat) => (
+                                  <span
+                                    key={`plat-${plat}`}
+                                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase border ${getPlatformPillClass(plat)}`}
+                                  >
+                                    {plat === 'twitter' ? 'X' : plat}
+                                  </span>
+                                )))}
+                          {targetAccs.length === 0 &&
+                            plannedPlatforms.length === 0 &&
+                            (!post.target_snapshots || post.target_snapshots.length === 0) &&
+                            (!post.target_platforms || post.target_platforms.length === 0) && (
                             <button
                               type="button"
                               onClick={() => openEditModal(post)}

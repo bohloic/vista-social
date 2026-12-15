@@ -976,6 +976,39 @@ export async function enrichComposioAccountProfile(
   return acc;
 }
 
+export function normalizeSocialHandle(value?: string | null): string {
+  return String(value || '')
+    .toLowerCase()
+    .trim()
+    .replace(/^@+/, '');
+}
+
+export function deduplicateComposioAccounts<
+  T extends { id: string; platform: string; username?: string; accountName?: string; status?: string },
+>(accounts: T[], preferredPlatformAccountIds?: Set<string>): T[] {
+  const chosenByKey = new Map<string, T>();
+
+  for (const acc of accounts) {
+    const plat = String(acc.platform || '').toLowerCase().trim();
+    const handle = normalizeSocialHandle(acc.username || acc.accountName) || acc.id;
+    const key = `${plat}::${handle}`;
+    const existing = chosenByKey.get(key);
+
+    if (!existing) {
+      chosenByKey.set(key, acc);
+      continue;
+    }
+
+    const accPreferred = Boolean(preferredPlatformAccountIds?.has(acc.id));
+    const existingPreferred = Boolean(preferredPlatformAccountIds?.has(existing.id));
+    if (accPreferred && !existingPreferred) {
+      chosenByKey.set(key, acc);
+    }
+  }
+
+  return Array.from(chosenByKey.values());
+}
+
 export async function syncComposioAccountsToSupabase(params: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: any;
@@ -1015,18 +1048,46 @@ export async function syncComposioAccountsToSupabase(params: {
 
   const nowIso = new Date().toISOString();
 
-  for (const acc of activeAccounts) {
-    if (acc.status !== 'ACTIVE') continue;
+  // Fetch existing workspace accounts oldest-first so canonical UUIDs are preserved permanently
+  const { data: existingRows } = await params.supabase
+    .from('social_accounts')
+    .select('id, platform, platform_account_id, username, account_name')
+    .eq('workspace_id', params.workspaceId)
+    .order('created_at', { ascending: true });
 
+  const existingList = (existingRows || []) as Array<{
+    id: string;
+    platform: string;
+    platform_account_id?: string | null;
+    username?: string | null;
+    account_name?: string | null;
+  }>;
+
+  const preferredPlatformIds = new Set<string>(
+    existingList.map((r) => String(r.platform_account_id || '')).filter(Boolean)
+  );
+  const canonicalAccounts = deduplicateComposioAccounts(
+    activeAccounts.filter((a) => a.status === 'ACTIVE'),
+    preferredPlatformIds
+  );
+
+  for (const acc of canonicalAccounts) {
     try {
       const encryptedToken = params.encryptTokenFn(`composio:${acc.id}`);
-      const { data: existing } = await params.supabase
-        .from('social_accounts')
-        .select('id')
-        .eq('workspace_id', params.workspaceId)
-        .eq('platform', acc.platform)
-        .eq('platform_account_id', acc.id)
-        .maybeSingle();
+      const normalizedHandle = normalizeSocialHandle(acc.username || acc.accountName);
+
+      // 1. Exact platform + platform_account_id match; 2. Same platform + normalized handle match (prevents UUID churn)
+      const existing =
+        existingList.find(
+          (r) => r.platform === acc.platform && r.platform_account_id === acc.id
+        ) ||
+        (normalizedHandle
+          ? existingList.find(
+              (r) =>
+                r.platform === acc.platform &&
+                normalizeSocialHandle(r.username || r.account_name) === normalizedHandle
+            )
+          : undefined);
 
       const metadata = {
         connected_via: 'composio_v3',
@@ -1041,6 +1102,7 @@ export async function syncComposioAccountsToSupabase(params: {
         await params.supabase
           .from('social_accounts')
           .update({
+            platform_account_id: acc.id,
             account_name: acc.accountName.slice(0, 120),
             username: acc.username.slice(0, 120),
             ...(acc.avatarUrl ? { avatar_url: acc.avatarUrl } : {}),
@@ -1053,19 +1115,27 @@ export async function syncComposioAccountsToSupabase(params: {
           })
           .eq('id', existing.id);
       } else {
-        await params.supabase.from('social_accounts').insert({
-          workspace_id: params.workspaceId,
-          platform: acc.platform,
-          platform_account_id: acc.id,
-          account_name: acc.accountName.slice(0, 120),
-          username: acc.username.slice(0, 120),
-          avatar_url: acc.avatarUrl || '/flyers/tech-saas.svg',
-          access_token: encryptedToken,
-          is_connected: true,
-          status: 'active',
-          followers_count: typeof acc.followersCount === 'number' ? acc.followersCount : 0,
-          metadata,
-        });
+        const { data: insertedRow } = await params.supabase
+          .from('social_accounts')
+          .insert({
+            workspace_id: params.workspaceId,
+            platform: acc.platform,
+            platform_account_id: acc.id,
+            account_name: acc.accountName.slice(0, 120),
+            username: acc.username.slice(0, 120),
+            avatar_url: acc.avatarUrl || '/flyers/tech-saas.svg',
+            access_token: encryptedToken,
+            is_connected: true,
+            status: 'active',
+            followers_count: typeof acc.followersCount === 'number' ? acc.followersCount : 0,
+            metadata,
+          })
+          .select('id, platform, platform_account_id, username, account_name')
+          .maybeSingle();
+
+        if (insertedRow) {
+          existingList.push(insertedRow);
+        }
       }
     } catch {
       // non-blocking per account sync

@@ -159,6 +159,17 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
                     ...targetAccounts.map((a) => ({ key: a.id, plat: a.platform, title: a.account_name })),
                     ...plannedPlatforms.map((p) => ({ key: `pl-${p}`, plat: p, title: p })),
                   ];
+                  if (badgePlatforms.length === 0) {
+                    if (post.target_snapshots && post.target_snapshots.length > 0) {
+                      for (const s of post.target_snapshots) {
+                        badgePlatforms.push({ key: `snap-${s.id}`, plat: s.platform, title: s.account_name });
+                      }
+                    } else if (post.target_platforms && post.target_platforms.length > 0) {
+                      for (const p of post.target_platforms) {
+                        badgePlatforms.push({ key: `tp-${p}`, plat: p, title: p });
+                      }
+                    }
+                  }
 
                   return (
                     <div

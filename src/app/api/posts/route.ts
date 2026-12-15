@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireUser, requireWorkspaceRole, requireWorkspaceRoleOrOwner, handleApiError, ApiError } from '@/lib/security/guards';
 import { checkRateLimit } from '@/lib/security/rate-limit';
 import { postCreateSchema, postUpdateSchema } from '@/lib/post-validation';
+import { reconcilePostTargets, type WorkspaceAccountSummary } from '@/lib/social-publish-helpers';
 import { publishPostToSocialAccounts, PublishExecutionReport } from '@/lib/social-publisher';
 import { checkWorkspaceQuota } from '@/lib/plans';
 import { Post } from '@/lib/types';
@@ -109,36 +110,50 @@ export async function GET(req: NextRequest) {
       throw new ApiError(500, 'DATABASE_ERROR', 'Impossible de récupérer les posts');
     }
 
-    // Also load relational post_targets so legacy posts retain their target_accounts
+    // Load relational post_targets and current workspace social_accounts to resolve/reconcile targets reliably
     const postIds = (posts || []).map((p: any) => p.id).filter(Boolean);
     const relationalTargetsByPost = new Map<string, string[]>();
-    if (postIds.length > 0) {
-      try {
-        const { data: ptRows } = await supabase
-          .from('post_targets')
-          .select('post_id, social_account_id')
-          .in('post_id', postIds);
-        for (const row of ptRows || []) {
-          if (row?.post_id && row?.social_account_id) {
-            const list = relationalTargetsByPost.get(row.post_id) || [];
-            if (!list.includes(row.social_account_id)) {
-              list.push(row.social_account_id);
-            }
-            relationalTargetsByPost.set(row.post_id, list);
-          }
+    const [ptRes, wsAccRes] = await Promise.all([
+      postIds.length > 0
+        ? supabase.from('post_targets').select('post_id, social_account_id').in('post_id', postIds)
+        : Promise.resolve({ data: [] as any[] }),
+      supabase
+        .from('social_accounts')
+        .select('id, platform, account_name, is_connected')
+        .eq('workspace_id', workspaceId),
+    ]);
+
+    for (const row of ptRes.data || []) {
+      if (row?.post_id && row?.social_account_id) {
+        const list = relationalTargetsByPost.get(row.post_id) || [];
+        if (!list.includes(row.social_account_id)) {
+          list.push(row.social_account_id);
         }
-      } catch {
-        // non-blocking
+        relationalTargetsByPost.set(row.post_id, list);
       }
     }
+
+    const workspaceAccounts = (wsAccRes.data || []) as WorkspaceAccountSummary[];
 
     const formattedPosts: Post[] = (posts || []).map((p: any) => {
       const ccTargets = Array.isArray(p.channel_customizations?.target_accounts)
         ? p.channel_customizations.target_accounts
         : [];
+      const ccPlatforms = Array.isArray(p.channel_customizations?.target_platforms)
+        ? p.channel_customizations.target_platforms
+        : [];
+      const ccSnapshots = Array.isArray(p.channel_customizations?.target_snapshots)
+        ? p.channel_customizations.target_snapshots
+        : [];
       const relTargets = relationalTargetsByPost.get(p.id) || [];
       const rawTargets = Array.isArray(p.target_accounts) ? p.target_accounts : [];
       const mergedTargets = Array.from(new Set([...rawTargets, ...ccTargets, ...relTargets]));
+
+      const reconciled = reconcilePostTargets({
+        rawTargets: mergedTargets,
+        targetPlatforms: ccPlatforms,
+        workspaceAccounts,
+      });
 
       return {
         id: p.id,
@@ -153,7 +168,10 @@ export async function GET(req: NextRequest) {
         error_message: p.error_message || undefined,
         tags: p.tags || [],
         first_comment: p.first_comment || undefined,
-        target_accounts: mergedTargets,
+        target_accounts: reconciled.targetAccounts,
+        target_platforms: reconciled.targetPlatforms,
+        target_snapshots:
+          reconciled.resolvedSnapshots.length > 0 ? reconciled.resolvedSnapshots : ccSnapshots,
         created_at: p.created_at,
       };
     });
@@ -237,6 +255,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ post: fallbackPost }, { status: 201 });
     }
 
+    // Load workspace accounts to reconcile & persist canonical target_accounts, target_platforms, and target_snapshots
+    const { data: wsAccountsRaw } = await supabase
+      .from('social_accounts')
+      .select('id, platform, account_name, is_connected')
+      .eq('workspace_id', validated.workspace_id);
+    const workspaceAccounts = (wsAccountsRaw || []) as WorkspaceAccountSummary[];
+    const reconciled = reconcilePostTargets({
+      rawTargets: validated.target_accounts,
+      workspaceAccounts,
+    });
+    const effectivePostTargets =
+      reconciled.targetAccounts.length > 0 ? reconciled.targetAccounts : validated.target_accounts;
+
     // Execute real social publishing immediately when status === 'published'
     let publishReport: PublishExecutionReport | null = null;
     if (validated.status === 'published') {
@@ -247,7 +278,8 @@ export async function POST(req: NextRequest) {
         content: validated.content,
         firstComment: validated.first_comment,
         mediaUrls: validated.media_urls,
-        targetAccountIds: validated.target_accounts,
+        targetAccountIds: effectivePostTargets,
+        targetPlatforms: reconciled.targetPlatforms,
       });
     }
 
@@ -269,7 +301,11 @@ export async function POST(req: NextRequest) {
         ...(outcome.errorMessage ? { error_message: outcome.errorMessage } : {}),
         first_comment: validated.first_comment || null,
         tags: validated.tags || [],
-        channel_customizations: { target_accounts: validated.target_accounts },
+        channel_customizations: {
+          target_accounts: effectivePostTargets,
+          target_platforms: reconciled.targetPlatforms,
+          target_snapshots: reconciled.resolvedSnapshots,
+        },
       })
       .select(
         'id, workspace_id, author_name, content, post_type, media_urls, status, scheduled_for, published_at, error_message, tags, first_comment, channel_customizations, created_at'
@@ -280,7 +316,7 @@ export async function POST(req: NextRequest) {
       throw new ApiError(500, 'POST_CREATION_FAILED', 'Échec de création du post en base de données');
     }
 
-    const uuidTargets = validated.target_accounts.filter((id) => UUID_REGEX.test(id));
+    const uuidTargets = effectivePostTargets.filter((id) => UUID_REGEX.test(id));
     if (uuidTargets.length > 0) {
       try {
         await supabase.from('post_targets').insert(
@@ -315,7 +351,9 @@ export async function POST(req: NextRequest) {
       error_message: inserted.error_message || undefined,
       tags: inserted.tags || [],
       first_comment: inserted.first_comment || undefined,
-      target_accounts: validated.target_accounts,
+      target_accounts: effectivePostTargets,
+      target_platforms: reconciled.targetPlatforms,
+      target_snapshots: reconciled.resolvedSnapshots,
       created_at: inserted.created_at,
     };
 
@@ -382,18 +420,32 @@ export async function PUT(req: NextRequest) {
     });
 
     // Resolve complete target_accounts list (explicit > channel_customizations > post_targets)
-    let effectiveTargets = nextTargets;
-    if (!effectiveTargets) {
-      const existingCc = Array.isArray((existingPost as any)?.channel_customizations?.target_accounts)
-        ? ((existingPost as any).channel_customizations.target_accounts as string[])
-        : [];
-      const { data: ptRows } = await supabase
-        .from('post_targets')
-        .select('social_account_id')
-        .eq('post_id', id);
-      const relIds = (ptRows || []).map((r: any) => r.social_account_id).filter(Boolean);
-      effectiveTargets = Array.from(new Set([...existingCc, ...relIds]));
-    }
+    const existingCcTargets = Array.isArray((existingPost as any)?.channel_customizations?.target_accounts)
+      ? ((existingPost as any).channel_customizations.target_accounts as string[])
+      : [];
+    const existingCcPlatforms = Array.isArray((existingPost as any)?.channel_customizations?.target_platforms)
+      ? ((existingPost as any).channel_customizations.target_platforms as string[])
+      : [];
+
+    const [{ data: ptRows }, { data: wsAccountsRaw }] = await Promise.all([
+      supabase.from('post_targets').select('social_account_id').eq('post_id', id),
+      supabase
+        .from('social_accounts')
+        .select('id, platform, account_name, is_connected')
+        .eq('workspace_id', existingPost.workspace_id),
+    ]);
+
+    const relIds = (ptRows || []).map((r: any) => r.social_account_id).filter(Boolean);
+    const rawTargetsForReconcile = nextTargets
+      ? nextTargets
+      : Array.from(new Set([...existingCcTargets, ...relIds]));
+    const reconciled = reconcilePostTargets({
+      rawTargets: rawTargetsForReconcile,
+      targetPlatforms: nextTargets ? [] : existingCcPlatforms,
+      workspaceAccounts: (wsAccountsRaw || []) as WorkspaceAccountSummary[],
+    });
+    const effectiveTargets =
+      reconciled.targetAccounts.length > 0 ? reconciled.targetAccounts : rawTargetsForReconcile;
 
     // Execute real social publishing if transitioning/publishing now
     let publishReport: PublishExecutionReport | null = null;
@@ -406,13 +458,19 @@ export async function PUT(req: NextRequest) {
         firstComment:
           otherUpdates.first_comment !== undefined ? otherUpdates.first_comment : existingPost.first_comment,
         mediaUrls: otherUpdates.media_urls ?? (existingPost.media_urls || []),
-        targetAccountIds: effectiveTargets || [],
+        targetAccountIds: effectiveTargets,
+        targetPlatforms: reconciled.targetPlatforms,
       });
     }
 
     const outcome = otherUpdates.status
       ? resolvePostExecutionOutcome(otherUpdates.status, publishReport)
       : null;
+
+    const shouldUpdateCustomizations =
+      Boolean(nextTargets) ||
+      effectiveTargets.join(',') !== existingCcTargets.join(',') ||
+      reconciled.targetPlatforms.length > 0;
 
     const updatePayload: Record<string, unknown> = {
       ...otherUpdates,
@@ -423,7 +481,15 @@ export async function PUT(req: NextRequest) {
             error_message: outcome.errorMessage,
           }
         : {}),
-      ...(nextTargets ? { channel_customizations: { target_accounts: nextTargets } } : {}),
+      ...(shouldUpdateCustomizations
+        ? {
+            channel_customizations: {
+              target_accounts: effectiveTargets,
+              target_platforms: reconciled.targetPlatforms,
+              target_snapshots: reconciled.resolvedSnapshots,
+            },
+          }
+        : {}),
       updated_at: new Date().toISOString(),
     };
 
@@ -440,8 +506,8 @@ export async function PUT(req: NextRequest) {
       throw new ApiError(500, 'POST_UPDATE_FAILED', 'Impossible de mettre à jour la publication');
     }
 
-    if (nextTargets || publishReport) {
-      const uuidTargets = (effectiveTargets || []).filter((t) => UUID_REGEX.test(t));
+    if (nextTargets || publishReport || shouldUpdateCustomizations) {
+      const uuidTargets = effectiveTargets.filter((t) => UUID_REGEX.test(t));
       if (uuidTargets.length > 0) {
         try {
           await supabase.from('post_targets').delete().eq('post_id', id);
@@ -468,6 +534,12 @@ export async function PUT(req: NextRequest) {
     const updatedCcTargets = Array.isArray((updated as any)?.channel_customizations?.target_accounts)
       ? (updated as any).channel_customizations.target_accounts
       : [];
+    const updatedCcPlatforms = Array.isArray((updated as any)?.channel_customizations?.target_platforms)
+      ? (updated as any).channel_customizations.target_platforms
+      : reconciled.targetPlatforms;
+    const updatedCcSnapshots = Array.isArray((updated as any)?.channel_customizations?.target_snapshots)
+      ? (updated as any).channel_customizations.target_snapshots
+      : reconciled.resolvedSnapshots;
 
     return NextResponse.json({
       post: {
@@ -475,7 +547,9 @@ export async function PUT(req: NextRequest) {
         published_at: updated.published_at || undefined,
         error_message: updated.error_message || undefined,
         first_comment: updated.first_comment || undefined,
-        target_accounts: effectiveTargets && effectiveTargets.length > 0 ? effectiveTargets : updatedCcTargets,
+        target_accounts: effectiveTargets.length > 0 ? effectiveTargets : updatedCcTargets,
+        target_platforms: updatedCcPlatforms,
+        target_snapshots: updatedCcSnapshots,
       },
       publishReport,
       publishFailed: outcome?.finalStatus === 'failed',

@@ -132,7 +132,12 @@ export function ComposerModal({
         const firstPlanned = editingPost.target_accounts.find((t) => t.startsWith('platform:'));
         if (firstPlanned) {
           setActivePreviewPlatform(firstPlanned.replace('platform:', '') as SocialPlatform);
+        } else if (editingPost.target_platforms && editingPost.target_platforms.length > 0) {
+          setActivePreviewPlatform(editingPost.target_platforms[0] as SocialPlatform);
         }
+      } else if (editingPost.target_platforms && editingPost.target_platforms.length > 0) {
+        setSelectedAccounts(editingPost.target_platforms.map((p) => `platform:${p}`));
+        setActivePreviewPlatform(editingPost.target_platforms[0] as SocialPlatform);
       } else {
         setSelectedAccounts([]);
       }
@@ -198,10 +203,45 @@ export function ComposerModal({
               )
             : [];
           setAvailableAccounts(filtered);
-          if (filtered.length > 0 && selectedAccounts.length === 0 && !editingPost) {
-            setSelectedAccounts([filtered[0].id]);
-            setActivePreviewPlatform(filtered[0].platform);
-          }
+          const connectedIds = new Set(filtered.map((a) => a.id));
+          setSelectedAccounts((prev) => {
+            const nextSet = new Set<string>();
+            let changed = false;
+
+            for (const item of prev) {
+              if (item.startsWith('platform:')) {
+                const plat = item.slice('platform:'.length);
+                const matchingAcc = filtered.find((a) => a.platform === plat);
+                if (matchingAcc) {
+                  nextSet.add(matchingAcc.id);
+                  changed = true;
+                } else {
+                  nextSet.add(item);
+                }
+              } else if (connectedIds.has(item)) {
+                nextSet.add(item);
+              } else {
+                // Stale/deleted UUID from sessionStorage draft or legacy post
+                changed = true;
+              }
+            }
+
+            if (nextSet.size === 0 && editingPost?.target_platforms?.length) {
+              for (const plat of editingPost.target_platforms) {
+                const matchingAcc = filtered.find((a) => a.platform === plat);
+                nextSet.add(matchingAcc ? matchingAcc.id : `platform:${plat}`);
+              }
+              changed = true;
+            }
+
+            if (nextSet.size === 0 && !editingPost && filtered.length > 0) {
+              nextSet.add(filtered[0].id);
+              setActivePreviewPlatform(filtered[0].platform);
+              changed = true;
+            }
+
+            return changed ? Array.from(nextSet) : prev;
+          });
           return;
         }
       } catch {

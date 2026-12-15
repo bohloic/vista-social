@@ -484,20 +484,26 @@ export async function publishPostToSocialAccounts(params: {
   firstComment?: string | null;
   mediaUrls: string[];
   targetAccountIds: string[];
+  targetPlatforms?: string[];
 }): Promise<PublishExecutionReport> {
   const { uuidTargets, unlinkedPlatforms } = partitionTargetAccounts(params.targetAccountIds);
+  const candidatePlatforms = Array.from(
+    new Set([
+      ...unlinkedPlatforms.map((p) => p.toLowerCase().trim()),
+      ...(params.targetPlatforms || []).map((p) => p.toLowerCase().trim()),
+    ])
+  ).filter(Boolean);
 
-  if (!params.supabase || uuidTargets.length === 0) {
+  if (!params.supabase || (uuidTargets.length === 0 && candidatePlatforms.length === 0)) {
     return buildPublishExecutionReport([], unlinkedPlatforms);
   }
 
   const { data: accounts } = await params.supabase
     .from('social_accounts')
     .select('id, platform, platform_account_id, account_name, username, metadata, is_connected')
-    .eq('workspace_id', params.workspaceId)
-    .in('id', uuidTargets);
+    .eq('workspace_id', params.workspaceId);
 
-  const accountRows = (accounts || []) as Array<{
+  const allWorkspaceAccounts = (accounts || []) as Array<{
     id: string;
     platform: string;
     platform_account_id?: string;
@@ -506,6 +512,41 @@ export async function publishPostToSocialAccounts(params: {
     metadata?: Record<string, unknown>;
     is_connected?: boolean;
   }>;
+
+  const selectedById = new Map<string, (typeof allWorkspaceAccounts)[number]>();
+  for (const acc of allWorkspaceAccounts) {
+    if (uuidTargets.includes(acc.id)) {
+      selectedById.set(acc.id, acc);
+    }
+  }
+
+  // Fallback platform resolution: if targetAccountIds held `platform:linkedin` or orphaned UUIDs with targetPlatforms,
+  // automatically bind to any active connected social_accounts row for that platform in this workspace.
+  const matchedPlatforms = new Set<string>();
+  for (const acc of selectedById.values()) {
+    matchedPlatforms.add(String(acc.platform || '').toLowerCase().trim());
+  }
+  for (const plat of candidatePlatforms) {
+    if (matchedPlatforms.has(plat)) continue;
+    const matchingConnected = allWorkspaceAccounts.filter(
+      (a) =>
+        String(a.platform || '').toLowerCase().trim() === plat &&
+        a.is_connected !== false
+    );
+    for (const acc of matchingConnected) {
+      selectedById.set(acc.id, acc);
+      matchedPlatforms.add(plat);
+    }
+  }
+
+  const accountRows = Array.from(selectedById.values());
+  const remainingUnlinkedPlatforms = unlinkedPlatforms.filter(
+    (p) => !matchedPlatforms.has(p.toLowerCase().trim())
+  );
+
+  if (accountRows.length === 0) {
+    return buildPublishExecutionReport([], remainingUnlinkedPlatforms);
+  }
 
   const fullText = buildPublishPayloadText(params.content, params.firstComment);
   const results: PublishAccountResult[] = [];
@@ -586,5 +627,5 @@ export async function publishPostToSocialAccounts(params: {
     }
   }
 
-  return buildPublishExecutionReport(results, unlinkedPlatforms);
+  return buildPublishExecutionReport(results, remainingUnlinkedPlatforms);
 }
