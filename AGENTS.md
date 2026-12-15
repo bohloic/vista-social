@@ -40,6 +40,14 @@ npm run build           # Compilation de production Next.js
 
 - Consulter [docs/DEFERRED_LAUNCH_CHECKLIST.md](docs/DEFERRED_LAUNCH_CHECKLIST.md) lors des revues ou jalons majeurs pour rappeler proactivement à l'utilisateur les éléments différés (achat d'un nom de domaine pour débloquer l'envoi Resend vers des tiers + `support@` + Broadcasts, bascule SasPay `sk_live_...`, et seuils des plans gratuits).
 
+## 6. Déploiement Automatique Post-Vérification (CLI)
+
+- **Pipeline systématique en fin de tâche** : une fois les modifications terminées et 100 % des validations de la section 3 réussies (`check:secrets`, `npm test`, `npm run test:security`, `npx tsc --noEmit`, `npm run build`), exécuter automatiquement via CLI sans attendre de relance :
+  1. **Migrations Supabase** (si de nouvelles migrations existent dans `supabase/migrations/`) : `npx supabase db push --linked --include-all`.
+  2. **GitHub** : vérifier `git status -s` (aucun `.env` / secret), puis `git add -A`, `git commit -m "..."` et `git -c http.sslBackend=openssl push` (le backend `openssl` évite `schannel: SEC_E_UNTRUSTED_ROOT` sur Windows tout en gardant TLS strict).
+  3. **Vercel Production** : `vercel --prod --yes`.
+  4. **Sonde santé (Gate 7)** : vérifier `https://vista-social-app.vercel.app/api/health` en HTTP 200 via `node` `fetch(...)` (sans lancer de sous-agent navigateur Chrome).
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know
