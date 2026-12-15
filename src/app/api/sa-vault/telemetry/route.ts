@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
 
     const wsNameMap = new Map<string, string>();
     for (const w of rawWorkspaces) {
-      if (w.id) wsNameMap.set(w.id, w.name || 'Workspace');
+      if (w.id) wsNameMap.set(w.id, w.name || 'Espace de travail');
     }
 
     const filteredTelemetry = rawTelemetry.filter((ev) => {
@@ -149,12 +149,12 @@ export async function GET(req: NextRequest) {
         },
         telemetryEvents: filteredTelemetry.map((ev) => ({
           ...ev,
-          workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Workspace' : null,
+          workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Espace de travail' : null,
         })),
         trialLedger: filteredLedger,
         subscriptionEvents: rawSubEvents.map((ev) => ({
           ...ev,
-          workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Workspace' : 'Workspace',
+          workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Espace de travail' : 'Espace de travail',
         })),
         auditLogs: rawAudit,
       },
@@ -209,7 +209,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         ...result,
-        message: `Synchronisation terminée : ${result.checked} espaces vérifiés, ${result.expiredCount} rétrogradé(s) en Plan Gratuit.`,
+        message: `Synchronisation terminée : ${result.checked} espaces vérifiés, ${result.expiredCount} rétrogradé(s) en Forfait Gratuit.`,
       });
     }
 

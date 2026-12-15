@@ -67,14 +67,14 @@ export async function GET(req: NextRequest) {
     const doubleMfaEnforced = Boolean(vaultCfgRes.data?.require_both_mfa);
 
     const checks = [
-      { id: 'slug', label: 'Route secrète furtive (SUPER_ADMIN_ROUTE_SLUG)', ok: slugConfigured },
-      { id: 'secret', label: 'Clé HMAC isolée (SUPER_ADMIN_SESSION_SECRET)', ok: explicitVaultSecret },
+      { id: 'slug', label: 'Adresse secrète furtive (SUPER_ADMIN_ROUTE_SLUG)', ok: slugConfigured },
+      { id: 'secret', label: 'Clé de signature isolée (SUPER_ADMIN_SESSION_SECRET)', ok: explicitVaultSecret },
       { id: 'owner', label: 'Identité propriétaire verrouillée (SUPER_ADMIN_OWNER_EMAIL)', ok: ownerPinned },
-      { id: 'totp', label: 'TOTP Google Authenticator actif', ok: Boolean(vaultCfgRes.data?.totp_verified) },
-      { id: 'passkey', label: 'Passkey biométrique / clé matérielle enregistrée', ok: passkeyEnrolled },
-      { id: 'bootstrap', label: 'Jeton d’initialisation (SUPER_ADMIN_BOOTSTRAP_TOKEN) purgé après setup', ok: bootstrapRemoved },
-      { id: 'double_mfa', label: 'Mode Paranoïaque (Passkey + TOTP obligatoires)', ok: doubleMfaEnforced },
-      { id: 'ip_allowlist', label: 'Liste blanche IP active (optionnelle)', ok: ipAllowlistActive },
+      { id: 'totp', label: 'Application d’authentification (code 6 chiffres) active', ok: Boolean(vaultCfgRes.data?.totp_verified) },
+      { id: 'passkey', label: 'Clé biométrique ou clé de sécurité enregistrée', ok: passkeyEnrolled },
+      { id: 'bootstrap', label: 'Jeton d’initialisation (SUPER_ADMIN_BOOTSTRAP_TOKEN) supprimé après activation', ok: bootstrapRemoved },
+      { id: 'double_mfa', label: 'Protection maximale (Biométrie + Application obligatoires)', ok: doubleMfaEnforced },
+      { id: 'ip_allowlist', label: 'Liste blanche d’adresses IP active (optionnelle)', ok: ipAllowlistActive },
     ];
 
     const passedMandatory = checks.slice(0, 6).filter((c) => c.ok).length;

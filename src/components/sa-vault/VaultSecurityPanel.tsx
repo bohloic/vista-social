@@ -92,7 +92,7 @@ export function VaultSecurityPanel({
   onLoggedOut,
   onDownloadCsv,
 }: VaultSecurityPanelProps) {
-  const [passkeyName, setPasskeyName] = useState('MacBook / Téléphone Propriétaire');
+  const [passkeyName, setPasskeyName] = useState('Ordinateur / Téléphone Propriétaire');
   const [registeringPasskey, setRegisteringPasskey] = useState(false);
   const [currentPassphrase, setCurrentPassphrase] = useState('');
   const [newPassphrase, setNewPassphrase] = useState('');
@@ -104,7 +104,7 @@ export function VaultSecurityPanel({
   const handleRegisterPasskey = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isWebAuthnSupported()) {
-      onNotify('Erreur : WebAuthn non supporté sur ce navigateur.');
+      onNotify('Erreur : l’authentification biométrique n’est pas prise en charge par ce navigateur.');
       return;
     }
     setRegisteringPasskey(true);
@@ -116,7 +116,7 @@ export function VaultSecurityPanel({
       });
       const chData = await chRes.json();
       if (!chRes.ok || !chData.success) {
-        onNotify(`Erreur : ${chData?.error || 'Challenge Passkey refusé.'}`);
+        onNotify(`Erreur : ${chData?.error || 'Demande de clé biométrique refusée.'}`);
         return;
       }
 
@@ -128,7 +128,7 @@ export function VaultSecurityPanel({
         body: JSON.stringify({
           action: 'register',
           challengeId: chData.challengeId,
-          friendlyName: passkeyName.trim() || 'Passkey Propriétaire',
+          friendlyName: passkeyName.trim() || 'Clé biométrique propriétaire',
           attestationObject: cred.attestationObject,
           clientDataJSON: cred.clientDataJSON,
           transports: cred.transports,
@@ -139,17 +139,17 @@ export function VaultSecurityPanel({
         onNotify(`✓ ${regData.message}`);
         await onRefresh();
       } else {
-        onNotify(`Erreur : ${regData?.error || 'Enregistrement Passkey impossible.'}`);
+        onNotify(`Erreur : ${regData?.error || 'Enregistrement de la clé biométrique impossible.'}`);
       }
     } catch (err) {
-      onNotify(`Erreur Passkey : ${err instanceof Error ? err.message : 'Annulé'}`);
+      onNotify(`Erreur clé biométrique : ${err instanceof Error ? err.message : 'Annulé'}`);
     } finally {
       setRegisteringPasskey(false);
     }
   };
 
   const handleDeletePasskey = async (id: string, name: string) => {
-    if (!confirm(`Supprimer la Passkey « ${name} » ?`)) return;
+    if (!confirm(`Supprimer la clé biométrique « ${name} » ?`)) return;
     setBusyAction(`del_pk_${id}`);
     try {
       const res = await vaultFetch(`/api/sa-vault/auth/passkeys?id=${encodeURIComponent(id)}`, {
@@ -247,7 +247,7 @@ export function VaultSecurityPanel({
 
   return (
     <div className="space-y-6">
-      {/* Top Kill Switch & Policy Row */}
+      {/* Ligne arrêt d'urgence et politique de sécurité */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="p-5 rounded-2xl bg-rose-950/30 border border-rose-500/30 space-y-3">
           <div className="flex items-start justify-between gap-3">
@@ -256,9 +256,9 @@ export function VaultSecurityPanel({
                 <ShieldAlert className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-white">Kill Switch d’Urgence</h3>
+                <h3 className="text-sm font-bold text-white">Arrêt d’urgence (Déconnexion globale)</h3>
                 <p className="text-[11px] text-rose-200/70">
-                  Révoque instantanément toutes les sessions du Coffre sur tous les appareils et envoie une alerte.
+                  Révoque instantanément toutes les sessions du Coffre sur tous les appareils et envoie une alerte par courriel.
                 </p>
               </div>
             </div>
@@ -301,10 +301,10 @@ export function VaultSecurityPanel({
             <div>
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <span>Politique Double-MFA (Passkey + TOTP)</span>
+                <span>Double protection obligatoire (Biométrie + Application)</span>
               </h3>
               <p className="text-[11px] text-slate-400">
-                Exige la biométrie Passkey ET le code Authenticator à chaque ouverture du coffre.
+                Exige la clé biométrique ET le code de l’application d’authentification à chaque ouverture du coffre.
               </p>
             </div>
             <button
@@ -322,7 +322,7 @@ export function VaultSecurityPanel({
                   : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
               }`}
             >
-              {snapshot?.config.requireBothMfa ? 'ACTIF (Passkey + TOTP)' : 'Activer Double-MFA'}
+              {snapshot?.config.requireBothMfa ? 'ACTIF (Biométrie + Code)' : 'Activer la double protection'}
             </button>
           </div>
 
@@ -388,7 +388,7 @@ export function VaultSecurityPanel({
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <Fingerprint className="w-4 h-4 text-violet-400" />
-              <span>Passkeys Biométriques &amp; Clés Matérielles ({snapshot?.passkeys.length || 0})</span>
+              <span>Clés biométriques &amp; clés de sécurité ({snapshot?.passkeys.length || 0})</span>
             </h3>
           </div>
 
@@ -398,7 +398,7 @@ export function VaultSecurityPanel({
               required
               value={passkeyName}
               onChange={(e) => setPasskeyName(e.target.value)}
-              placeholder="Nom de l'appareil (ex: iPhone / Windows Hello)"
+              placeholder="Nom de l'appareil (ex: iPhone / PC Bureau)"
               className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-violet-500"
             />
             <button
@@ -407,14 +407,14 @@ export function VaultSecurityPanel({
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               {registeringPasskey ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-              <span>Ajouter Passkey</span>
+              <span>Ajouter une clé biométrique</span>
             </button>
           </form>
 
           <div className="space-y-2 max-h-56 overflow-y-auto">
             {(snapshot?.passkeys || []).length === 0 ? (
               <p className="text-xs text-slate-500 italic">
-                Aucune Passkey enregistrée. Ajoutez Touch ID / Face ID / Windows Hello / YubiKey pour une protection matérielle.
+                Aucune clé biométrique enregistrée. Ajoutez l’empreinte digitale, la reconnaissance faciale ou une clé physique pour une protection maximale.
               </p>
             ) : (
               snapshot?.passkeys.map((pk) => (
@@ -425,7 +425,7 @@ export function VaultSecurityPanel({
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-white truncate">{pk.friendly_name}</p>
                     <p className="text-[10px] text-slate-400">
-                      {pk.device_type === 'platform' ? 'Biométrie intégrée' : 'Clé matérielle'} •{' '}
+                      {pk.device_type === 'platform' ? 'Biométrie intégrée' : 'Clé physique'} •{' '}
                       Ajoutée le {new Date(pk.created_at).toLocaleDateString('fr-FR')}
                     </p>
                   </div>
@@ -434,7 +434,7 @@ export function VaultSecurityPanel({
                     disabled={busyAction === `del_pk_${pk.id}`}
                     onClick={() => handleDeletePasskey(pk.id, pk.friendly_name)}
                     className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer"
-                    title="Supprimer cette Passkey"
+                    title="Supprimer cette clé biométrique"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -522,7 +522,18 @@ export function VaultSecurityPanel({
                       )}
                     </div>
                     <p className="text-[10px] text-slate-400 mt-0.5">
-                      IP: {s.ip_address} • {s.geo_summary} • MFA: {(s.mfa_methods || []).join('+')}
+                      IP : {s.ip_address} • {s.geo_summary} • Vérification :{' '}
+                      {(s.mfa_methods || [])
+                        .map((m) =>
+                          m === 'passkey'
+                            ? 'Biométrie'
+                            : m === 'totp'
+                            ? 'Application'
+                            : m === 'recovery_code'
+                            ? 'Code de secours'
+                            : m
+                        )
+                        .join(' + ')}
                     </p>
                   </div>
                   {!isRevoked && (
@@ -559,7 +570,7 @@ export function VaultSecurityPanel({
                 <div className="min-w-0">
                   <p className="font-bold text-white truncate">{d.label}</p>
                   <p className="text-[10px] text-slate-400 font-mono">
-                    FP: {d.device_fingerprint_hash.slice(0, 12)}… • IP: {d.last_ip} •{' '}
+                    Empreinte : {d.device_fingerprint_hash.slice(0, 12)}… • IP : {d.last_ip} •{' '}
                     {new Date(d.last_seen_at).toLocaleString('fr-FR')}
                   </p>
                 </div>
@@ -605,7 +616,7 @@ export function VaultSecurityPanel({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>CSV</span>
+              <span>Exporter (CSV)</span>
             </button>
           </div>
         </div>

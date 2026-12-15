@@ -35,14 +35,72 @@ import { StepUpModal } from './StepUpModal';
 import { SecuritySnapshot, VaultSecurityPanel } from './VaultSecurityPanel';
 import { InfraSnapshot, VaultInfraPanel } from './VaultInfraPanel';
 
-type VaultTab =
-  | 'command'
-  | 'workspaces'
-  | 'payments'
-  | 'accounts'
-  | 'telemetry'
-  | 'maintenance_infra'
-  | 'security';
+const VAULT_TABS = [
+  'command',
+  'workspaces',
+  'payments',
+  'accounts',
+  'telemetry',
+  'maintenance_infra',
+  'security',
+] as const;
+
+type VaultTab = (typeof VAULT_TABS)[number];
+
+const VAULT_TAB_STORAGE_KEY = 'pulsesocial_vault_active_tab';
+
+function isVaultTab(value: string | null | undefined): value is VaultTab {
+  return Boolean(value && (VAULT_TABS as readonly string[]).includes(value));
+}
+
+function formatPaymentStatusFr(status: string): string {
+  switch (status.toUpperCase()) {
+    case 'SUCCESS':
+      return 'Validé';
+    case 'PENDING':
+      return 'En attente';
+    case 'FAILED':
+      return 'Échoué';
+    default:
+      return status;
+  }
+}
+
+function formatRoleFr(role: string): string {
+  switch (role.toLowerCase()) {
+    case 'owner':
+      return 'Propriétaire';
+    case 'admin':
+      return 'Administrateur';
+    case 'manager':
+      return 'Gestionnaire';
+    case 'editor':
+      return 'Éditeur';
+    case 'client':
+      return 'Client';
+    case 'member':
+      return 'Membre';
+    default:
+      return role;
+  }
+}
+
+function formatTelemetryEventFr(eventType: string): string {
+  switch (eventType) {
+    case 'signup_trial':
+      return 'Inscription (essai)';
+    case 'social_connect':
+      return 'Connexion réseau social';
+    case 'payment_attempt':
+      return 'Tentative de paiement';
+    case 'post_publish':
+      return 'Publication programmée';
+    case 'login':
+      return 'Connexion';
+    default:
+      return eventType;
+  }
+}
 
 interface VaultMember {
   id: string;
@@ -185,6 +243,52 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [bannerMsg, setBannerMsg] = useState<string | null>(null);
 
+  const handleSelectTab = useCallback((nextTab: VaultTab) => {
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(VAULT_TAB_STORAGE_KEY, nextTab);
+        const url = new URL(window.location.href);
+        url.searchParams.set('onglet', nextTab);
+        window.history.replaceState(null, '', url.toString());
+      } catch {
+        // Ignore storage / history restrictions
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      const fromUrl = url.searchParams.get('onglet');
+      const fromStorage = window.sessionStorage.getItem(VAULT_TAB_STORAGE_KEY);
+      const restored = isVaultTab(fromUrl) ? fromUrl : isVaultTab(fromStorage) ? fromStorage : 'command';
+      setActiveTab(restored);
+      window.sessionStorage.setItem(VAULT_TAB_STORAGE_KEY, restored);
+      if (fromUrl !== restored) {
+        url.searchParams.set('onglet', restored);
+        window.history.replaceState(null, '', url.toString());
+      }
+    } catch {
+      // Ignore storage / history restrictions
+    }
+
+    const onPopState = () => {
+      try {
+        const fromUrl = new URL(window.location.href).searchParams.get('onglet');
+        if (isVaultTab(fromUrl)) {
+          setActiveTab(fromUrl);
+          window.sessionStorage.setItem(VAULT_TAB_STORAGE_KEY, fromUrl);
+        }
+      } catch {
+        // Ignore
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   // Data states
   const [overview, setOverview] = useState<VaultOverviewData | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
@@ -210,7 +314,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
   });
   const [maintenanceSaving, setMaintenanceSaving] = useState(false);
 
-  // Step-Up modal & pending replay promise
+  // Fenêtre de double vérification et promesse de relance
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const stepUpResolverRef = useRef<((verified: boolean) => void) | null>(null);
 
@@ -430,7 +534,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
       const input = prompt(`Motif de suspension pour « ${wsName} » :`, 'Violation CGU / Impayé');
       if (input === null) return;
       reason = input.trim();
-    } else if (!confirm(`Réactiver immédiatement le workspace « ${wsName} » ?`)) {
+    } else if (!confirm(`Réactiver immédiatement l'espace de travail « ${wsName} » ?`)) {
       return;
     }
     await handleOverviewPatch({
@@ -580,7 +684,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
       <div className="min-h-screen bg-[#070B14] flex items-center justify-center">
         <div className="flex items-center gap-3 text-xs text-slate-400">
           <Loader2 className="w-5 h-5 animate-spin text-violet-400" />
-          <span>Vérification du coffre Zero-Trust...</span>
+          <span>Vérification du coffre haute sécurité...</span>
         </div>
       </div>
     );
@@ -597,12 +701,12 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
   }
 
   const navItems: Array<{ id: VaultTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'command', label: 'Commandement & KPIs', icon: LayoutDashboard },
-    { id: 'workspaces', label: `Workspaces (${overview?.workspaces.length ?? 0})`, icon: Building2 },
+    { id: 'command', label: 'Indicateurs & Commandement', icon: LayoutDashboard },
+    { id: 'workspaces', label: `Espaces de travail (${overview?.workspaces.length ?? 0})`, icon: Building2 },
     { id: 'payments', label: `Paiements SasPay (${overview?.payments.length ?? 0})`, icon: CreditCard },
-    { id: 'accounts', label: `Réseaux (${overview?.socialAccounts.length ?? 0})`, icon: Share2 },
-    { id: 'telemetry', label: 'Télémétrie & Anti-Abus', icon: Laptop },
-    { id: 'maintenance_infra', label: 'Maintenance & Infra', icon: Wrench },
+    { id: 'accounts', label: `Réseaux sociaux (${overview?.socialAccounts.length ?? 0})`, icon: Share2 },
+    { id: 'telemetry', label: 'Télémétrie & Anti-abus', icon: Laptop },
+    { id: 'maintenance_infra', label: 'Maintenance & Infrastructure', icon: Wrench },
     { id: 'security', label: 'Sécurité du Coffre', icon: Shield },
   ];
 
@@ -616,8 +720,8 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
               <Lock className="w-4 h-4 text-white" />
             </div>
             <div>
-              <p className="text-sm font-bold font-fredoka text-white">PulseSocial VAULT</p>
-              <p className="text-[10px] text-emerald-400 font-semibold">Super-Admin Isolé</p>
+              <p className="text-sm font-bold font-fredoka text-white">PulseSocial COFFRE</p>
+              <p className="text-[10px] text-emerald-400 font-semibold">Super-Administrateur Isolé</p>
             </div>
           </div>
 
@@ -629,7 +733,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => handleSelectTab(item.id)}
                   className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                     active
                       ? 'bg-violet-600/20 text-violet-300 border border-violet-500/40'
@@ -671,7 +775,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
           <div className="w-72 bg-[#0B1120] border-r border-slate-800 p-4 flex flex-col justify-between">
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-bold font-fredoka text-white">PulseSocial VAULT</span>
+                <span className="text-sm font-bold font-fredoka text-white">PulseSocial COFFRE</span>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}
@@ -688,7 +792,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        setActiveTab(item.id);
+                        handleSelectTab(item.id);
                         setMobileMenuOpen(false);
                       }}
                       className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold ${
@@ -748,10 +852,10 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                   : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
               }`}
-              title="Re-valider MFA Step-Up (5 min)"
+              title="Re-valider la double vérification (5 min)"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{vaultStatus.stepUpValid ? 'Step-Up Actif' : 'Activer Step-Up'}</span>
+              <span>{vaultStatus.stepUpValid ? 'Double vérif. active' : 'Confirmer mon identité'}</span>
             </button>
             <button
               type="button"
@@ -798,7 +902,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                 </div>
 
                 <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-                  <p className="text-[11px] font-semibold text-slate-400">Workspaces Plateforme</p>
+                  <p className="text-[11px] font-semibold text-slate-400">Espaces de travail</p>
                   <p className="text-2xl font-black text-white font-fredoka">
                     {overview?.summary.totalWorkspaces || 0}
                   </p>
@@ -810,7 +914,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                 </div>
 
                 <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-                  <p className="text-[11px] font-semibold text-slate-400">Utilisateurs &amp; Posts</p>
+                  <p className="text-[11px] font-semibold text-slate-400">Utilisateurs &amp; Publications</p>
                   <p className="text-2xl font-black text-violet-300 font-fredoka">
                     {overview?.summary.totalUsers || 0}
                   </p>
@@ -821,13 +925,17 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                 </div>
 
                 <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-                  <p className="text-[11px] font-semibold text-slate-400">Posture Sécurité Coffre</p>
+                  <p className="text-[11px] font-semibold text-slate-400">Niveau de sécurité du Coffre</p>
                   <p className="text-2xl font-black text-amber-300 font-fredoka">
                     {infra?.vaultPosture.score ?? '—'}%
                   </p>
                   <p className="text-[11px] text-slate-400">
                     Supabase {infra?.services.supabase.latencyMs ?? '—'} ms • SasPay{' '}
-                    {infra?.services.saspay.mode?.toUpperCase() || '—'}
+                    {infra?.services.saspay.mode === 'live'
+                      ? 'PRODUCTION'
+                      : infra?.services.saspay.mode === 'sandbox'
+                        ? 'MODE TEST'
+                        : '—'}
                   </p>
                 </div>
               </div>
@@ -848,7 +956,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                   >
                     <CalendarClock className="w-3.5 h-3.5" />
-                    <span>{syncingExpirations ? 'Synchronisation...' : 'Synchroniser Expirations'}</span>
+                    <span>{syncingExpirations ? 'Synchronisation...' : 'Synchroniser les expirations'}</span>
                   </button>
                   <button
                     type="button"
@@ -856,7 +964,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Export Workspaces</span>
+                    <span>Exporter les espaces</span>
                   </button>
                   <button
                     type="button"
@@ -864,7 +972,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Export Paiements</span>
+                    <span>Exporter les paiements</span>
                   </button>
                 </div>
               </div>
@@ -882,7 +990,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                       type="text"
                       value={wsSearch}
                       onChange={(e) => setWsSearch(e.target.value)}
-                      placeholder="Rechercher workspace, email, membre..."
+                      placeholder="Rechercher espace, courriel, membre..."
                       className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-violet-500"
                     />
                   </div>
@@ -892,7 +1000,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none"
                   >
                     <option value="all">Tous les états</option>
-                    <option value="paid">Payants / Lifetime</option>
+                    <option value="paid">Payants / À vie</option>
                     <option value="trial">Essai 7j actif</option>
                     <option value="expired">Expirés</option>
                     <option value="suspended">Suspendus / Gelés</option>
@@ -905,7 +1013,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     onClick={() => handleDownloadCsv('workspaces')}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
                   >
-                    <Download className="w-3.5 h-3.5" /> CSV Workspaces
+                    <Download className="w-3.5 h-3.5" /> CSV Espaces
                   </button>
                   <button
                     type="button"
@@ -941,8 +1049,8 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                           )}
                         </div>
                         <p className="text-[11px] text-slate-400 font-mono">
-                          ID: {ws.id} • {ws.membersCount} membre(s) • {ws.socialAccountsCount} réseaux •{' '}
-                          {ws.postsCount} posts
+                          Identifiant : {ws.id} • {ws.membersCount} membre(s) • {ws.socialAccountsCount} réseau(x) •{' '}
+                          {ws.postsCount} publication(s)
                         </p>
                       </div>
 
@@ -958,11 +1066,11 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                           }
                           className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white cursor-pointer"
                         >
-                          <option value="free">Plan Free</option>
-                          <option value="starter">Starter</option>
+                          <option value="free">Forfait Gratuit</option>
+                          <option value="starter">Démarrage</option>
                           <option value="pro">Pro</option>
-                          <option value="agency">Agency</option>
-                          <option value="enterprise">Enterprise</option>
+                          <option value="agency">Agence</option>
+                          <option value="enterprise">Entreprise</option>
                         </select>
 
                         <button
@@ -989,7 +1097,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                           }
                           className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-bold cursor-pointer"
                         >
-                          Forcer Free
+                          Passer en Gratuit
                         </button>
 
                         <button
@@ -1016,7 +1124,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                           type="button"
                           onClick={() => handleDeleteWorkspace(ws.id, ws.name)}
                           className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 cursor-pointer"
-                          title="Supprimer ce workspace"
+                          title="Supprimer cet espace de travail"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1035,7 +1143,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                               <p className="font-bold text-slate-200 truncate">
                                 {m.full_name}{' '}
                                 <span className="text-[10px] font-normal text-slate-400">
-                                  ({m.role})
+                                  ({formatRoleFr(m.role)})
                                 </span>
                               </p>
                               <p className="text-[10px] text-slate-400 truncate">{m.email}</p>
@@ -1057,7 +1165,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                                 }`}
                               >
                                 <Crown className="w-3 h-3" />
-                                <span>{m.is_lifetime_free ? 'Lifetime' : 'Offrir Vie'}</span>
+                                <span>{m.is_lifetime_free ? 'Gratuit à vie' : 'Offrir à vie'}</span>
                               </button>
                               {m.role !== 'super_admin' && (
                                 <button
@@ -1089,7 +1197,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     type="text"
                     value={paySearch}
                     onChange={(e) => setPaySearch(e.target.value)}
-                    placeholder="Rechercher payeur, téléphone, référence, workspace..."
+                    placeholder="Rechercher payeur, téléphone, référence, espace..."
                     className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-violet-500"
                   />
                   <select
@@ -1098,9 +1206,9 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
                   >
                     <option value="all">Tous statuts</option>
-                    <option value="SUCCESS">SUCCESS</option>
-                    <option value="PENDING">PENDING</option>
-                    <option value="FAILED">FAILED</option>
+                    <option value="SUCCESS">Validé</option>
+                    <option value="PENDING">En attente</option>
+                    <option value="FAILED">Échoué</option>
                   </select>
                 </div>
                 <button
@@ -1108,7 +1216,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   onClick={() => handleDownloadCsv('payments')}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" /> Export CSV
+                  <Download className="w-3.5 h-3.5" /> Exporter (CSV)
                 </button>
               </div>
 
@@ -1117,9 +1225,9 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800 bg-slate-950/60">
                     <tr>
                       <th className="px-4 py-3">Date</th>
-                      <th className="px-4 py-3">Workspace / Payeur</th>
+                      <th className="px-4 py-3">Espace / Payeur</th>
                       <th className="px-4 py-3">Opérateur</th>
-                      <th className="px-4 py-3">Plan</th>
+                      <th className="px-4 py-3">Forfait</th>
                       <th className="px-4 py-3">Montant</th>
                       <th className="px-4 py-3">Statut</th>
                       <th className="px-4 py-3">Référence</th>
@@ -1152,7 +1260,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                                 : 'bg-rose-500/15 text-rose-300'
                             }`}
                           >
-                            {p.status}
+                            {formatPaymentStatusFr(p.status)}
                           </span>
                         </td>
                         <td className="px-4 py-3 font-mono text-[10px] text-slate-400">
@@ -1174,7 +1282,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   <tr>
                     <th className="px-4 py-3">Plateforme</th>
                     <th className="px-4 py-3">Compte</th>
-                    <th className="px-4 py-3">Workspace</th>
+                    <th className="px-4 py-3">Espace</th>
                     <th className="px-4 py-3">Abonnés</th>
                     <th className="px-4 py-3">Statut</th>
                   </tr>
@@ -1244,7 +1352,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer"
                 >
                   <CalendarClock className="w-3.5 h-3.5" />
-                  <span>Sync Expirations</span>
+                  <span>Synchroniser les expirations</span>
                 </button>
               </div>
 
@@ -1352,7 +1460,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                                 {new Date(ev.created_at).toLocaleString('fr-FR')}
                               </td>
                               <td className="py-2 pr-3 font-semibold text-white">{ev.user_email}</td>
-                              <td className="py-2 pr-3 font-mono text-[10px] text-violet-300">{ev.event_type}</td>
+                              <td className="py-2 pr-3 font-mono text-[10px] text-violet-300">{formatTelemetryEventFr(ev.event_type)}</td>
                               <td className="py-2 pr-3 text-[10px] text-slate-300">
                                 {ev.ip_address} {ev.geo_city ? `(${ev.geo_city}, ${ev.geo_country})` : ''}
                               </td>

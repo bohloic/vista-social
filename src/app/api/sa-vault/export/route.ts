@@ -69,7 +69,7 @@ export async function GET(req: NextRequest) {
         p.verified_at || '',
       ]);
       csvContent = buildSafeCsv(
-        ['ID', 'Workspace ID', 'Opérateur', 'Téléphone', 'Montant', 'Devise', 'Plan', 'Statut', 'Référence', 'Créé le', 'Vérifié le'],
+        ['Identifiant', 'Identifiant espace', 'Opérateur', 'Téléphone', 'Montant', 'Devise', 'Forfait', 'Statut', 'Référence', 'Créé le', 'Vérifié le'],
         rows
       );
     } else if (type === 'users') {
@@ -88,7 +88,7 @@ export async function GET(req: NextRequest) {
         u.created_at,
       ]);
       csvContent = buildSafeCsv(
-        ['ID', 'Nom', 'Email', 'Rôle', 'Workspace ID', 'Lifetime Free', 'Créé le'],
+        ['Identifiant', 'Nom', 'Courriel', 'Rôle', 'Identifiant espace', 'Gratuit à vie', 'Créé le'],
         rows
       );
     } else if (type === 'audit') {

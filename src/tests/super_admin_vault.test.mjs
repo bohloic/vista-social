@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import {
   buildSafeCsv,
@@ -322,4 +324,37 @@ test('7. Strict team invite schema rejects super_admin elevation and unknown fie
     }).success,
     false
   );
+});
+
+test('8. Vault UI persists active tab on reload and excludes untranslated English labels', () => {
+  const vaultDir = path.join(process.cwd(), 'src', 'components', 'sa-vault');
+  const portalSrc = fs.readFileSync(path.join(vaultDir, 'VaultPortalClient.tsx'), 'utf8');
+
+  assert.match(portalSrc, /pulsesocial_vault_active_tab/);
+  assert.match(portalSrc, /searchParams\.get\(['"]onglet['"]\)/);
+  assert.match(portalSrc, /popstate/);
+  assert.match(portalSrc, /handleSelectTab/);
+
+  const forbiddenLabels = [
+    'PulseSocial VAULT',
+    'Kill Switch',
+    'SasPay Gateway',
+    'Step-Up',
+    'Sync Expirations',
+    'Plan Free',
+    'Forcer Free',
+    'Offrir Vie',
+  ];
+
+  const tsxFiles = fs.readdirSync(vaultDir).filter((f) => f.endsWith('.tsx'));
+  for (const file of tsxFiles) {
+    const content = fs.readFileSync(path.join(vaultDir, file), 'utf8');
+    for (const label of forbiddenLabels) {
+      assert.equal(
+        content.includes(label),
+        false,
+        `${file} ne doit plus contenir le libellé anglais « ${label} »`
+      );
+    }
+  }
 });

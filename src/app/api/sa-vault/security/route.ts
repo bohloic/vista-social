@@ -166,7 +166,7 @@ export async function POST(req: NextRequest) {
 
       await sendVaultSecurityAlert({
         ownerEmail: ctx.ownerEmail,
-        eventType: 'Kill Switch activé — Toutes les sessions révoquées',
+        eventType: 'Arrêt d’urgence activé — Toutes les sessions révoquées',
         ip: ctx.ipAddress,
         ua: req.headers.get('user-agent') || '',
       });
@@ -174,7 +174,7 @@ export async function POST(req: NextRequest) {
       const res = NextResponse.json({
         success: true,
         loggedOut: payload.includeCurrent,
-        message: 'Kill Switch activé : toutes les sessions du coffre ont été révoquées.',
+        message: 'Arrêt d’urgence activé : toutes les sessions du coffre ont été révoquées.',
       });
       if (payload.includeCurrent) {
         clearVaultCookie(res);
@@ -238,7 +238,7 @@ export async function POST(req: NextRequest) {
           throw new ApiError(
             422,
             'NO_PASSKEY_ENROLLED',
-            'Enregistrez d’abord au moins une Passkey biométrique avant d’imposer Passkey + TOTP.'
+            'Enregistrez d’abord au moins une clé biométrique avant d’imposer Biométrie + Application.'
           );
         }
       }
@@ -261,8 +261,8 @@ export async function POST(req: NextRequest) {
         success: true,
         requireBothMfa: payload.enabled,
         message: payload.enabled
-          ? 'Mode Paranoïaque activé : Passkey + TOTP obligatoires à chaque connexion.'
-          : 'Mode MFA flexible rétabli (Passkey OU TOTP).',
+          ? 'Protection maximale activée : Biométrie + Code application obligatoires à chaque connexion.'
+          : 'Double vérification souple rétablie (Biométrie OU Application).',
       });
     }
 

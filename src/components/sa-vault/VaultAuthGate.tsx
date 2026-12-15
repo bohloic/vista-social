@@ -214,7 +214,7 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
       }
       await submitMfaVerify({ webauthn: assertion, totpCode: totpCode.trim() || undefined });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Échec biométrique Passkey.');
+      setError(err instanceof Error ? err.message : 'Échec de la vérification biométrique.');
       setBusy(false);
     }
   };
@@ -286,7 +286,7 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
             </div>
             <div>
               <h1 className="text-base font-bold font-fredoka text-white tracking-tight">
-                Coffre Super-Admin Zero-Trust
+                Coffre Super-Administrateur Sécurisé
               </h1>
               <p className="text-[11px] text-slate-400">
                 Périmètre isolé • Aucun accès membre / équipe
@@ -387,7 +387,7 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
                     className="w-full py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-lg shadow-violet-600/25 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
                   >
                     {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                    <span>Générer la clé TOTP Authenticator</span>
+                    <span>Générer la clé d’authentification</span>
                   </button>
                 </form>
               )}
@@ -395,7 +395,7 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
               {bootStep === 'totp' && (
                 <form onSubmit={handleBootstrapConfirm} className="space-y-4">
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    Scannez ce QR Code avec <strong>Google Authenticator</strong> ou <strong>Authy</strong>, puis saisissez le code à 6 chiffres pour sceller définitivement le coffre.
+                    Scannez ce code QR avec votre <strong>application d’authentification</strong> (Google Authenticator ou Authy), puis saisissez le code à 6 chiffres pour sceller définitivement le coffre.
                   </p>
                   <div className="flex flex-col items-center gap-3 p-4 rounded-2xl bg-white">
                     <div
@@ -527,7 +527,7 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
                     className="w-full py-3 rounded-2xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold shadow-lg shadow-violet-600/25 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
                   >
                     {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
-                    <span>Continuer vers la vérification MFA</span>
+                    <span>Continuer vers la double vérification</span>
                   </button>
                 </form>
               )}
@@ -541,8 +541,8 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
                       </span>
                       <span>
                         {requireBothMfa
-                          ? 'Double MFA obligatoire : Passkey + Authenticator'
-                          : 'Preuve biométrique ou Authenticator'}
+                          ? 'Double vérification obligatoire : Biométrie + Application'
+                          : 'Vérification biométrique ou par application'}
                       </span>
                     </div>
                     <button
@@ -571,8 +571,8 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
                       <Fingerprint className="w-4 h-4" />
                       <span>
                         {passkeyDonePayload
-                          ? '✓ Passkey biométrique validée — Saisissez le TOTP ci-dessous'
-                          : 'Déverrouiller par Passkey / Empreinte / Face ID'}
+                          ? '✓ Clé biométrique validée — Saisissez le code ci-dessous'
+                          : 'Déverrouiller par empreinte ou reconnaissance faciale'}
                       </span>
                     </button>
                   )}
@@ -581,7 +581,7 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
                     {!useRecoveryMode ? (
                       <div>
                         <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                          Code Google Authenticator (6 chiffres)
+                          Code de l’application d’authentification (6 chiffres)
                         </label>
                         <div className="relative">
                           <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -637,7 +637,7 @@ export function VaultAuthGate({ vaultSlug, status, onAuthenticated }: VaultAuthG
                         className="text-[11px] text-slate-400 hover:text-violet-300 underline cursor-pointer"
                       >
                         {useRecoveryMode
-                          ? 'Utiliser le code Google Authenticator'
+                          ? 'Utiliser l’application d’authentification'
                           : 'Téléphone perdu ? Utiliser un code de secours'}
                       </button>
                     </div>

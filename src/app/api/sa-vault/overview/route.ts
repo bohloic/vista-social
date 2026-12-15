@@ -645,7 +645,7 @@ export async function PATCH(req: NextRequest) {
         userId: targetUserId,
         isLifetimeFree,
         message: isLifetimeFree
-          ? 'Accès gratuit à vie (Lifetime Free) activé.'
+          ? 'Accès gratuit à vie activé.'
           : 'Accès gratuit à vie désactivé.',
       });
     }
@@ -722,7 +722,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({
         success: true,
         workspaceId,
-        message: `Essai Pro de ${days} jours activé sur ce workspace.`,
+        message: `Essai Pro de ${days} jours activé sur cet espace de travail.`,
       });
     }
 
@@ -792,7 +792,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({
         success: true,
         workspaceId,
-        message: 'Espace rétrogradé immédiatement en Plan Gratuit.',
+        message: 'Espace rétrogradé immédiatement en Forfait Gratuit.',
       });
     }
 
@@ -827,8 +827,8 @@ export async function PATCH(req: NextRequest) {
         workspaceId,
         suspended,
         message: suspended
-          ? 'Workspace gelé : tous les accès API/UI de ses membres sont bloqués.'
-          : 'Workspace réactivé avec succès.',
+          ? 'Espace de travail gelé : tous les accès API/UI de ses membres sont bloqués.'
+          : 'Espace de travail réactivé avec succès.',
       });
     }
 

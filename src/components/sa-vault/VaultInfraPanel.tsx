@@ -105,7 +105,7 @@ export function VaultInfraPanel({
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-              <Database className="w-4 h-4 text-emerald-400" /> Supabase DB
+              <Database className="w-4 h-4 text-emerald-400" /> Base de données Supabase
             </span>
             <span
               className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
@@ -121,14 +121,14 @@ export function VaultInfraPanel({
             {infra.services.supabase.latencyMs} ms
           </p>
           <p className="text-[11px] text-slate-400">
-            {infra.services.supabase.workspacesCount} workspaces • {infra.services.supabase.usersCount} utilisateurs
+            {infra.services.supabase.workspacesCount} espaces de travail • {infra.services.supabase.usersCount} utilisateurs
           </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-              <CreditCard className="w-4 h-4 text-violet-400" /> SasPay Gateway
+              <CreditCard className="w-4 h-4 text-violet-400" /> Passerelle SasPay
             </span>
             <span
               className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
@@ -137,24 +137,28 @@ export function VaultInfraPanel({
                   : 'bg-amber-500/15 text-amber-300'
               }`}
             >
-              {infra.services.saspay.mode.toUpperCase()}
+              {infra.services.saspay.mode === 'live'
+                ? 'PRODUCTION'
+                : infra.services.saspay.mode === 'sandbox'
+                ? 'MODE TEST'
+                : 'NON CONFIGURÉ'}
             </span>
           </div>
           <p className="text-sm font-bold text-white">
-            Webhook HMAC :{' '}
-            {infra.services.saspay.webhookSecretConfigured ? 'Configuré ✓' : 'Manquant ✗'}
+            Signature Webhook :{' '}
+            {infra.services.saspay.webhookSecretConfigured ? 'Configurée ✓' : 'Manquante ✗'}
           </p>
           <p className="text-[11px] text-slate-400">
             {infra.services.saspay.mode === 'sandbox'
-              ? 'Mode Sandbox (sk_test_) — basculer sk_live_ au lancement.'
-              : 'Mode Production actif.'}
+              ? 'Mode test actif (sk_test_) — basculer vers sk_live_ au lancement.'
+              : 'Mode production actif.'}
           </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-              <Mail className="w-4 h-4 text-sky-400" /> Resend E-mails
+              <Mail className="w-4 h-4 text-sky-400" /> Courriels Resend
             </span>
             <span
               className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
@@ -163,13 +167,13 @@ export function VaultInfraPanel({
                   : 'bg-amber-500/15 text-amber-300'
               }`}
             >
-              {infra.services.resend.usingSandboxSender ? 'SANDBOX' : 'VÉRIFIÉ'}
+              {infra.services.resend.usingSandboxSender ? 'MODE TEST' : 'VÉRIFIÉ'}
             </span>
           </div>
           <p className="text-xs font-mono text-white truncate">{infra.services.resend.fromAddress}</p>
           <p className="text-[11px] text-slate-400">
             {infra.services.resend.usingSandboxSender
-              ? 'Expéditeur test — achetez un domaine pour débloquer l’envoi tiers.'
+              ? 'Expéditeur de test — achetez un domaine pour débloquer l’envoi aux clients.'
               : 'Domaine vérifié actif.'}
           </p>
         </div>
@@ -180,15 +184,15 @@ export function VaultInfraPanel({
               <Cpu className="w-4 h-4 text-amber-400" /> IA &amp; Connecteurs
             </span>
             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300">
-              {infra.services.ai.geminiConfigured ? 'ACTIF' : 'OFF'}
+              {infra.services.ai.geminiConfigured ? 'ACTIF' : 'INACTIF'}
             </span>
           </div>
           <div className="grid grid-cols-2 gap-1 text-[10px] text-slate-300">
-            <span>Gemini: {infra.services.ai.geminiConfigured ? '✓' : '✗'}</span>
-            <span>Composio: {infra.services.ai.composioOauth ? '✓' : '✗'}</span>
-            <span>CF AI: {infra.services.ai.cloudflareWorkersAi ? '✓' : '✗'}</span>
-            <span>HF FLUX: {infra.services.ai.huggingfaceFlux ? '✓' : '✗'}</span>
-            <span>Cal.com: {infra.services.ai.calcom ? '✓' : '✗'}</span>
+            <span>Gemini : {infra.services.ai.geminiConfigured ? '✓' : '✗'}</span>
+            <span>Composio : {infra.services.ai.composioOauth ? '✓' : '✗'}</span>
+            <span>Cloudflare IA : {infra.services.ai.cloudflareWorkersAi ? '✓' : '✗'}</span>
+            <span>HF FLUX : {infra.services.ai.huggingfaceFlux ? '✓' : '✗'}</span>
+            <span>Cal.com : {infra.services.ai.calcom ? '✓' : '✗'}</span>
           </div>
         </div>
       </div>
@@ -199,7 +203,7 @@ export function VaultInfraPanel({
           <div>
             <h4 className="text-sm font-bold text-white flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Posture de Sécurité Zero-Trust du Coffre</span>
+              <span>Niveau de sécurité du Coffre</span>
             </h4>
             <p className="text-[11px] text-slate-400">
               {infra.vaultPosture.activeSessionsCount} session(s) active(s) actuellement

@@ -75,7 +75,7 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
       if (res.ok && data.success) {
         onVerified();
       } else {
-        setError(data?.error || 'Code TOTP refusé.');
+        setError(data?.error || 'Code d’authentification refusé.');
       }
     } catch {
       setError('Erreur réseau lors de la vérification.');
@@ -106,10 +106,10 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
       if (res.ok && data.success) {
         onVerified();
       } else {
-        setError(data?.error || 'Passkey refusée.');
+        setError(data?.error || 'Clé biométrique refusée.');
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Échec vérification biométrique.');
+      setError(err instanceof Error ? err.message : 'Échec de la vérification biométrique.');
     } finally {
       setSubmitting(false);
     }
@@ -124,8 +124,8 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
               <ShieldAlert className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-white">Confirmation Critique (Step-Up MFA)</h3>
-              <p className="text-[11px] text-slate-400">Validation valable 5 minutes pour actions sensibles</p>
+              <h3 className="text-sm font-bold text-white">Confirmation de sécurité renforcée</h3>
+              <p className="text-[11px] text-slate-400">Validation valable 5 minutes pour les actions sensibles</p>
             </div>
           </div>
           <button
@@ -159,13 +159,13 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
                   className="w-full flex items-center justify-center gap-2.5 py-3 px-4 rounded-2xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-bold shadow-lg shadow-violet-600/20 cursor-pointer disabled:opacity-50"
                 >
                   <Fingerprint className="w-4 h-4" />
-                  <span>Confirmer avec Passkey / Biométrie</span>
+                  <span>Confirmer par empreinte ou reconnaissance faciale</span>
                 </button>
               )}
 
               <form onSubmit={handleVerifyTotp} className="space-y-3">
                 <label className="block text-xs font-semibold text-slate-300">
-                  Ou saisissez votre code Google Authenticator (6 chiffres) :
+                  Ou saisissez votre code d’authentification (6 chiffres) :
                 </label>
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">
