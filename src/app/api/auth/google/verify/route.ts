@@ -6,6 +6,7 @@ import {
   isSupportedAuthProvider,
   resolveOrCreateOAuthUser,
 } from '@/lib/oauth-user';
+import { extractServerRequestTelemetry } from '@/lib/device-telemetry';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,10 +21,12 @@ export async function POST(req: NextRequest) {
         const provider: AuthOAuthProvider = isSupportedAuthProvider(providerRaw)
           ? providerRaw
           : 'google';
+        const telemetry = extractServerRequestTelemetry(req);
         const userRecord = await resolveOrCreateOAuthUser({
           email: verified.email,
           provider,
           authUserId: verified.id || verified.userId,
+          telemetry,
         });
         return NextResponse.json({ success: true, user: userRecord });
       }
@@ -63,6 +66,7 @@ export async function POST(req: NextRequest) {
 
     const rawProv = String(data.user.app_metadata?.provider || 'google').toLowerCase();
     const provider: AuthOAuthProvider = isSupportedAuthProvider(rawProv) ? rawProv : 'google';
+    const telemetry = extractServerRequestTelemetry(req);
     const userRecord = await resolveOrCreateOAuthUser({
       email: data.user.email,
       fullName:
@@ -72,6 +76,7 @@ export async function POST(req: NextRequest) {
       avatarUrl: data.user.user_metadata?.avatar_url || data.user.user_metadata?.picture || '',
       provider,
       authUserId: data.user.id,
+      telemetry,
     });
 
     const signedToken = createSignedSession({

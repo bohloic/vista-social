@@ -26,6 +26,7 @@ import {
   Bell,
   MessageSquare,
   Sparkles,
+  Lock,
 } from 'lucide-react';
 import { ClayPiggyBankIcon } from '@/components/Clay3DIcons';
 import {
@@ -36,6 +37,11 @@ import {
   ROLE_LABELS,
   UserRole,
 } from '@/lib/permissions';
+import {
+  AccessTier,
+  FeatureKey,
+  getRequiredFeatureForRoute,
+} from '@/lib/entitlements';
 
 interface SidebarProps {
   onOpenComposer?: () => void;
@@ -48,6 +54,13 @@ interface SidebarUser {
   email: string;
   avatarUrl?: string;
   workspaceName: string;
+  badgeLabel: string;
+  accessTier: AccessTier;
+  trialDaysRemaining: number;
+  isExpired: boolean;
+  isWorkspaceOwner: boolean;
+  canMutateOwnWorkspace: boolean;
+  features: Partial<Record<FeatureKey, boolean>>;
 }
 
 const navItems = [
@@ -89,6 +102,13 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
     email: '',
     avatarUrl: '',
     workspaceName: 'Mon Espace',
+    badgeLabel: 'FREE',
+    accessTier: 'free',
+    trialDaysRemaining: 0,
+    isExpired: false,
+    isWorkspaceOwner: false,
+    canMutateOwnWorkspace: false,
+    features: {},
   });
   const [collapsed, setCollapsed] = useState<boolean>(false);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -107,6 +127,13 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
             email: data.user.email || '',
             avatarUrl: data.user.avatarUrl || '',
             workspaceName: data.user.workspace?.name || 'Mon Espace',
+            badgeLabel: data.user.badgeLabel || (verifiedRole === 'super_admin' ? 'SUPER' : 'FREE'),
+            accessTier: data.user.accessTier || (verifiedRole === 'super_admin' ? 'super_admin' : 'free'),
+            trialDaysRemaining: Number(data.user.trialDaysRemaining || 0),
+            isExpired: Boolean(data.user.isExpired),
+            isWorkspaceOwner: Boolean(data.user.isWorkspaceOwner),
+            canMutateOwnWorkspace: Boolean(data.user.canMutateOwnWorkspace),
+            features: data.user.features || {},
           });
           try {
             localStorage.setItem('pulsesocial_user', JSON.stringify(data.user));
@@ -139,6 +166,13 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
             email: parsed.email || '',
             avatarUrl: parsed.avatarUrl || '',
             workspaceName: parsed.workspace?.name || parsed.workspaceName || 'Mon Espace',
+            badgeLabel: parsed.badgeLabel || 'FREE',
+            accessTier: parsed.accessTier || 'free',
+            trialDaysRemaining: Number(parsed.trialDaysRemaining || 0),
+            isExpired: Boolean(parsed.isExpired),
+            isWorkspaceOwner: Boolean(parsed.isWorkspaceOwner),
+            canMutateOwnWorkspace: Boolean(parsed.canMutateOwnWorkspace),
+            features: parsed.features || {},
           });
         }
       }
@@ -179,8 +213,32 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
 
   const effectiveRole: UserRole = role || 'client';
   const capabilities = getRoleCapabilities(effectiveRole);
-  const visibleNavItems = navItems.filter((item) => canAccessRoute(effectiveRole, item.href));
+  // Workspace owners in Trial/Free still see navigation links (locked items show Lock badge & open contextual paywall)
+  const visibleNavItems = navItems.filter(
+    (item) =>
+      canAccessRoute(effectiveRole, item.href) ||
+      (effectiveRole === 'client' && userInfo.isWorkspaceOwner)
+  );
   const canSeeBilling = canAccessRoute(effectiveRole, '/billing');
+  const canCreatePost = capabilities.canCreateDrafts || userInfo.canMutateOwnWorkspace;
+
+  const badgeStyle =
+    userInfo.accessTier === 'super_admin'
+      ? 'bg-purple-50 text-purple-700 border-purple-200'
+      : userInfo.accessTier === 'lifetime_free' || userInfo.badgeLabel === 'AGENCE'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : userInfo.accessTier === 'paid'
+          ? 'bg-violet-50 text-[#7C3AED] border-violet-200'
+          : userInfo.accessTier === 'trial'
+            ? 'bg-amber-50 text-amber-700 border-amber-200'
+            : 'bg-slate-100 text-slate-600 border-slate-200';
+
+  const roleDisplayLabel =
+    effectiveRole === 'client' && userInfo.accessTier === 'trial'
+      ? 'Essai Pro 7j'
+      : effectiveRole === 'client' && userInfo.isWorkspaceOwner
+        ? 'Titulaire Free'
+        : ROLE_LABELS[effectiveRole];
 
   // On mobile drawer (isOpen), always render full width labels
   const isCompact = collapsed && !isOpen;
@@ -265,9 +323,14 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
                 <h1 className="font-fredoka font-semibold text-base text-[#1E1B4B] tracking-tight flex items-center gap-1">
                   <span>Pulse</span>
                   <span className="text-[#7C3AED]">Social</span>
-                  <span className="text-[9px] uppercase font-bold font-jakarta px-1.5 py-0.5 rounded-full bg-violet-50 text-[#7C3AED] border border-violet-200">
-                    PRO
-                  </span>
+                  {roleLoaded && (
+                    <span
+                      data-testid="sidebar-plan-badge"
+                      className={`text-[9px] uppercase font-bold font-jakarta px-1.5 py-0.5 rounded-full border ${badgeStyle}`}
+                    >
+                      {userInfo.badgeLabel}
+                    </span>
+                  )}
                 </h1>
                 <div className="flex items-center gap-1 mt-0.5">
                   {roleLoaded ? (
@@ -276,7 +339,7 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
                       className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border ${ROLE_BADGE_STYLES[effectiveRole]}`}
                     >
                       <ShieldCheck className="w-3 h-3 shrink-0" />
-                      <span>{ROLE_LABELS[effectiveRole]}</span>
+                      <span>{roleDisplayLabel}</span>
                     </span>
                   ) : (
                     <span className="h-4 w-20 bg-slate-100 rounded-full animate-pulse inline-block" />
@@ -364,7 +427,7 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
             </div>
           </div>
 
-          {capabilities.canCreateDrafts && (
+          {canCreatePost && (
             <button
               type="button"
               onClick={() => {
@@ -394,6 +457,13 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
             visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive = pathname === item.href;
+              const requiredFeat = getRequiredFeatureForRoute(item.href);
+              const isFeatureLocked = Boolean(
+                roleLoaded &&
+                  requiredFeat &&
+                  Object.keys(userInfo.features).length > 0 &&
+                  userInfo.features[requiredFeat] === false
+              );
 
               return (
                 <Link
@@ -406,29 +476,36 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
                   } ${
                     isActive
                       ? 'bg-[#7C3AED] text-white shadow-md shadow-violet-500/20'
-                      : 'text-slate-600 hover:text-[#1E1B4B] hover:bg-violet-50/70'
+                      : isFeatureLocked
+                        ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-100/80'
+                        : 'text-slate-600 hover:text-[#1E1B4B] hover:bg-violet-50/70'
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`} />
+                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : isFeatureLocked ? 'text-slate-400' : 'text-slate-500'}`} />
                     {!isCompact && <span className="truncate">{item.label}</span>}
                   </div>
-                  {!isCompact && item.badge && (
-                    <span
-                      className={`text-[9px] font-bold font-jakarta px-2 py-0.5 rounded-full shrink-0 ${
-                        isActive
-                          ? 'bg-white/20 text-white'
-                          : item.badge === 'Smart'
-                          ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
-                          : item.badge === 'Vocal'
-                          ? 'bg-purple-50 text-purple-600 border border-purple-200'
-                          : item.badge === 'FCFA'
-                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                          : 'bg-violet-50 text-[#7C3AED] border border-violet-200'
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
+                  {!isCompact && isFeatureLocked ? (
+                    <Lock className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white/80' : 'text-amber-500'}`} />
+                  ) : (
+                    !isCompact &&
+                    item.badge && (
+                      <span
+                        className={`text-[9px] font-bold font-jakarta px-2 py-0.5 rounded-full shrink-0 ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : item.badge === 'Smart'
+                            ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
+                            : item.badge === 'Vocal'
+                            ? 'bg-purple-50 text-purple-600 border border-purple-200'
+                            : item.badge === 'FCFA'
+                            ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                            : 'bg-violet-50 text-[#7C3AED] border border-violet-200'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )
                   )}
                 </Link>
               );
@@ -436,32 +513,51 @@ export function Sidebar({ onOpenComposer, isOpen = false, onClose }: SidebarProp
           )}
         </nav>
 
-        {/* Subscription Promo Card */}
-        {!isCompact && canSeeBilling && (
-          <div className="p-4 mx-3 mb-2 rounded-2xl bg-gradient-to-br from-[#7C3AED] via-[#6D28D9] to-[#1E1B4B] text-white shadow-lg shadow-violet-500/20 relative overflow-hidden shrink-0">
-            <div className="flex items-start justify-between">
-              <div className="space-y-1 max-w-[130px]">
-                <p className="text-[11px] font-bold text-violet-200 uppercase tracking-wider font-jakarta">
-                  Passez en Pro
-                </p>
-                <h4 className="text-xs font-black font-fredoka leading-tight">
-                  Débloquez PulseSocial
-                </h4>
-                <p className="text-[10px] text-violet-200/90 leading-tight font-jakarta">
-                  Réseaux &amp; IA illimités
-                </p>
+        {/* Dynamic Subscription / Trial Promo Card */}
+        {!isCompact &&
+          canSeeBilling &&
+          userInfo.accessTier !== 'super_admin' &&
+          userInfo.accessTier !== 'lifetime_free' && (
+            <div className="p-4 mx-3 mb-2 rounded-2xl bg-gradient-to-br from-[#7C3AED] via-[#6D28D9] to-[#1E1B4B] text-white shadow-lg shadow-violet-500/20 relative overflow-hidden shrink-0">
+              <div className="flex items-start justify-between">
+                <div className="space-y-1 max-w-[140px]">
+                  <p className="text-[11px] font-bold text-violet-200 uppercase tracking-wider font-jakarta">
+                    {userInfo.accessTier === 'trial'
+                      ? `Essai Pro • J-${userInfo.trialDaysRemaining}`
+                      : userInfo.accessTier === 'paid'
+                        ? `Formule ${userInfo.badgeLabel}`
+                        : userInfo.isExpired
+                          ? 'Essai Expiré'
+                          : 'Plan Gratuit'}
+                  </p>
+                  <h4 className="text-xs font-black font-fredoka leading-tight">
+                    {userInfo.accessTier === 'trial'
+                      ? 'Gardez l’accès Pro'
+                      : userInfo.accessTier === 'paid'
+                        ? 'Abonnement Actif'
+                        : 'Débloquez PulseSocial'}
+                  </h4>
+                  <p className="text-[10px] text-violet-200/90 leading-tight font-jakarta">
+                    {userInfo.accessTier === 'trial'
+                      ? 'Sinon retour automatique au Plan Gratuit'
+                      : userInfo.accessTier === 'paid'
+                        ? 'Mobile Money & Carte SasPay'
+                        : 'IA, Inbox, CRM & Réseaux'}
+                  </p>
+                </div>
+                <ClayPiggyBankIcon className="w-12 h-12 shrink-0 drop-shadow-md" />
               </div>
-              <ClayPiggyBankIcon className="w-12 h-12 shrink-0 drop-shadow-md" />
+              <Link
+                href="/billing"
+                onClick={handleLinkClick}
+                className="mt-3 block w-full py-1.5 px-3 rounded-xl bg-white text-[#7C3AED] hover:bg-violet-50 text-[11px] font-bold font-jakarta shadow-sm transition-colors text-center cursor-pointer"
+              >
+                {userInfo.accessTier === 'paid'
+                  ? 'Gérer mon abonnement'
+                  : 'Souscrire à un abonnement'}
+              </Link>
             </div>
-            <Link
-              href="/billing"
-              onClick={handleLinkClick}
-              className="mt-3 block w-full py-1.5 px-3 rounded-xl bg-white text-[#7C3AED] hover:bg-violet-50 text-[11px] font-bold font-jakarta shadow-sm transition-colors text-center cursor-pointer"
-            >
-              Souscrire à un abonnement
-            </Link>
-          </div>
-        )}
+          )}
 
         {/* User Account Footer & Logout */}
         <div className="p-3 border-t border-slate-100 space-y-2 shrink-0">

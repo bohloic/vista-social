@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
-import { verifySignedSession } from '@/lib/auth-crypto';
+import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
+import {
+  computeEffectiveEntitlements,
+  syncWorkspaceSubscriptionLifecycle,
+} from '@/lib/entitlements';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -17,9 +21,11 @@ export async function GET(req: NextRequest) {
 
     // 1. Try cryptographic session cookie
     const sessionCookie = req.cookies.get('pulsesocial_session')?.value;
+    let decodedSession: Record<string, any> | null = null;
     if (sessionCookie) {
       const decoded = verifySignedSession(sessionCookie);
       if (decoded && (decoded.id || decoded.userId)) {
+        decodedSession = decoded;
         userId = decoded.id || decoded.userId;
         userEmail = decoded.email || '';
         userRole = decoded.role || 'client';
@@ -112,27 +118,100 @@ export async function GET(req: NextRequest) {
           }
         }
 
-        const wsObj = Array.isArray(workspace) ? workspace[0] : workspace;
-        const workspacePlan = wsObj?.plan || (profile.is_lifetime_free ? 'agency' : 'free');
+        const entitlements = await syncWorkspaceSubscriptionLifecycle({
+          supabase,
+          workspaceId: wsId || null,
+          userId: profile.id,
+          role: profile.role || userRole,
+          isLifetimeFree: Boolean(profile.is_lifetime_free),
+        });
 
-        return NextResponse.json({
+        const { data: refreshedProfile } = await supabase
+          .from('user_profiles')
+          .select('role, is_lifetime_free')
+          .eq('id', profile.id)
+          .maybeSingle();
+
+        const liveRole = refreshedProfile?.role || profile.role || userRole;
+        const liveLifetimeFree = Boolean(
+          refreshedProfile?.is_lifetime_free ?? profile.is_lifetime_free ?? isLifetimeFree
+        );
+
+        const wsObj = Array.isArray(workspace) ? workspace[0] : workspace;
+        const workspacePlan = entitlements.effectivePlan;
+
+        const res = NextResponse.json({
           authenticated: true,
           user: {
             id: profile.id,
             email: profile.email,
             fullName: profile.full_name || userFullName || 'Utilisateur',
             avatarUrl: profile.avatar_url || '',
-            role: profile.role || userRole,
-            isLifetimeFree: profile.is_lifetime_free ?? isLifetimeFree,
-            workspace: wsObj || { id: wsId, name: 'Pulse Social Studio', plan: workspacePlan },
+            role: liveRole,
+            isLifetimeFree: liveLifetimeFree,
+            workspace: wsObj
+              ? { ...wsObj, plan: workspacePlan }
+              : { id: wsId, name: 'Pulse Social Studio', plan: workspacePlan },
             workspaceId: wsId,
             workspacePlan,
+            basePlan: entitlements.basePlan,
+            accessTier: entitlements.accessTier,
+            badgeLabel: entitlements.badgeLabel,
+            isTrialActive: entitlements.isTrialActive,
+            trialStatus: entitlements.trialStatus,
+            trialEndsAt: entitlements.trialEndsAt,
+            trialDaysRemaining: entitlements.trialDaysRemaining,
+            subscriptionStatus: entitlements.subscriptionStatus,
+            subscriptionExpiresAt: entitlements.subscriptionExpiresAt,
+            subscriptionDaysRemaining: entitlements.subscriptionDaysRemaining,
+            isExpired: entitlements.isExpired,
+            features: entitlements.features,
+            limits: entitlements.limits,
+            isWorkspaceOwner: entitlements.isWorkspaceOwner,
+            canMutateOwnWorkspace: entitlements.canMutateOwnWorkspace,
+            entitlements,
           },
         });
+
+        // Re-sign session cookie automatically if role or workspace drifted (e.g. after expiration downgrade)
+        if (
+          decodedSession &&
+          (decodedSession.role !== liveRole ||
+            (wsId && (decodedSession.workspaceId || decodedSession.workspace_id) !== wsId) ||
+            Boolean(decodedSession.isLifetimeFree) !== liveLifetimeFree)
+        ) {
+          const refreshedToken = createSignedSession({
+            id: profile.id,
+            userId: profile.id,
+            email: profile.email,
+            role: liveRole,
+            workspaceId: wsId,
+            isLifetimeFree: liveLifetimeFree,
+            ...(decodedSession.authProvider ? { authProvider: decodedSession.authProvider } : {}),
+            ...(decodedSession.aal ? { aal: decodedSession.aal } : {}),
+            ...(decodedSession.mfaVerified ? { mfaVerified: decodedSession.mfaVerified } : {}),
+            exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+          });
+          res.cookies.set('pulsesocial_session', refreshedToken, {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === 'production',
+            sameSite: 'lax',
+            path: '/',
+            maxAge: 30 * 24 * 60 * 60,
+          });
+        }
+
+        return res;
       }
     }
 
     // Fallback if DB profile lookup is empty or offline
+    const fallbackEnts = computeEffectiveEntitlements({
+      workspacePlan: 'free',
+      userId,
+      role: userRole,
+      isLifetimeFree,
+    });
     return NextResponse.json({
       authenticated: true,
       user: {
@@ -142,7 +221,24 @@ export async function GET(req: NextRequest) {
         role: userRole,
         isLifetimeFree,
         workspaceId: userWorkspaceId,
-        workspace: { id: userWorkspaceId, name: 'Pulse Social Studio' },
+        workspace: { id: userWorkspaceId, name: 'Pulse Social Studio', plan: fallbackEnts.effectivePlan },
+        workspacePlan: fallbackEnts.effectivePlan,
+        basePlan: fallbackEnts.basePlan,
+        accessTier: fallbackEnts.accessTier,
+        badgeLabel: fallbackEnts.badgeLabel,
+        isTrialActive: fallbackEnts.isTrialActive,
+        trialStatus: fallbackEnts.trialStatus,
+        trialEndsAt: fallbackEnts.trialEndsAt,
+        trialDaysRemaining: fallbackEnts.trialDaysRemaining,
+        subscriptionStatus: fallbackEnts.subscriptionStatus,
+        subscriptionExpiresAt: fallbackEnts.subscriptionExpiresAt,
+        subscriptionDaysRemaining: fallbackEnts.subscriptionDaysRemaining,
+        isExpired: fallbackEnts.isExpired,
+        features: fallbackEnts.features,
+        limits: fallbackEnts.limits,
+        isWorkspaceOwner: fallbackEnts.isWorkspaceOwner,
+        canMutateOwnWorkspace: fallbackEnts.canMutateOwnWorkspace,
+        entitlements: fallbackEnts,
       },
     });
   } catch (err) {

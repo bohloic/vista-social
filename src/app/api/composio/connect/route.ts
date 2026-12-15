@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, requireWorkspaceRole, handleApiError } from '@/lib/security/guards';
+import { requireUser, requireWorkspaceRoleOrOwner, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { checkWorkspaceQuota } from '@/lib/plans';
 import {
@@ -66,12 +66,13 @@ export async function POST(req: NextRequest) {
       user.workspace_id;
 
     if (workspaceId && isUuid(workspaceId)) {
-      await requireWorkspaceRole(
-        user.id,
+      await requireWorkspaceRoleOrOwner({
+        supabase: getAdminSupabase(),
+        userId: user.id,
         workspaceId,
-        ['super_admin', 'admin', 'manager', 'editor'],
-        user.role
-      );
+        allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+        currentUserRole: user.role,
+      });
     }
 
     const targetInput = parsed.data.platform || parsed.data.toolkit || '';
@@ -102,6 +103,7 @@ export async function POST(req: NextRequest) {
             resource: 'social_accounts',
             isLifetimeFree: user.isLifetimeFree,
             role: user.role,
+            userId: user.id,
           });
           if (!quota.allowed) {
             return NextResponse.json(

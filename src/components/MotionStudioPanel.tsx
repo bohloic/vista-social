@@ -5,6 +5,8 @@ import {
   buildDeterministicMotionBlueprint,
   exportMotionFramePng,
   getMotionCanvasDimensions,
+  IMAGE_MOTION_LABELS,
+  ImageMotionId,
   loadImageElement,
   MOTION_PRESET_LABELS,
   MotionAspectRatio,
@@ -29,7 +31,16 @@ import {
   Sliders,
 } from 'lucide-react';
 
-export type StudioProvider = 'motion_design' | 'auto' | 'flux' | 'leonardo' | 'gemini_imagen' | 'n8n';
+export type StudioProvider = 'auto' | 'cloudflare' | 'flux' | 'motion_design';
+
+const VALID_PROVIDERS: StudioProvider[] = ['auto', 'cloudflare', 'flux', 'motion_design'];
+const VALID_IMAGE_MOTIONS: ImageMotionId[] = [
+  'ken_burns_zoom',
+  'floating_3d_card',
+  'parallax_pan',
+  'pulse_beat',
+  'reveal_curtain',
+];
 
 interface MotionStudioPanelProps {
   platform?: string;
@@ -47,12 +58,13 @@ export function MotionStudioPanel({
   compact = false,
 }: MotionStudioPanelProps) {
   const [prompt, setPrompt] = useState(initialPrompt);
-  const [provider, setProvider] = useState<StudioProvider>('motion_design');
+  const [provider, setProvider] = useState<StudioProvider>('auto');
   const [aspectRatio, setAspectRatio] = useState<MotionAspectRatio>('1:1');
   const [style, setStyle] = useState<
     'photorealistic' | 'cinematic' | 'vibrant' | 'luxury' | 'corporate' | 'minimalist' | 'flyer_promo' | '3d_clay'
   >('vibrant');
   const [motionPreset, setMotionPreset] = useState<MotionPresetId>('kinetic_typography');
+  const [imageMotion, setImageMotion] = useState<ImageMotionId>('ken_burns_zoom');
   const [durationSec, setDurationSec] = useState<number>(5);
 
   const [blueprint, setBlueprint] = useState<MotionBlueprint | null>(null);
@@ -61,7 +73,7 @@ export function MotionStudioPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Playback state
+  // Playback state (progressRef drives 60fps rAF loop without triggering 60 React re-renders/s)
   const [isPlaying, setIsPlaying] = useState(true);
   const [progress, setProgress] = useState(0.85);
   const [exportingType, setExportingType] = useState<'png' | 'webm' | null>(null);
@@ -71,6 +83,8 @@ export function MotionStudioPanel({
   const bgUploadRef = useRef<HTMLInputElement>(null);
   const animRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(0);
+  const progressRef = useRef<number>(0.85);
+  const timelineInputRef = useRef<HTMLInputElement>(null);
 
   // Persist /studio settings across page refresh when not inside compact modal
   useEffect(() => {
@@ -80,10 +94,11 @@ export function MotionStudioPanel({
       if (raw) {
         const d = JSON.parse(raw);
         if (typeof d.prompt === 'string' && !initialPrompt) setPrompt(d.prompt);
-        if (d.provider) setProvider(d.provider);
+        if (VALID_PROVIDERS.includes(d.provider)) setProvider(d.provider);
         if (d.aspectRatio) setAspectRatio(d.aspectRatio);
         if (d.style) setStyle(d.style);
         if (d.motionPreset) setMotionPreset(d.motionPreset);
+        if (VALID_IMAGE_MOTIONS.includes(d.imageMotion)) setImageMotion(d.imageMotion);
         if (typeof d.durationSec === 'number') setDurationSec(d.durationSec);
         if (d.blueprint) setBlueprint(d.blueprint);
       }
@@ -96,14 +111,27 @@ export function MotionStudioPanel({
   useEffect(() => {
     if (compact || typeof window === 'undefined') return;
     try {
+      const safeBlueprint =
+        blueprint && blueprint.backgroundImageUrl && blueprint.backgroundImageUrl.length > 200_000
+          ? { ...blueprint, backgroundImageUrl: null }
+          : blueprint;
       sessionStorage.setItem(
         'pulsesocial_studio_draft',
-        JSON.stringify({ prompt, provider, aspectRatio, style, motionPreset, durationSec, blueprint })
+        JSON.stringify({
+          prompt,
+          provider,
+          aspectRatio,
+          style,
+          motionPreset,
+          imageMotion,
+          durationSec,
+          blueprint: safeBlueprint,
+        })
       );
     } catch {
-      // ignore
+      // ignore quota errors
     }
-  }, [compact, prompt, provider, aspectRatio, style, motionPreset, durationSec, blueprint]);
+  }, [compact, prompt, provider, aspectRatio, style, motionPreset, imageMotion, durationSec, blueprint]);
 
   // Sync background HTMLImageElement whenever blueprint.backgroundImageUrl changes
   useEffect(() => {
@@ -120,7 +148,7 @@ export function MotionStudioPanel({
     };
   }, [blueprint?.backgroundImageUrl]);
 
-  // 60fps Canvas Motion Design animation loop
+  // 60fps Canvas Motion Design animation loop (zero React setState inside rAF)
   useEffect(() => {
     if (!blueprint || !canvasRef.current) return;
 
@@ -146,15 +174,18 @@ export function MotionStudioPanel({
     };
 
     if (!isPlaying) {
-      drawAt(progress);
+      drawAt(progressRef.current);
       return;
     }
 
-    startTimeRef.current = performance.now() - progress * durationMs;
+    startTimeRef.current = performance.now() - progressRef.current * durationMs;
     const loop = (now: number) => {
       const elapsed = (now - startTimeRef.current) % (durationMs + 700);
       const nextP = Math.min(1, elapsed / durationMs);
-      setProgress(nextP);
+      progressRef.current = nextP;
+      if (timelineInputRef.current) {
+        timelineInputRef.current.value = String(Math.round(nextP * 100));
+      }
       drawAt(nextP);
       animRef.current = requestAnimationFrame(loop);
     };
@@ -165,7 +196,7 @@ export function MotionStudioPanel({
     };
   }, [blueprint, bgImageEl, isPlaying]);
 
-  // Re-render immediately when paused & blueprint text/color changes
+  // Re-render immediately when paused & blueprint text/color/scrub changes
   useEffect(() => {
     if (!blueprint || isPlaying || !canvasRef.current) return;
     const canvas = canvasRef.current;
@@ -204,6 +235,7 @@ export function MotionStudioPanel({
           optimizeWithLLM: true,
           provider,
           motionPreset,
+          imageMotion,
           durationSec,
         }),
       });
@@ -212,7 +244,11 @@ export function MotionStudioPanel({
       if (res.ok && data?.motionBlueprint) {
         setBlueprint(data.motionBlueprint);
         setMotionPreset(data.motionBlueprint.motionPreset);
+        if (data.motionBlueprint.imageMotion) {
+          setImageMotion(data.motionBlueprint.imageMotion);
+        }
         setNotice(data.providerNotice || 'Scène Motion Design générée avec succès !');
+        progressRef.current = 0;
         setProgress(0);
         setIsPlaying(true);
         setLoading(false);
@@ -228,11 +264,13 @@ export function MotionStudioPanel({
 
     const localBp = buildDeterministicMotionBlueprint(clean, style, aspectRatio, {
       motionPreset,
+      imageMotion,
       durationSec,
       providerUsed: 'motion_design',
     });
     setBlueprint(localBp);
-    setNotice('Scène Motion Design générée sur mesure depuis votre prompt.');
+    setNotice('Scène Motion Design 60fps générée sur mesure depuis votre prompt.');
+    progressRef.current = 0;
     setProgress(0);
     setIsPlaying(true);
     setLoading(false);
@@ -245,15 +283,23 @@ export function MotionStudioPanel({
     reader.onload = (ev) => {
       const dataUrl = ev.target?.result as string;
       if (dataUrl) {
+        const activeMotion: ImageMotionId =
+          imageMotion === 'ken_burns_zoom' ? 'floating_3d_card' : imageMotion;
+        setImageMotion(activeMotion);
         setBlueprint((prev) =>
           prev
-            ? { ...prev, backgroundImageUrl: dataUrl }
+            ? { ...prev, backgroundImageUrl: dataUrl, imageMotion: activeMotion }
             : buildDeterministicMotionBlueprint(prompt || 'Visuel Produit', style, aspectRatio, {
                 motionPreset,
+                imageMotion: activeMotion,
                 durationSec,
                 backgroundImageUrl: dataUrl,
               })
         );
+        progressRef.current = 0;
+        setProgress(0);
+        setIsPlaying(true);
+        setNotice("Photo produit importée et animée en direct ! Changez le mode dans « Mouvement Image / Caméra » si besoin.");
       }
     };
     reader.readAsDataURL(file);
@@ -328,7 +374,7 @@ export function MotionStudioPanel({
               </span>
             </h4>
             <p className="text-[10px] text-slate-400">
-              Scènes animées sur mesure depuis votre prompt + connecteurs FLUX / Leonardo.AI / n8n
+              Scènes animées 60fps + animation photo produit + Cloudflare Workers AI &amp; FLUX.1
             </p>
           </div>
         </div>
@@ -371,12 +417,10 @@ export function MotionStudioPanel({
               onChange={(e) => setProvider(e.target.value as StudioProvider)}
               className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-white/10 bg-slate-900 text-slate-100"
             >
-              <option value="motion_design">Motion Design Studio (Instantané)</option>
-              <option value="auto">API Sur Mesure Auto (n8n / FLUX / Leonardo)</option>
+              <option value="auto">Auto Gratuit (Cloudflare AI → FLUX)</option>
+              <option value="cloudflare">Cloudflare Workers AI (FLUX.1)</option>
               <option value="flux">FLUX.1 (HuggingFace API)</option>
-              <option value="leonardo">Leonardo.AI API</option>
-              <option value="gemini_imagen">Gemini Imagen 3</option>
-              <option value="n8n">Webhook n8n Sur Mesure</option>
+              <option value="motion_design">Motion Design Studio 60fps (Sans API)</option>
             </select>
           </div>
 
@@ -423,7 +467,33 @@ export function MotionStudioPanel({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div>
+            <label className="block text-[10px] font-semibold text-slate-400 mb-1">
+              Mouvement Image / Caméra :
+            </label>
+            <select
+              value={imageMotion}
+              onChange={(e) => {
+                const nextM = e.target.value as ImageMotionId;
+                setImageMotion(nextM);
+                if (blueprint) {
+                  updateBlueprintField('imageMotion', nextM);
+                  progressRef.current = 0;
+                  setProgress(0);
+                  setIsPlaying(true);
+                }
+              }}
+              className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-white/10 bg-slate-900 text-slate-100"
+            >
+              {IMAGE_MOTION_LABELS.map((im) => (
+                <option key={im.id} value={im.id}>
+                  {im.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div>
             <label className="block text-[10px] font-semibold text-slate-400 mb-1">
               Direction artistique :
@@ -527,7 +597,14 @@ export function MotionStudioPanel({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setIsPlaying((p) => !p)}
+                onClick={() => {
+                  if (isPlaying) {
+                    setProgress(progressRef.current);
+                    setIsPlaying(false);
+                  } else {
+                    setIsPlaying(true);
+                  }
+                }}
                 className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
               >
                 {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
@@ -536,6 +613,7 @@ export function MotionStudioPanel({
               <button
                 type="button"
                 onClick={() => {
+                  progressRef.current = 0;
                   setProgress(0);
                   setIsPlaying(true);
                 }}
@@ -547,11 +625,31 @@ export function MotionStudioPanel({
             </div>
           </div>
 
-          <div className="rounded-2xl overflow-hidden border border-indigo-500/40 bg-slate-950 flex items-center justify-center p-2">
+          <div className="rounded-2xl overflow-hidden border border-indigo-500/40 bg-slate-950 flex flex-col items-center justify-center p-2 gap-2">
             <canvas
               ref={canvasRef}
               className="max-h-72 w-auto max-w-full rounded-xl shadow-xl"
             />
+            <div className="w-full flex items-center gap-2 px-1">
+              <span className="text-[10px] text-slate-400 font-semibold shrink-0">Timeline</span>
+              <input
+                ref={timelineInputRef}
+                type="range"
+                min={0}
+                max={100}
+                defaultValue={85}
+                onChange={(e) => {
+                  const p = Number(e.target.value) / 100;
+                  progressRef.current = p;
+                  setProgress(p);
+                  if (isPlaying && blueprint) {
+                    const durationMs = Math.max(3, blueprint.durationSec) * 1000;
+                    startTimeRef.current = performance.now() - p * durationMs;
+                  }
+                }}
+                className="w-full accent-violet-500 cursor-pointer h-1.5"
+              />
+            </div>
           </div>
 
           {/* Real-time Text & Palette Editor */}

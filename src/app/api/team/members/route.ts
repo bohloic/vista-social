@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
+import { requireUser, requireWorkspaceRole, requireWorkspaceRoleOrOwner, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { checkWorkspaceQuota } from '@/lib/plans';
+import { requireFeatureEntitlement } from '@/lib/entitlements';
 import { resolveAppOrigin } from '@/lib/composio';
 import { isResendConfigured, sendTeamInviteEmail } from '@/lib/resend';
 import { z } from 'zod';
@@ -190,12 +191,28 @@ export async function POST(req: NextRequest) {
       throw new ApiError(422, 'MISSING_WORKSPACE', 'Aucun espace de travail actif trouvé pour votre compte.');
     }
 
-    // RBAC: Only super_admin or admin can invite new members
-    await requireWorkspaceRole(user.id, targetWsId, ['super_admin', 'admin'], user.role);
+    // RBAC & Entitlement: requires active trial or paid team_management entitlement
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId: targetWsId,
+      feature: 'team_management',
+    });
 
-    // Non-super_admin cannot grant super_admin role
+    await requireWorkspaceRoleOrOwner({
+      supabase,
+      userId: user.id,
+      workspaceId: targetWsId,
+      allowedRoles: ['super_admin', 'admin'],
+      currentUserRole: user.role,
+    });
+
+    // Non-super_admin cannot grant super_admin role; non-paid Trial owner cannot grant admin role
     if (role === 'super_admin' && user.role !== 'super_admin') {
       throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut attribuer le rôle Super Admin', 403);
+    }
+    if (role === 'admin' && user.role !== 'super_admin' && user.role !== 'admin') {
+      throw new ApiError(403, 'FORBIDDEN', 'Le rôle Admin PME nécessite un abonnement actif.');
     }
 
     const quota = await checkWorkspaceQuota({
@@ -204,6 +221,7 @@ export async function POST(req: NextRequest) {
       resource: 'team_members',
       isLifetimeFree: user.isLifetimeFree,
       role: user.role,
+      userId: user.id,
     });
     if (!quota.allowed) {
       return NextResponse.json(
@@ -363,11 +381,26 @@ export async function PATCH(req: NextRequest) {
       throw new ApiError(422, 'MISSING_WORKSPACE', 'Aucun espace de travail actif trouvé');
     }
 
-    // RBAC: Only super_admin or admin can modify roles / member profile
-    await requireWorkspaceRole(user.id, targetWsId, ['super_admin', 'admin'], user.role);
+    // RBAC & Entitlement: super_admin, admin, or active Trial owner
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId: targetWsId,
+      feature: 'team_management',
+    });
+    await requireWorkspaceRoleOrOwner({
+      supabase,
+      userId: user.id,
+      workspaceId: targetWsId,
+      allowedRoles: ['super_admin', 'admin'],
+      currentUserRole: user.role,
+    });
 
     if (role === 'super_admin' && user.role !== 'super_admin') {
       throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut nommer un autre Super Admin', 403);
+    }
+    if (role === 'admin' && user.role !== 'super_admin' && user.role !== 'admin') {
+      throw new ApiError(403, 'FORBIDDEN', 'Le rôle Admin PME nécessite un abonnement actif.');
     }
 
     let updatedMember: Record<string, unknown> | null = null;
@@ -432,8 +465,14 @@ export async function DELETE(req: NextRequest) {
       throw new ApiError('BAD_REQUEST', 'userId et workspaceId requis', 400);
     }
 
-    // RBAC check
-    await requireWorkspaceRole(user.id, targetWsId, ['super_admin', 'admin'], user.role);
+    // RBAC check (allow owner to remove collaborators even after downgrade)
+    await requireWorkspaceRoleOrOwner({
+      supabase,
+      userId: user.id,
+      workspaceId: targetWsId,
+      allowedRoles: ['super_admin', 'admin'],
+      currentUserRole: user.role,
+    });
 
     // Prevent self-lockout
     if (targetUserId === user.id) {

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
+import { requireUser, requireWorkspaceRoleOrOwner, ApiError, handleApiError } from '@/lib/security/guards';
+import { requireFeatureEntitlement } from '@/lib/entitlements';
 import {
   createCalComEventType,
   fetchCalComProfile,
@@ -33,6 +34,13 @@ export async function GET(req: NextRequest) {
     const supabase = getAdminSupabase();
     const wsId = user.workspaceId || user.workspace_id;
 
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId: wsId,
+      feature: 'inbox',
+    });
+
     const config = await loadWorkspaceCalComConfig(supabase, wsId);
     return NextResponse.json({
       success: true,
@@ -51,12 +59,26 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const user = await requireUser(req);
+    const supabase = getAdminSupabase();
     const wsId = user.workspaceId || user.workspace_id || 'default';
     if (wsId && /^[0-9a-f-]{36}$/i.test(wsId)) {
-      await requireWorkspaceRole(user.id, wsId, ['super_admin', 'admin'], user.role);
+      await requireWorkspaceRoleOrOwner({
+        supabase,
+        userId: user.id,
+        workspaceId: wsId,
+        allowedRoles: ['super_admin', 'admin'],
+        currentUserRole: user.role,
+      });
     } else if (user.role !== 'super_admin' && user.role !== 'admin') {
       throw new ApiError(403, 'FORBIDDEN', 'Configuration réservée aux administrateurs.');
     }
+
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId: wsId,
+      feature: 'inbox',
+    });
 
     const body = await req.json();
     const parsed = calComSaveSchema.safeParse(body);
@@ -75,7 +97,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabase = getAdminSupabase();
     let username: string | undefined;
     let resolvedBookingUrl = bookingUrl || '';
 

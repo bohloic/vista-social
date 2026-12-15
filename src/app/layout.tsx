@@ -107,12 +107,12 @@ export default function RootLayout({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newPost),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || 'Erreur lors de l’enregistrement de la publication');
       }
       window.dispatchEvent(new Event('posts-updated'));
-      return true;
+      return data;
     } catch (err) {
       console.error('Error saving post', err);
       throw err;

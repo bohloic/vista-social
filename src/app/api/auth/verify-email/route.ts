@@ -4,8 +4,25 @@ import { getAdminSupabase } from '@/lib/supabase';
 import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { EmailOtpDelivery, sendEmailOtpCode, verifyEmailOtpCode } from '@/lib/email-otp';
+import {
+  ClientDeviceSignalsInput,
+  evaluateTrialEligibility,
+  extractServerRequestTelemetry,
+  recordDeviceTelemetryEvent,
+  recordTrialConsumption,
+} from '@/lib/device-telemetry';
+import { syncWorkspaceSubscriptionLifecycle, TRIAL_DURATION_DAYS } from '@/lib/entitlements';
 
 export const dynamic = 'force-dynamic';
+
+const ADMIN_EMAILS = process.env.ADMIN_EMAILS
+  ? process.env.ADMIN_EMAILS.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+  : [];
+
+const isAdminEmail = (email: string) => {
+  const clean = email.toLowerCase().trim();
+  return ADMIN_EMAILS.some((adm) => clean === adm);
+};
 
 const verifyEmailSchema = z
   .object({
@@ -144,37 +161,100 @@ export async function POST(req: NextRequest) {
           .maybeSingle();
 
         if (existing) {
+          const entitlements = await syncWorkspaceSubscriptionLifecycle({
+            supabase,
+            workspaceId: existing.workspace_id,
+            userId: existing.id,
+            role: existing.role || 'client',
+            isLifetimeFree: Boolean(existing.is_lifetime_free),
+          });
+          const { data: freshProfile } = await supabase
+            .from('user_profiles')
+            .select('role, is_lifetime_free')
+            .eq('id', existing.id)
+            .maybeSingle();
+
           const wsObj = Array.isArray(existing.workspaces) ? existing.workspaces[0] : existing.workspaces;
           userRecord = {
             id: existing.id,
             email: existing.email,
             fullName: existing.full_name || String(challenge.fullName || cleanEmail.split('@')[0]),
-            role: existing.role || 'admin',
-            isLifetimeFree: Boolean(existing.is_lifetime_free),
+            role: freshProfile?.role || existing.role || 'client',
+            isLifetimeFree: Boolean(freshProfile?.is_lifetime_free ?? existing.is_lifetime_free),
             workspaceId: existing.workspace_id || null,
             workspaceName:
               wsObj && typeof wsObj.name === 'string' ? wsObj.name : 'PulseSocial Workspace',
           };
+          void entitlements;
         } else {
+          const isAdmin = isAdminEmail(cleanEmail);
+          const assignedRole = isAdmin ? 'super_admin' : 'client';
+          const isLifetimeFree = isAdmin;
           const userDisplayName = String(challenge.fullName || cleanEmail.split('@')[0]);
-          const { data: workspace } = await supabase
+          const clientSignals = (challenge.deviceSignals || undefined) as
+            | ClientDeviceSignalsInput
+            | undefined;
+          const telemetry = extractServerRequestTelemetry(req, clientSignals);
+
+          const trialCheck = await evaluateTrialEligibility({
+            supabase,
+            email: cleanEmail,
+            deviceFingerprintHash: telemetry.deviceFingerprintHash,
+            ipHash: telemetry.ipHash,
+            isAdminEmail: isAdmin,
+          });
+
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const trialEndsIso = new Date(
+            nowMs + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000
+          ).toISOString();
+
+          const wsBasePayload = {
+            name: `Espace ${userDisplayName}`,
+            slug: `ws-${nowMs}-${Math.random().toString(36).substring(2, 6)}`,
+            plan: isAdmin ? 'agency' : 'free',
+          };
+
+          const wsFullPayload = isAdmin
+            ? wsBasePayload
+            : trialCheck.eligible
+              ? {
+                  ...wsBasePayload,
+                  trial_plan: 'pro',
+                  trial_status: 'active',
+                  trial_started_at: nowIso,
+                  trial_ends_at: trialEndsIso,
+                }
+              : {
+                  ...wsBasePayload,
+                  trial_plan: 'pro',
+                  trial_status: 'ineligible',
+                };
+
+          let wsRes = await supabase
             .from('workspaces')
-            .insert({
-              name: `Espace ${userDisplayName}`,
-              slug: `ws-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-              plan: 'free',
-            })
+            .insert(wsFullPayload)
             .select('id, name')
             .maybeSingle();
 
+          if (wsRes.error) {
+            wsRes = await supabase
+              .from('workspaces')
+              .insert(wsBasePayload)
+              .select('id, name')
+              .maybeSingle();
+          }
+
+          const workspace = wsRes.data;
           const workspaceId = workspace?.id || null;
           const workspaceName = workspace?.name || `Espace ${userDisplayName}`;
 
           const profilePayload: Record<string, unknown> = {
             email: cleanEmail,
             full_name: userDisplayName,
-            role: 'admin',
-            is_lifetime_free: false,
+            role: assignedRole,
+            is_lifetime_free: isLifetimeFree,
             password_hash: String(challenge.passwordHash || ''),
             salt: String(challenge.salt || ''),
           };
@@ -200,22 +280,95 @@ export async function POST(req: NextRequest) {
 
           if (workspaceId) {
             try {
+              await supabase
+                .from('workspaces')
+                .update({ owner_user_id: createdUser.id })
+                .eq('id', workspaceId);
+            } catch {
+              // ignore if migration not yet applied
+            }
+
+            try {
               await supabase.from('workspace_members').insert({
                 workspace_id: workspaceId,
                 user_id: createdUser.id,
-                role: 'admin',
+                role: assignedRole,
               });
             } catch {
               // ignore member link if table not present
             }
+
+            if (!isAdmin) {
+              if (trialCheck.eligible) {
+                await recordTrialConsumption({
+                  supabase,
+                  email: cleanEmail,
+                  deviceFingerprintHash: telemetry.deviceFingerprintHash,
+                  ipHash: telemetry.ipHash,
+                  userId: createdUser.id,
+                  workspaceId,
+                  trialStartedAt: nowIso,
+                  trialEndsAt: trialEndsIso,
+                });
+                try {
+                  await supabase.from('subscription_events').insert({
+                    workspace_id: workspaceId,
+                    user_id: createdUser.id,
+                    event_type: 'trial_started',
+                    from_plan: 'free',
+                    to_plan: 'trial_pro',
+                    metadata: { trialEndsAt: trialEndsIso, days: TRIAL_DURATION_DAYS },
+                  });
+                } catch {
+                  // non-blocking
+                }
+              } else {
+                try {
+                  await supabase.from('subscription_events').insert({
+                    workspace_id: workspaceId,
+                    user_id: createdUser.id,
+                    event_type: 'trial_blocked_reuse',
+                    from_plan: 'free',
+                    to_plan: 'free',
+                    metadata: { reason: trialCheck.reason, riskFlags: trialCheck.riskFlags },
+                  });
+                } catch {
+                  // non-blocking
+                }
+              }
+            }
+          }
+
+          await recordDeviceTelemetryEvent({
+            supabase,
+            userId: createdUser.id,
+            userEmail: createdUser.email,
+            workspaceId,
+            eventType: 'register',
+            telemetry,
+            riskScore: trialCheck.riskScore,
+            riskFlags: trialCheck.riskFlags,
+          });
+
+          if (!isAdmin) {
+            await recordDeviceTelemetryEvent({
+              supabase,
+              userId: createdUser.id,
+              userEmail: createdUser.email,
+              workspaceId,
+              eventType: trialCheck.eligible ? 'trial_started' : 'trial_blocked',
+              telemetry,
+              riskScore: trialCheck.riskScore,
+              riskFlags: trialCheck.riskFlags,
+            });
           }
 
           userRecord = {
             id: createdUser.id,
             email: createdUser.email,
             fullName: createdUser.full_name,
-            role: createdUser.role || 'admin',
-            isLifetimeFree: false,
+            role: createdUser.role || assignedRole,
+            isLifetimeFree,
             workspaceId: createdUser.workspace_id,
             workspaceName,
           };
@@ -234,6 +387,35 @@ export async function POST(req: NextRequest) {
           );
         }
 
+        await syncWorkspaceSubscriptionLifecycle({
+          supabase,
+          workspaceId: existingLoginUser.workspace_id,
+          userId: existingLoginUser.id,
+          role: existingLoginUser.role || 'client',
+          isLifetimeFree: Boolean(existingLoginUser.is_lifetime_free),
+        });
+
+        const { data: freshProfile } = await supabase
+          .from('user_profiles')
+          .select('role, is_lifetime_free')
+          .eq('id', existingLoginUser.id)
+          .maybeSingle();
+
+        const clientSignals = (challenge.deviceSignals || undefined) as
+          | ClientDeviceSignalsInput
+          | undefined;
+        const telemetry = extractServerRequestTelemetry(req, clientSignals);
+        await recordDeviceTelemetryEvent({
+          supabase,
+          userId: existingLoginUser.id,
+          userEmail: existingLoginUser.email,
+          workspaceId: existingLoginUser.workspace_id || null,
+          eventType: 'login',
+          telemetry,
+          riskScore: 0,
+          riskFlags: [],
+        });
+
         const wsObj = Array.isArray(existingLoginUser.workspaces)
           ? existingLoginUser.workspaces[0]
           : existingLoginUser.workspaces;
@@ -241,8 +423,8 @@ export async function POST(req: NextRequest) {
           id: existingLoginUser.id,
           email: existingLoginUser.email,
           fullName: existingLoginUser.full_name || cleanEmail.split('@')[0],
-          role: existingLoginUser.role || 'client',
-          isLifetimeFree: Boolean(existingLoginUser.is_lifetime_free),
+          role: freshProfile?.role || existingLoginUser.role || 'client',
+          isLifetimeFree: Boolean(freshProfile?.is_lifetime_free ?? existingLoginUser.is_lifetime_free),
           workspaceId: existingLoginUser.workspace_id || null,
           workspaceName:
             wsObj && typeof wsObj.name === 'string' ? wsObj.name : 'PulseSocial Workspace',

@@ -34,8 +34,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
   free: {
     id: 'free',
     name: 'Découverte Gratuit',
-    badge: 'Essai Gratuit',
-    description: 'Pour découvrir PulseSocial avec votre premier réseau social et votre page bio.',
+    badge: 'Plan Gratuit',
+    description: 'Plan gratuit permanent après votre essai : 1 réseau social, 5 posts/mois et 1 Pulse Page.',
     price: {
       XOF: { amount: 0, symbol: 'FCFA', period: '/mois' },
       EUR: { amount: 0, symbol: '€', period: '/mois' },
@@ -44,16 +44,15 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     limits: {
       socialAccounts: 1,
       pulsePages: 1,
-      teamMembers: 3,
-      monthlyPosts: 10,
-      monthlyAiCredits: 15,
+      teamMembers: 1,
+      monthlyPosts: 5,
+      monthlyAiCredits: 0,
     },
     features: [
-      '1 compte social connecté & workflow complet',
-      'Création de workspace & équipe (jusqu’à 3 membres)',
-      '10 publications programmées / mois',
+      '1 compte social connecté & Planificateur de base',
+      '5 publications programmées / mois',
       '1 Pulse Page (Link-in-bio)',
-      '15 générations IA & Motion Design / mois',
+      'Analytics essentiels (7 derniers jours)',
     ],
     popular: false,
   },
@@ -70,16 +69,16 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     limits: {
       socialAccounts: 3,
       pulsePages: 2,
-      teamMembers: 5,
+      teamMembers: 3,
       monthlyPosts: 60,
       monthlyAiCredits: 50,
     },
     features: [
       'Jusqu’à 3 comptes sociaux connectés',
       '60 publications / mois & Calendrier mensuel',
-      'Génération de légendes IA Gemini 3.5 Flash Lite (50/mois)',
+      'Génération IA & Studio Motion (50 crédits/mois)',
       'Boîte de réception unifiée (DMs & Commentaires)',
-      '2 Pulse Pages (Link-in-bio dynamique)',
+      '2 Pulse Pages & équipe jusqu’à 3 membres',
     ],
     popular: false,
   },
@@ -204,22 +203,39 @@ export async function getWorkspaceUsageAndPlan(params: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: any;
   workspaceId: string;
+  userId?: string;
+  role?: string;
+  isLifetimeFree?: boolean;
 }) {
-  const { supabase, workspaceId } = params;
-  const { data: ws } = await supabase
-    .from('workspaces')
-    .select('id, name, plan')
-    .eq('id', workspaceId)
-    .maybeSingle();
+  const { supabase, workspaceId, userId, role, isLifetimeFree } = params;
+  const { syncWorkspaceSubscriptionLifecycle, getMonthlyAiCreditsUsed } = await import(
+    '@/lib/entitlements'
+  );
 
-  const plan = normalizePlanId(ws?.plan);
+  const [{ data: ws }, entitlements] = await Promise.all([
+    supabase
+      .from('workspaces')
+      .select('id, name, plan')
+      .eq('id', workspaceId)
+      .maybeSingle(),
+    syncWorkspaceSubscriptionLifecycle({
+      supabase,
+      workspaceId,
+      userId,
+      role,
+      isLifetimeFree,
+    }),
+  ]);
+
+  const plan = normalizePlanId(entitlements.effectivePlan);
   const planConfig = PLAN_CATALOG[plan];
+  const effectiveLimits = entitlements.limits;
 
   const monthStart = new Date();
   monthStart.setUTCDate(1);
   monthStart.setUTCHours(0, 0, 0, 0);
 
-  const [socialRes, pagesRes, membersRes, postsRes] = await Promise.all([
+  const [socialRes, pagesRes, membersRes, postsRes, aiUsed] = await Promise.all([
     supabase
       .from('social_accounts')
       .select('id', { count: 'exact', head: true })
@@ -237,17 +253,20 @@ export async function getWorkspaceUsageAndPlan(params: {
       .select('id', { count: 'exact', head: true })
       .eq('workspace_id', workspaceId)
       .gte('created_at', monthStart.toISOString()),
+    getMonthlyAiCreditsUsed({ supabase, workspaceId }),
   ]);
 
   return {
     workspaceName: ws?.name || 'Mon Espace PulseSocial',
     plan,
     planConfig,
+    entitlements,
     usage: {
-      socialAccounts: { current: socialRes.count || 0, limit: planConfig.limits.socialAccounts },
-      pulsePages: { current: pagesRes.count || 0, limit: planConfig.limits.pulsePages },
-      teamMembers: { current: membersRes.count || 0, limit: planConfig.limits.teamMembers },
-      monthlyPosts: { current: postsRes.count || 0, limit: planConfig.limits.monthlyPosts },
+      socialAccounts: { current: socialRes.count || 0, limit: effectiveLimits.socialAccounts },
+      pulsePages: { current: pagesRes.count || 0, limit: effectiveLimits.pulsePages },
+      teamMembers: { current: membersRes.count || 0, limit: effectiveLimits.teamMembers },
+      monthlyPosts: { current: postsRes.count || 0, limit: effectiveLimits.monthlyPosts },
+      monthlyAiCredits: { current: aiUsed, limit: effectiveLimits.monthlyAiCredits },
     },
   };
 }
@@ -259,6 +278,7 @@ export async function checkWorkspaceQuota(params: {
   resource: QuotaResource;
   isLifetimeFree?: boolean;
   role?: string;
+  userId?: string;
 }): Promise<{
   allowed: boolean;
   current?: number;
@@ -268,22 +288,25 @@ export async function checkWorkspaceQuota(params: {
   upgradeUrl: string;
 }> {
   const upgradeUrl = '/billing';
-  const { supabase, workspaceId, resource, isLifetimeFree, role } = params;
+  const { supabase, workspaceId, resource, isLifetimeFree, role, userId } = params;
 
   if (isLifetimeFree || role === 'super_admin' || !supabase || !workspaceId) {
     return { allowed: true, upgradeUrl };
   }
 
   try {
-    const { data: ws } = await supabase
-      .from('workspaces')
-      .select('plan')
-      .eq('id', workspaceId)
-      .maybeSingle();
+    const { syncWorkspaceSubscriptionLifecycle } = await import('@/lib/entitlements');
+    const entitlements = await syncWorkspaceSubscriptionLifecycle({
+      supabase,
+      workspaceId,
+      userId,
+      role,
+      isLifetimeFree,
+    });
 
-    const plan = normalizePlanId(ws?.plan);
+    const plan = normalizePlanId(entitlements.effectivePlan);
     const meta = RESOURCE_META[resource];
-    const limit = PLAN_CATALOG[plan].limits[meta.limitKey];
+    const limit = entitlements.limits[meta.limitKey];
 
     if (limit === null) {
       return { allowed: true, plan, limit: null, upgradeUrl };
@@ -305,13 +328,16 @@ export async function checkWorkspaceQuota(params: {
     const current = count || 0;
 
     if (current >= limit) {
+      const tierLabel = entitlements.isTrialActive
+        ? 'Essai Pro 7j'
+        : PLAN_CATALOG[plan].name;
       return {
         allowed: false,
         current,
         limit,
         plan,
         upgradeUrl,
-        message: `Limite de la formule ${PLAN_CATALOG[plan].name} atteinte (${current}/${limit} ${meta.label}). Passez à une formule supérieure dans Abonnements.`,
+        message: `Limite de la formule ${tierLabel} atteinte (${current}/${limit} ${meta.label}). Passez à une formule supérieure dans Abonnements.`,
       };
     }
 
@@ -440,7 +466,30 @@ export async function recordSubscriptionPayment(params: {
     expires_at: expiresAt,
   });
 
-  await supabase.from('workspaces').update({ plan: effectivePlan }).eq('id', workspaceId);
+  try {
+    const wsUpd = await supabase
+      .from('workspaces')
+      .update({ plan: effectivePlan, trial_status: 'converted' })
+      .eq('id', workspaceId);
+    if (wsUpd.error) {
+      await supabase.from('workspaces').update({ plan: effectivePlan }).eq('id', workspaceId);
+    }
+  } catch {
+    await supabase.from('workspaces').update({ plan: effectivePlan }).eq('id', workspaceId);
+  }
+
+  try {
+    await supabase.from('subscription_events').insert({
+      workspace_id: workspaceId,
+      user_id: isPayerUuid ? payerUserId : null,
+      event_type: 'plan_upgraded',
+      from_plan: 'free',
+      to_plan: effectivePlan,
+      metadata: { reference, amount, currency: validCurrency, provider: validProvider },
+    });
+  } catch {
+    // non-blocking
+  }
 
   // Automatic Privilege Elevation: promote workspace owner / paying client -> admin upon paid subscription (never touch super_admin)
   let upgradedRole: 'admin' | undefined;

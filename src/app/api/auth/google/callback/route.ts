@@ -3,6 +3,7 @@ import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
 import { resolveAppOrigin, sanitizeNextPath } from '@/lib/composio';
 import { safeJsonForScript } from '@/lib/security/guards';
 import { resolveOrCreateOAuthUser } from '@/lib/oauth-user';
+import { extractServerRequestTelemetry } from '@/lib/device-telemetry';
 
 export const dynamic = 'force-dynamic';
 
@@ -125,12 +126,14 @@ export async function GET(req: NextRequest) {
       return failRedirect('google_unverified_email');
     }
 
+    const telemetry = extractServerRequestTelemetry(req);
     const userRecord = await resolveOrCreateOAuthUser({
       email: googleUser.email,
       fullName: googleUser.name || googleUser.email.split('@')[0],
       avatarUrl: googleUser.picture || '',
       provider: 'google',
       authUserId: googleUser.sub || null,
+      telemetry,
     });
 
     const signedSession = createSignedSession({

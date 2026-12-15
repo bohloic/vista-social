@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
+import { getAdminSupabase } from '@/lib/supabase';
+import { requireUser, requireWorkspaceRoleOrOwner, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { resolveAppOrigin } from '@/lib/composio';
 import { createSasPayCheckoutSession, isSasPayConfigured } from '@/lib/saspay';
+import { requireFeatureEntitlement } from '@/lib/entitlements';
 
 export const dynamic = 'force-dynamic';
 
@@ -46,15 +48,24 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const supabase = getAdminSupabase();
     const wsId = user.workspaceId || user.workspace_id;
     if (wsId && /^[0-9a-f-]{36}$/i.test(wsId)) {
-      await requireWorkspaceRole(
-        user.id,
-        wsId,
-        ['super_admin', 'admin', 'manager', 'editor'],
-        user.role
-      );
+      await requireWorkspaceRoleOrOwner({
+        supabase,
+        userId: user.id,
+        workspaceId: wsId,
+        allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+        currentUserRole: user.role,
+      });
     }
+
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId: wsId,
+      feature: 'inbox',
+    });
 
     if (!isSasPayConfigured()) {
       throw new ApiError(

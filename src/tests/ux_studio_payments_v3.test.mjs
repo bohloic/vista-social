@@ -1,10 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { sanitizeAllowedValue, buildUrlWithParams } from '../lib/url-state.ts';
-import { safeMediaUrlSchema, postCreateSchema, postUpdateSchema } from '../lib/post-validation.ts';
+import {
+  safeMediaUrlSchema,
+  postCreateSchema,
+  postUpdateSchema,
+  buildCleanPostUpdatePayload,
+} from '../lib/post-validation.ts';
+import {
+  buildPublishPayloadText,
+  partitionTargetAccounts,
+  buildPublishExecutionReport,
+} from '../lib/social-publish-helpers.ts';
 import {
   buildDeterministicMotionBlueprint,
-  validateExternalStudioUrl,
+  computeBackgroundMotionTransform,
+  IMAGE_MOTION_LABELS,
+  validateCloudflareAccountId,
 } from '../lib/motion-studio.ts';
 import { getLocalFlyerFallback } from '../lib/flyer-studio.ts';
 import { PLAN_CATALOG } from '../lib/plans.ts';
@@ -54,7 +68,7 @@ test('2. Post media & target_accounts validation: nominal, negative & XSS/anti-m
   assert.equal(massAssign.success, false);
 });
 
-test('3. Motion Design Blueprint never falls back to burger on non-food prompts & Studio anti-SSRF', () => {
+test('3. Motion Design Blueprint, Cloudflare Account ID validation, 5 Image Motion transforms & cleaned Studio route', () => {
   const bp = buildDeterministicMotionBlueprint(
     'Formation marketing digital et automatisation IA -30%',
     'vibrant',
@@ -64,20 +78,46 @@ test('3. Motion Design Blueprint never falls back to burger on non-food prompts 
   assert.ok(bp.headline.toLowerCase().includes('formation'));
   assert.equal(bp.badge, '-30%');
   assert.equal(bp.backgroundImageUrl, null);
+  assert.ok(['ecommerce_promo', 'education_event', 'tech_ai'].includes(bp.sceneMotif));
+  assert.ok(IMAGE_MOTION_LABELS.some((m) => m.id === bp.imageMotion));
   assert.notEqual(getLocalFlyerFallback('Formation marketing digital IA'), '/flyers/food-burger.svg');
 
-  // Anti-SSRF validation for custom n8n webhook URLs
-  assert.equal(validateExternalStudioUrl('https://n8n.monagence.com/webhook/studio').valid, true);
-  assert.equal(validateExternalStudioUrl('http://n8n.monagence.com/webhook/studio').valid, false);
-  assert.equal(validateExternalStudioUrl('https://localhost:5678/webhook').valid, false);
-  assert.equal(validateExternalStudioUrl('https://127.0.0.1/webhook').valid, false);
-  assert.equal(validateExternalStudioUrl('https://169.254.169.254/latest/meta-data').valid, false);
-  assert.equal(validateExternalStudioUrl('https://10.0.0.5/webhook').valid, false);
-  assert.equal(validateExternalStudioUrl('https://192.168.1.20/webhook').valid, false);
+  // Cloudflare Account ID validation (strict hex check, anti-path-traversal)
+  assert.equal(validateCloudflareAccountId('0123456789abcdef0123456789abcdef').valid, true);
+  assert.equal(validateCloudflareAccountId('').valid, false);
+  assert.equal(validateCloudflareAccountId('short').valid, false);
+  assert.equal(validateCloudflareAccountId('../etc/passwd').valid, false);
+  assert.equal(validateCloudflareAccountId('https://api.cloudflare.com/1234567890abcdef').valid, false);
+
+  // Every imageMotion mode must produce real non-static transforms between p=0, p=0.5, p=1
+  for (const mode of IMAGE_MOTION_LABELS.map((m) => m.id)) {
+    const t0 = computeBackgroundMotionTransform(0, 1080, 1080, mode);
+    const t5 = computeBackgroundMotionTransform(0.5, 1080, 1080, mode);
+    const t1 = computeBackgroundMotionTransform(1, 1080, 1080, mode);
+
+    const moved =
+      Math.abs(t0.scale - t5.scale) > 0.005 ||
+      Math.abs(t5.scale - t1.scale) > 0.005 ||
+      Math.abs(t0.offsetX - t1.offsetX) > 5 ||
+      Math.abs(t0.cardFloatY - t5.cardFloatY) > 1 ||
+      Math.abs(t0.rotationRad - t5.rotationRad) > 0.002;
+    assert.equal(moved, true, `imageMotion "${mode}" must animate across progress`);
+  }
+
+  // Ensure removed connectors are absent and Cloudflare + FLUX are wired in generate-media route
+  const routePath = path.resolve(process.cwd(), 'src/app/api/ai/generate-media/route.ts');
+  const routeSrc = fs.readFileSync(routePath, 'utf8');
+  assert.equal(/leonardo|n8n|gemini_imagen/i.test(routeSrc), false);
+  assert.ok(routeSrc.includes('CLOUDFLARE_ACCOUNT_ID'));
+  assert.ok(routeSrc.includes('@cf/black-forest-labs/flux-1-schnell'));
+  assert.ok(routeSrc.includes('HUGGINGFACE_API_KEY'));
 });
 
-test('4. Free plan allows team workflow creation (>= 3 members) & strict workspace schemas', () => {
-  assert.equal((PLAN_CATALOG.free.limits.teamMembers || 0) >= 3, true);
+test('4. Free plan enforces strict post-trial quotas (1 social, 1 member, 5 posts, 0 AI) & strict workspace schemas', () => {
+  assert.equal(PLAN_CATALOG.free.limits.socialAccounts, 1);
+  assert.equal(PLAN_CATALOG.free.limits.teamMembers, 1);
+  assert.equal(PLAN_CATALOG.free.limits.monthlyPosts, 5);
+  assert.equal(PLAN_CATALOG.free.limits.monthlyAiCredits, 0);
 
   assert.equal(
     createWorkspaceSchema.safeParse({ name: 'Équipe Growth Abidjan', workflowMode: 'team' }).success,
@@ -136,4 +176,54 @@ test('5. Payment payer resolution & status normalization (SUCCESS / successful)'
   });
   assert.equal(fromOwner.payer_source, 'workspace_owner');
   assert.equal(fromOwner.payer_name, 'Moussa Diallo');
+});
+
+test('6. Post Update Payload Cleaning (Anti-422) & Social Publisher Guardrails', async () => {
+  const dirtyDbPost = {
+    id: '11111111-1111-4111-8111-111111111111',
+    workspace_id: '22222222-2222-4222-8222-222222222222',
+    author_name: 'Emmanuel Kouassi',
+    created_at: '2026-12-14T10:00:00.000Z',
+    updated_at: '2026-12-14T11:00:00.000Z',
+    channel_customizations: { target_accounts: ['platform:linkedin'] },
+    error_message: 'Previous transient error',
+    content: 'Publication LinkedIn corrigee et prete pour 2027.',
+    post_type: 'post',
+    media_urls: ['https://example.supabase.co/storage/v1/object/public/post-media/demo.png'],
+    status: 'published',
+    scheduled_for: '2026-12-14T11:01:00.000Z',
+    published_at: null,
+    first_comment: '#MarketingB2B #SocialSelling',
+    target_accounts: ['33333333-3333-4333-8333-333333333333'],
+    tags: ['strategie'],
+  };
+
+  // Raw DB object MUST still be rejected by .strict()
+  const rawResult = postUpdateSchema.safeParse(dirtyDbPost);
+  assert.equal(rawResult.success, false, 'postUpdateSchema.strict() must reject DB metadata keys');
+
+  // Cleaned payload MUST pass postUpdateSchema cleanly (prevents PUT /api/posts 422)
+  const cleaned = buildCleanPostUpdatePayload(dirtyDbPost);
+  const cleanedResult = postUpdateSchema.safeParse(cleaned);
+  assert.equal(cleanedResult.success, true, 'buildCleanPostUpdatePayload must pass strict validation');
+  assert.equal('workspace_id' in cleaned, false);
+  assert.equal('channel_customizations' in cleaned, false);
+
+  // Caption + first_comment concatenation must be idempotent
+  const combined = buildPublishPayloadText('Bonjour reseau', '#PulseSocial #CM');
+  assert.equal(combined, 'Bonjour reseau\n\n#PulseSocial #CM');
+  assert.equal(
+    buildPublishPayloadText('Bonjour reseau #PulseSocial', '#PulseSocial'),
+    'Bonjour reseau #PulseSocial'
+  );
+
+  // Unlinked platform:* targets must NEVER be falsely reported as published
+  const partitioned = partitionTargetAccounts(['platform:linkedin']);
+  assert.equal(partitioned.uuidTargets.length, 0);
+  assert.deepEqual(partitioned.unlinkedPlatforms, ['linkedin']);
+
+  const unlinkedReport = buildPublishExecutionReport([], partitioned.unlinkedPlatforms);
+  assert.equal(unlinkedReport.attempted, 0);
+  assert.equal(unlinkedReport.publishedCount, 0);
+  assert.deepEqual(unlinkedReport.unlinkedPlatforms, ['linkedin']);
 });

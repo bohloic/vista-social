@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, requireWorkspaceRole, handleApiError } from '@/lib/security/guards';
 import { getRoleCapabilities } from '@/lib/permissions';
-import { getPlanConfig, getWorkspaceUsageAndPlan, normalizePlanId } from '@/lib/plans';
+import { getPlanConfig, getWorkspaceUsageAndPlan } from '@/lib/plans';
+import { computeEffectiveEntitlements } from '@/lib/entitlements';
 import { PayerProfileCandidate, resolvePaymentPayer } from '@/lib/payment-payer';
 
 export const dynamic = 'force-dynamic';
@@ -35,17 +36,26 @@ export async function GET(req: NextRequest) {
     const canManageBilling = getRoleCapabilities(user.role).canSubscribeOrPayBilling;
 
     if (!supabase || !workspaceId || !isUuid(workspaceId)) {
-      const fallbackPlan = user.isLifetimeFree || user.role === 'super_admin' ? 'agency' : 'free';
+      const ents = computeEffectiveEntitlements({
+        workspacePlan: 'free',
+        userId: user.id,
+        role: user.role,
+        isLifetimeFree: user.isLifetimeFree,
+      });
+      const fallbackPlan = ents.effectivePlan;
       return NextResponse.json({
         success: true,
         plan: fallbackPlan,
         planConfig: getPlanConfig(fallbackPlan),
+        entitlements: ents,
         subscription: null,
+        subscriptionEvents: [],
         usage: {
-          socialAccounts: { current: 0, limit: getPlanConfig(fallbackPlan).limits.socialAccounts },
-          pulsePages: { current: 0, limit: getPlanConfig(fallbackPlan).limits.pulsePages },
-          teamMembers: { current: 1, limit: getPlanConfig(fallbackPlan).limits.teamMembers },
-          monthlyPosts: { current: 0, limit: getPlanConfig(fallbackPlan).limits.monthlyPosts },
+          socialAccounts: { current: 0, limit: ents.limits.socialAccounts },
+          pulsePages: { current: 0, limit: ents.limits.pulsePages },
+          teamMembers: { current: 1, limit: ents.limits.teamMembers },
+          monthlyPosts: { current: 0, limit: ents.limits.monthlyPosts },
+          monthlyAiCredits: { current: 0, limit: ents.limits.monthlyAiCredits },
         },
         transactions: [],
         isLifetimeFree: Boolean(user.isLifetimeFree || user.role === 'super_admin'),
@@ -53,27 +63,40 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const [{ workspaceName, plan, planConfig, usage }, subRes, txRes, wsProfilesRes] = await Promise.all([
-      getWorkspaceUsageAndPlan({ supabase, workspaceId }),
-      supabase
-        .from('subscriptions')
-        .select('id, plan, status, currency, amount, billing_cycle, expires_at, created_at')
-        .eq('workspace_id', workspaceId)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-      supabase
-        .from('mobile_money_transactions')
-        .select('id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, metadata, created_at, verified_at')
-        .eq('workspace_id', workspaceId)
-        .order('created_at', { ascending: false })
-        .limit(15),
-      supabase
-        .from('user_profiles')
-        .select('id, full_name, email, role')
-        .eq('workspace_id', workspaceId)
-        .limit(20),
-    ]);
+    const [{ workspaceName, plan, planConfig, entitlements, usage }, subRes, txRes, wsProfilesRes, eventsRes] =
+      await Promise.all([
+        getWorkspaceUsageAndPlan({
+          supabase,
+          workspaceId,
+          userId: user.id,
+          role: user.role,
+          isLifetimeFree: user.isLifetimeFree,
+        }),
+        supabase
+          .from('subscriptions')
+          .select('id, plan, status, currency, amount, billing_cycle, expires_at, created_at')
+          .eq('workspace_id', workspaceId)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from('mobile_money_transactions')
+          .select('id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, metadata, created_at, verified_at')
+          .eq('workspace_id', workspaceId)
+          .order('created_at', { ascending: false })
+          .limit(15),
+        supabase
+          .from('user_profiles')
+          .select('id, full_name, email, role')
+          .eq('workspace_id', workspaceId)
+          .limit(20),
+        supabase
+          .from('subscription_events')
+          .select('id, event_type, from_plan, to_plan, metadata, created_at')
+          .eq('workspace_id', workspaceId)
+          .order('created_at', { ascending: false })
+          .limit(10),
+      ]);
 
     let rawTransactions = (txRes.data || []) as Array<Record<string, any>>;
     if (txRes.error) {
@@ -122,23 +145,19 @@ export async function GET(req: NextRequest) {
     });
 
     const subscription = subRes.data || null;
-    const isExpired = Boolean(
-      subscription?.expires_at && new Date(subscription.expires_at).getTime() < Date.now()
-    );
-    const effectivePlan =
-      user.isLifetimeFree || user.role === 'super_admin'
-        ? 'agency'
-        : isExpired
-          ? 'free'
-          : normalizePlanId(subscription?.status === 'active' ? subscription.plan : plan);
+    const isExpired = entitlements.isExpired;
+    const effectivePlan = entitlements.effectivePlan;
+    const subscriptionEvents = eventsRes.error ? [] : eventsRes.data || [];
 
     return NextResponse.json({
       success: true,
       workspaceId,
       workspaceName,
       plan: effectivePlan,
-      planConfig: getPlanConfig(effectivePlan),
+      planConfig: planConfig || getPlanConfig(effectivePlan),
+      entitlements,
       subscription: subscription ? { ...subscription, isExpired } : null,
+      subscriptionEvents,
       usage,
       transactions: enrichedTransactions,
       isLifetimeFree: Boolean(user.isLifetimeFree || user.role === 'super_admin'),

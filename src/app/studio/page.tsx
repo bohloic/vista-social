@@ -50,7 +50,7 @@ export default function StudioPage() {
             Studio Motion Design &amp; API Générative
           </h1>
           <p className="text-xs text-slate-500 font-medium">
-            Créez des visuels animés sur mesure (Vidéo .webm &amp; PNG HD) ou connectez vos APIs FLUX, Leonardo.AI et workflows n8n.
+            Créez des visuels animés 60fps (Vidéo .webm &amp; PNG HD) avec Cloudflare Workers AI (FLUX.1) et Hugging Face FLUX.
           </p>
         </div>
 
@@ -77,9 +77,9 @@ export default function StudioPage() {
             <Cpu className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="text-xs font-extrabold text-slate-900">Moteur Motion Design Temps Réel</h3>
+            <h3 className="text-xs font-extrabold text-slate-900">Moteur Motion Design Temps Réel (60fps)</h3>
             <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-              Zéro visuel générique : chaque prompt génère une scène animée avec typographie vectorielle, palette adaptée et export vidéo `.webm` ou PNG HD.
+              Scènes animées sur mesure (aurora, particules bokeh, visuels sectoriels) ou animation 3D/cinéma sur vos photos produits avec export `.webm` &amp; PNG HD.
             </p>
           </div>
         </div>
@@ -89,9 +89,9 @@ export default function StudioPage() {
             <Workflow className="w-5 h-5" />
           </div>
           <div>
-            <h3 className="text-xs font-extrabold text-slate-900">Connecteurs API Sur Mesure (FLUX / Leonardo / n8n)</h3>
+            <h3 className="text-xs font-extrabold text-slate-900">Connecteurs Gratuits (Cloudflare AI &amp; FLUX.1)</h3>
             <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-              Orchestrez vos webhooks n8n (`N8N_STUDIO_WEBHOOK_URL`) ou modèles FLUX / Leonardo.AI côté serveur pour combiner fond photoréaliste et animation Motion Design.
+              Générez un fond photoréaliste via Cloudflare Workers AI (10 000 Neurons gratuits/jour) ou Hugging Face FLUX.1, automatiquement animé dans le Studio.
             </p>
           </div>
         </div>

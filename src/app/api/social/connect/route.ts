@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
+import { requireUser, requireWorkspaceRole, requireWorkspaceRoleOrOwner, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { encryptToken } from '@/lib/security/encryption';
+import { checkWorkspaceQuota } from '@/lib/plans';
+import { requireFeatureEntitlement } from '@/lib/entitlements';
 import {
   isComposioConfigured,
   revokeComposioConnectedAccount,
@@ -155,11 +157,26 @@ export async function POST(req: NextRequest) {
       user.workspace_id ||
       user.workspaceId ||
       '';
-    await requireWorkspaceRole(user.id, workspaceId, ['super_admin', 'admin', 'manager', 'editor'], user.role);
-
     const supabase = getAdminSupabase();
     if (!supabase) {
       throw new ApiError('DATABASE_UNAVAILABLE', 'Base de données inaccessible', 503);
+    }
+
+    await requireWorkspaceRoleOrOwner({
+      supabase,
+      userId: user.id,
+      workspaceId,
+      allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+      currentUserRole: user.role,
+    });
+
+    if (accessToken) {
+      await requireFeatureEntitlement({
+        supabase,
+        user,
+        workspaceId,
+        feature: 'manual_tokens',
+      });
     }
 
     const cleanHandle = username.trim().replace(/^@/, '');
@@ -206,6 +223,26 @@ export async function POST(req: NextRequest) {
         message: `Compte ${accountName} (${platform}) synchronisé avec succès !`,
         account: updated,
       });
+    }
+
+    const quota = await checkWorkspaceQuota({
+      supabase,
+      workspaceId,
+      resource: 'social_accounts',
+      isLifetimeFree: user.isLifetimeFree,
+      role: user.role,
+      userId: user.id,
+    });
+    if (!quota.allowed) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'PLAN_LIMIT_REACHED',
+          error: quota.message,
+          upgradeUrl: quota.upgradeUrl,
+        },
+        { status: 402 }
+      );
     }
 
     const platformAccountId = `${platform}-${cleanHandle.replace(/[^a-zA-Z0-9]/g, '')}-${Date.now().toString().slice(-4)}`;
@@ -279,7 +316,13 @@ export async function DELETE(req: NextRequest) {
       throw new ApiError('NOT_FOUND', 'Compte introuvable', 404);
     }
 
-    await requireWorkspaceRole(user.id, targetAccount.workspace_id, ['super_admin', 'admin', 'manager']);
+    await requireWorkspaceRoleOrOwner({
+      supabase,
+      userId: user.id,
+      workspaceId: targetAccount.workspace_id,
+      allowedRoles: ['super_admin', 'admin', 'manager'],
+      currentUserRole: user.role,
+    });
 
     // Revoke upstream Composio connection if linked via Composio
     const meta = (targetAccount.metadata || {}) as Record<string, unknown>;

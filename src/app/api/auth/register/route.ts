@@ -3,6 +3,7 @@ import { getAdminSupabase } from '@/lib/supabase';
 import { hashPassword, createSignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { sendEmailOtpCode } from '@/lib/email-otp';
+import { clientDeviceSignalsSchema, isDisposableEmailDomain } from '@/lib/device-telemetry';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +13,7 @@ const registerSchema = z
     email: z.string().email('Format email invalide').max(255),
     password: z.string().min(6, 'Le mot de passe doit comporter au moins 6 caractères').max(128),
     fullName: z.string().min(2, 'Le nom doit comporter au moins 2 caractères').max(120).optional(),
+    deviceSignals: clientDeviceSignalsSchema.optional(),
   })
   .strict();
 
@@ -36,8 +38,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { email, password, fullName } = parsed.data;
+    const { email, password, fullName, deviceSignals } = parsed.data;
     const cleanEmail = email.toLowerCase().trim();
+
+    if (isDisposableEmailDomain(cleanEmail)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            'Les adresses e-mail jetables ou temporaires ne sont pas autorisées. Utilisez votre adresse professionnelle ou personnelle.',
+        },
+        { status: 400 }
+      );
+    }
+
     const supabase = getAdminSupabase();
 
     if (!supabase) {
@@ -88,6 +102,7 @@ export async function POST(req: NextRequest) {
       fullName: userDisplayName,
       passwordHash: hash,
       salt,
+      ...(deviceSignals ? { deviceSignals } : {}),
       delivery: otpRes.delivery,
       codeHash: otpRes.codeHash,
       exp: Date.now() + 10 * 60 * 1000,

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { LegalModal } from '@/components/LegalModals';
 import { ClayPadlockIcon, ClayPottedPlantIcon } from '@/components/Clay3DIcons';
+import { collectClientDeviceSignals } from '@/lib/client-device';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -282,10 +283,11 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
+      const deviceSignals = collectClientDeviceSignals();
       const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const payload = authMode === 'register'
-        ? { email: email.trim(), password, fullName: fullName.trim() || undefined }
-        : { email: email.trim(), password };
+        ? { email: email.trim(), password, fullName: fullName.trim() || undefined, deviceSignals }
+        : { email: email.trim(), password, deviceSignals };
 
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -489,6 +491,15 @@ export default function LoginPage() {
               <span>S&apos;inscrire</span>
             </button>
           </div>
+
+          {authMode === 'register' && (
+            <div className="p-3 rounded-2xl bg-violet-50 border border-violet-200 text-violet-900 text-[11px] flex items-start gap-2 leading-snug">
+              <CheckCircle2 className="w-4 h-4 text-[#7C3AED] shrink-0 mt-0.5" />
+              <span>
+                <strong>Essai Pro 7 jours offert</strong> (sans carte bancaire) pour tester IA, Inbox &amp; Studio, puis retour automatique au <strong>Plan Gratuit</strong> sans engagement.
+              </span>
+            </div>
+          )}
 
           {generalError && (
             <div

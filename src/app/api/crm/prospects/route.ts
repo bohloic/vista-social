@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
+import { requireUser, requireWorkspaceRole, requireWorkspaceRoleOrOwner, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { requireFeatureEntitlement } from '@/lib/entitlements';
 import { CRMProspect, CRMStage, SocialPlatform } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -144,6 +145,13 @@ export async function GET(req: NextRequest) {
       user.role
     );
 
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId,
+      feature: 'crm',
+    });
+
     if (!supabase) {
       return NextResponse.json({ success: true, prospects: [] });
     }
@@ -226,13 +234,20 @@ export async function POST(req: NextRequest) {
       throw new ApiError(422, 'MISSING_WORKSPACE', 'Aucun espace de travail associé à votre session');
     }
 
-    await requireWorkspaceRole(
+    await requireWorkspaceRoleOrOwner({
       supabase,
-      user.id,
+      userId: user.id,
       workspaceId,
-      ['super_admin', 'admin', 'manager', 'editor'],
-      user.role
-    );
+      allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+      currentUserRole: user.role,
+    });
+
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId,
+      feature: 'crm',
+    });
 
     const data = parsed.data;
     const now = new Date().toISOString();
@@ -353,13 +368,20 @@ export async function PATCH(req: NextRequest) {
       throw new ApiError(422, 'MISSING_WORKSPACE', 'Espace de travail manquant');
     }
 
-    await requireWorkspaceRole(
+    await requireWorkspaceRoleOrOwner({
       supabase,
-      user.id,
+      userId: user.id,
       workspaceId,
-      ['super_admin', 'admin', 'manager', 'editor'],
-      user.role
-    );
+      allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+      currentUserRole: user.role,
+    });
+
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId,
+      feature: 'crm',
+    });
 
     const { id, status, deal_value, notes, name } = parsed.data;
     const updates: Record<string, any> = { updated_at: new Date().toISOString() };
@@ -428,13 +450,20 @@ export async function DELETE(req: NextRequest) {
       throw new ApiError(422, 'MISSING_WORKSPACE', 'Espace de travail manquant');
     }
 
-    await requireWorkspaceRole(
+    await requireWorkspaceRoleOrOwner({
       supabase,
-      user.id,
+      userId: user.id,
       workspaceId,
-      ['super_admin', 'admin', 'manager', 'editor'],
-      user.role
-    );
+      allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+      currentUserRole: user.role,
+    });
+
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId,
+      feature: 'crm',
+    });
 
     const { error: delErr } = await supabase
       .from('leads')

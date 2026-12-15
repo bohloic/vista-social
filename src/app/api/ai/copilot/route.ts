@@ -8,6 +8,7 @@ import {
 } from '@/lib/gemini';
 import { requireUser, handleApiError, sanitizePromptForLLM } from '@/lib/security/guards';
 import { checkRateLimit } from '@/lib/security/rate-limit';
+import { consumeAiCredit, requireFeatureEntitlement } from '@/lib/entitlements';
 import { encryptToken } from '@/lib/security/encryption';
 import {
   buildComposioCallbackUrl,
@@ -65,7 +66,8 @@ async function executeServerTool(
   workspaceId: string | undefined,
   user: any,
   originalMessage: string,
-  origin: string
+  origin: string,
+  canMutateOwnWorkspace = false
 ): Promise<ToolExecutionResult> {
   if (!supabase || !workspaceId) {
     return {
@@ -80,7 +82,8 @@ async function executeServerTool(
     if (
       WRITE_TOOLS.has(act.type) &&
       act.type !== 'invite_team_member' &&
-      !allowedMutators.includes(user.role)
+      !allowedMutators.includes(user.role) &&
+      !canMutateOwnWorkspace
     ) {
       return {
         executed: true,
@@ -675,11 +678,15 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
       if (prof?.workspace_id) {
         workspaceId = prof.workspace_id;
-      } else {
-        const { data: firstWs } = await supabase.from('workspaces').select('id').limit(1).maybeSingle();
-        if (firstWs?.id) workspaceId = firstWs.id;
       }
     }
+
+    const entitlements = await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId,
+      feature: 'ai_copilot',
+    });
 
     // Explicit Confirmation branch: execute write tool ONLY when explicitly confirmed by the user
     if (confirmedAction) {
@@ -689,7 +696,8 @@ export async function POST(req: NextRequest) {
         workspaceId,
         user,
         message,
-        origin
+        origin,
+        entitlements.canMutateOwnWorkspace
       );
       return NextResponse.json(
         {
@@ -767,6 +775,15 @@ export async function POST(req: NextRequest) {
         // non-blocking
       }
     }
+
+    await consumeAiCredit({
+      supabase,
+      workspaceId,
+      userId: user.id,
+      role: user.role,
+      isLifetimeFree: user.isLifetimeFree,
+      feature: 'ai_copilot',
+    });
 
     const sanitizedMessage = sanitizePromptForLLM(message);
 

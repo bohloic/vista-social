@@ -47,6 +47,6 @@ export async function GET(request: NextRequest) {
     timestamp: new Date().toISOString(),
     uptime: process.uptime(),
     supabase: { status: supabaseStatus, latencyMs: supabaseLatencyMs },
-    ai: { status: aiStatus, model: 'gemini-3.5-flash-lite' },
+    ai: { status: aiStatus, model: 'gemini-3.5-flash-lite', liveModel: 'gemini-3.1-flash-live-preview' },
   });
 }

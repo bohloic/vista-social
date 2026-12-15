@@ -9,6 +9,7 @@ import { Post, SocialAccount, SocialPlatform } from '@/lib/types';
 import { FormattedDate } from '@/components/FormattedDate';
 import { getRoleCapabilities, normalizeRole, UserRole } from '@/lib/permissions';
 import { buildUrlWithParams, useUrlSyncedTab } from '@/lib/usePersistentState';
+import { buildCleanPostUpdatePayload } from '@/lib/post-validation';
 import {
   Calendar,
   List,
@@ -27,6 +28,9 @@ import {
   Target,
   X,
   Loader2,
+  Send,
+  Film,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface SectorTemplate {
@@ -348,6 +352,7 @@ const SECTOR_DATA: Record<string, SectorTemplate[]> = {
 
 const VIEW_MODE_OPTIONS = ['calendar', 'list'] as const;
 const PLATFORM_FILTER_OPTIONS = ['all', 'instagram', 'linkedin', 'twitter', 'tiktok', 'facebook', 'pinterest', 'whatsapp'] as const;
+const STATUS_FILTER_OPTIONS = ['all', 'scheduled', 'approved', 'published', 'draft', 'failed'] as const;
 
 export default function PublishPage() {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -364,10 +369,18 @@ export default function PublishPage() {
     defaultValue: 'all',
     storageKey: 'pulsesocial_publish_platform',
   });
+  const [statusFilter, setStatusFilter] = useUrlSyncedTab<string>({
+    paramName: 'status',
+    allowed: STATUS_FILTER_OPTIONS,
+    defaultValue: 'all',
+    storageKey: 'pulsesocial_publish_status',
+  });
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingPost, setEditingPost] = useState<Post | null>(null);
   const [selectedPost, setSelectedPost] = useState<Post | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [publishingPostId, setPublishingPostId] = useState<string | null>(null);
   const [userRole, setUserRole] = useState<UserRole>('client');
   const capabilities = getRoleCapabilities(userRole);
 
@@ -454,21 +467,34 @@ export default function PublishPage() {
   };
 
   const handleSavePost = async (newPost: Omit<Post, 'id' | 'created_at'>) => {
+    setErrorBanner(null);
     try {
       const res = await fetch('/api/posts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newPost),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Erreur lors de la programmation de la publication');
+        throw new Error(data.error || 'Erreur lors de la programmation de la publication');
       }
-      const data = await res.json();
-      setPosts((prev) => [data.post, ...prev]);
-      setActionMessage('✓ Publication créée et programmée avec succès !');
-      setTimeout(() => setActionMessage(null), 3500);
-      return data.post;
+      if (data.post) {
+        setPosts((prev) => [data.post, ...prev]);
+      }
+      if (data.publishFailed) {
+        setErrorBanner(data.error || 'Échec de publication sur le réseau cible.');
+      } else if (data.warning) {
+        setActionMessage(`ℹ️ ${data.warning}`);
+        setTimeout(() => setActionMessage(null), 6000);
+      } else {
+        setActionMessage(
+          data.post?.status === 'published'
+            ? '✓ Publication diffusée avec succès sur vos réseaux !'
+            : '✓ Publication créée et programmée avec succès !'
+        );
+        setTimeout(() => setActionMessage(null), 4000);
+      }
+      return data;
     } catch (err) {
       console.error('Failed to save post', err);
       throw err;
@@ -476,32 +502,67 @@ export default function PublishPage() {
   };
 
   const handleUpdatePost = async (updatedPost: Post) => {
+    setErrorBanner(null);
     try {
+      const cleanPayload = buildCleanPostUpdatePayload(updatedPost);
       const res = await fetch('/api/posts', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updatedPost),
+        body: JSON.stringify(cleanPayload),
       });
 
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Erreur lors de la mise à jour de la publication');
+        throw new Error(data.error || 'Erreur lors de la mise à jour de la publication');
       }
 
-      const data = await res.json();
       const postResult = data.post || updatedPost;
       setPosts((prev) => prev.map((p) => (p.id === updatedPost.id ? postResult : p)));
-      setEditingPost(null);
+      if (!data.publishFailed) {
+        setEditingPost(null);
+      }
       if (selectedPost?.id === updatedPost.id) {
         setSelectedPost(postResult);
       }
-      setActionMessage('✓ Publication modifiée avec succès dans Supabase !');
-      setTimeout(() => setActionMessage(null), 3500);
+      if (data.publishFailed) {
+        setErrorBanner(data.error || 'Échec de publication sur le réseau cible.');
+      } else if (data.warning) {
+        setActionMessage(`ℹ️ ${data.warning}`);
+        setTimeout(() => setActionMessage(null), 6000);
+      } else {
+        setActionMessage(
+          postResult.status === 'published'
+            ? '✓ Publication diffusée en direct sur vos réseaux !'
+            : '✓ Publication mise à jour avec succès !'
+        );
+        setTimeout(() => setActionMessage(null), 4000);
+      }
       window.dispatchEvent(new Event('posts-updated'));
-      return postResult;
+      return data;
     } catch (err) {
       console.error('Failed to update post:', err);
       throw err;
+    }
+  };
+
+  const handlePublishNow = async (post: Post) => {
+    if (!post.target_accounts || post.target_accounts.length === 0) {
+      setErrorBanner('Aucun réseau cible sélectionné sur ce post. Cliquez sur « Modifier » pour choisir un réseau (ex : LinkedIn) avant de publier.');
+      openEditModal(post);
+      return;
+    }
+    setPublishingPostId(post.id);
+    setErrorBanner(null);
+    try {
+      await handleUpdatePost({
+        ...post,
+        status: 'published',
+        published_at: new Date().toISOString(),
+      });
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur lors de la publication');
+    } finally {
+      setPublishingPostId(null);
     }
   };
 
@@ -600,75 +661,118 @@ export default function PublishPage() {
       case 'published':
         return {
           label: 'Publié',
-          className: 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30',
+          className: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+        };
+      case 'approved':
+        return {
+          label: 'Approuvé',
+          className: 'bg-indigo-50 text-indigo-700 border border-indigo-200',
         };
       case 'scheduled':
         return {
           label: 'Programmé',
-          className: 'bg-violet-500/15 text-violet-300 border border-violet-500/30',
+          className: 'bg-violet-50 text-[#7C3AED] border border-violet-200',
         };
       case 'draft':
         return {
           label: 'Brouillon',
-          className: 'bg-slate-500/15 text-slate-300 border border-slate-500/30',
+          className: 'bg-slate-100 text-slate-700 border border-slate-200',
         };
       case 'failed':
         return {
           label: 'Échec',
-          className: 'bg-rose-500/15 text-rose-300 border border-rose-500/30',
+          className: 'bg-rose-50 text-rose-700 border border-rose-200',
         };
       default:
         return {
           label: status,
-          className: 'bg-slate-500/15 text-slate-300 border border-slate-500/30',
+          className: 'bg-slate-100 text-slate-700 border border-slate-200',
         };
     }
   };
 
-  const filteredPosts = posts.filter((post) => {
-    if (platformFilter === 'all') return true;
+  const getPlatformPillClass = (plat: string) => {
+    switch (plat) {
+      case 'linkedin':
+        return 'bg-sky-50 text-sky-700 border-sky-200';
+      case 'instagram':
+        return 'bg-pink-50 text-pink-700 border-pink-200';
+      case 'facebook':
+        return 'bg-blue-50 text-blue-700 border-blue-200';
+      case 'tiktok':
+        return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+      case 'twitter':
+        return 'bg-slate-100 text-slate-800 border-slate-300';
+      default:
+        return 'bg-violet-50 text-[#7C3AED] border-violet-200';
+    }
+  };
+
+  const postMatchesPlatform = (post: Post, plat: string): boolean => {
+    if (plat === 'all') return true;
     const targets = post.target_accounts || [];
-    if (targets.includes(`platform:${platformFilter}`)) return true;
+    if (targets.includes(`platform:${plat}`)) return true;
     const matchingAccounts = accounts.filter((a) => targets.includes(a.id));
-    return matchingAccounts.some((a) => a.platform === platformFilter);
+    return matchingAccounts.some((a) => a.platform === plat);
+  };
+
+  const filteredPosts = posts.filter((post) => {
+    if (!postMatchesPlatform(post, platformFilter)) return false;
+    if (statusFilter !== 'all' && post.status !== statusFilter) return false;
+    return true;
   });
 
+  const statusCounts = {
+    all: posts.length,
+    scheduled: posts.filter((p) => p.status === 'scheduled').length,
+    approved: posts.filter((p) => p.status === 'approved').length,
+    published: posts.filter((p) => p.status === 'published').length,
+    draft: posts.filter((p) => p.status === 'draft').length,
+    failed: posts.filter((p) => p.status === 'failed').length,
+  };
+
+  const isVideoMedia = (url: string) =>
+    url.endsWith('.mp4') || url.endsWith('.webm') || url.endsWith('.mov') || url.startsWith('data:video/');
+
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-5 max-w-7xl mx-auto pb-20 text-slate-800">
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-black text-slate-900 flex items-center gap-2">
-            <Calendar className="w-6 h-6 text-[#6366F1]" />
-            Planificateur
+          <h1 className="text-2xl font-black text-[#1E1B4B] flex items-center gap-2 font-fredoka">
+            <Calendar className="w-6 h-6 text-[#7C3AED]" />
+            <span>Planificateur &amp; Publications</span>
           </h1>
-          <p className="text-xs text-slate-500 font-medium">
-            Calendrier et publication multi-réseaux.
+          <p className="text-xs text-slate-500 font-medium mt-0.5">
+            Pilotez votre calendrier éditorial, vos publications en direct et votre file d&apos;attente multi-réseaux.
           </p>
         </div>
 
-        {/* View mode toggle & Create Button */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center p-1 bg-slate-900 border border-slate-800 rounded-xl shadow-xs">
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center p-1 bg-white border border-violet-100 rounded-2xl shadow-xs">
             <button
+              type="button"
               onClick={() => setViewMode('calendar')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${viewMode === 'calendar'
-                ? 'bg-violet-600 text-white shadow-xs'
-                : 'text-slate-400 hover:text-white'
-                }`}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'calendar'
+                  ? 'bg-[#7C3AED] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-[#1E1B4B]'
+              }`}
             >
               <Calendar className="w-3.5 h-3.5" />
               <span>Calendrier</span>
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('list')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${viewMode === 'list'
-                ? 'bg-violet-600 text-white shadow-xs'
-                : 'text-slate-400 hover:text-white'
-                }`}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                viewMode === 'list'
+                  ? 'bg-[#7C3AED] text-white shadow-sm'
+                  : 'text-slate-600 hover:text-[#1E1B4B]'
+              }`}
             >
               <List className="w-3.5 h-3.5" />
-              <span>File d&apos;attente</span>
+              <span>File d&apos;attente ({posts.length})</span>
             </button>
           </div>
 
@@ -677,18 +781,19 @@ export default function PublishPage() {
               <button
                 type="button"
                 onClick={() => setCalendarGeneratorOpen(true)}
-                className="flex items-center gap-2 py-2 px-3.5 rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-pink-600 hover:opacity-90 text-white text-xs font-bold shadow-lg shadow-violet-600/30 active:scale-95 transition-all cursor-pointer"
+                className="flex items-center gap-2 py-2 px-3.5 rounded-2xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-pink-600 hover:opacity-95 text-white text-xs font-bold shadow-md shadow-violet-600/20 active:scale-95 transition-all cursor-pointer"
               >
                 <Sparkles className="w-4 h-4 text-amber-300" />
-                <span>✨ Générateur de Calendrier IA</span>
+                <span>Calendrier IA</span>
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setEditingPost(null);
                   setComposerOpen(true);
                 }}
-                className="flex items-center gap-2 py-2 px-4 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold shadow-lg shadow-violet-600/30 active:scale-95 transition-all cursor-pointer"
+                className="clay-btn-gradient flex items-center gap-2 py-2 px-4 text-white text-xs font-bold shadow-md active:scale-95 transition-all cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 <span>Nouveau Post</span>
@@ -698,31 +803,89 @@ export default function PublishPage() {
         </div>
       </div>
 
-      {/* Action Notification Alert */}
+      {/* Feedback & Error Alerts */}
       {actionMessage && (
-        <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 animate-in fade-in">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{actionMessage}</span>
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between gap-2 shadow-xs">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{actionMessage}</span>
+          </div>
+          <button type="button" onClick={() => setActionMessage(null)} className="text-emerald-700 font-bold px-2 cursor-pointer">
+            ✕
+          </button>
         </div>
       )}
 
-      {/* Filter Bar (Harmonized Dark Theme) */}
-      <div className="flex flex-wrap items-center gap-2 p-3 bg-slate-900/90 border border-slate-800 rounded-2xl shadow-sm text-slate-100">
-        <span className="text-xs font-semibold text-slate-400 flex items-center gap-1 pl-2">
-          <Filter className="w-3.5 h-3.5 text-violet-400" /> Filtrer par réseau :
-        </span>
-        {['all', 'instagram', 'linkedin', 'twitter', 'tiktok', 'facebook'].map((plat) => (
+      {errorBanner && (
+        <div role="alert" className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-2 shadow-xs">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorBanner}</span>
+          </div>
+          <button type="button" onClick={() => setErrorBanner(null)} className="text-rose-700 font-bold px-2 cursor-pointer">
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* Status KPI Filter Pills */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+        {[
+          { id: 'all', label: 'Tous', count: statusCounts.all },
+          { id: 'scheduled', label: 'Programmés', count: statusCounts.scheduled },
+          { id: 'approved', label: 'Approuvés', count: statusCounts.approved },
+          { id: 'published', label: 'Publiés', count: statusCounts.published },
+          { id: 'draft', label: 'Brouillons', count: statusCounts.draft },
+          { id: 'failed', label: 'Échecs', count: statusCounts.failed },
+        ].map((st) => (
           <button
-            key={plat}
-            onClick={() => setPlatformFilter(plat)}
-            className={`px-3 py-1 rounded-xl text-xs font-medium capitalize transition-colors cursor-pointer ${platformFilter === plat
-              ? 'bg-violet-600 text-white font-bold shadow-sm'
-              : 'text-slate-400 bg-slate-800/80 hover:bg-slate-800 hover:text-white border border-slate-700/40'
-              }`}
+            key={st.id}
+            type="button"
+            onClick={() => setStatusFilter(st.id)}
+            className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+              statusFilter === st.id
+                ? 'bg-[#7C3AED] text-white border-[#7C3AED] shadow-md shadow-violet-600/20'
+                : 'bg-white text-slate-700 border-violet-100 hover:border-violet-300 shadow-2xs'
+            }`}
           >
-            {plat === 'all' ? 'Tous les réseaux' : plat === 'twitter' ? 'X' : plat}
+            <p className={`text-[10px] font-bold uppercase tracking-wider ${statusFilter === st.id ? 'text-violet-100' : 'text-slate-400'}`}>
+              {st.label}
+            </p>
+            <p className="text-lg font-black mt-0.5">{st.count}</p>
           </button>
         ))}
+      </div>
+
+      {/* Platform Filter Bar (High-Contrast Claymorphic) */}
+      <div className="clay-card p-3.5 flex flex-wrap items-center gap-2">
+        <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5 pl-1 pr-1">
+          <Filter className="w-3.5 h-3.5 text-[#7C3AED]" />
+          <span>Filtrer par réseau :</span>
+        </span>
+        {['all', 'linkedin', 'instagram', 'facebook', 'tiktok', 'twitter', 'pinterest', 'whatsapp'].map((plat) => {
+          const count = posts.filter((p) => postMatchesPlatform(p, plat)).length;
+          return (
+            <button
+              key={plat}
+              type="button"
+              onClick={() => setPlatformFilter(plat)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold capitalize transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                platformFilter === plat
+                  ? 'bg-[#7C3AED] text-white shadow-sm'
+                  : 'text-slate-700 bg-slate-50 hover:bg-violet-50 border border-slate-200'
+              }`}
+            >
+              <span>{plat === 'all' ? 'Tous les réseaux' : plat === 'twitter' ? 'X' : plat}</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                  platformFilter === plat ? 'bg-white/20 text-white' : 'bg-slate-200/80 text-slate-600'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Main Content: Calendar vs Queue List */}
@@ -739,24 +902,47 @@ export default function PublishPage() {
       ) : (
         <div className="space-y-4">
           {filteredPosts.length === 0 ? (
-            <div className="py-16 text-center pulse-card p-8 border-dashed border-slate-800 space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-violet-500/10 text-violet-400 mx-auto flex items-center justify-center">
+            <div className="clay-card py-14 px-8 text-center space-y-3 border border-dashed border-violet-200">
+              <div className="w-12 h-12 rounded-2xl bg-violet-100 text-[#7C3AED] mx-auto flex items-center justify-center">
                 <Calendar className="w-6 h-6" />
               </div>
-              <h4 className="text-base font-bold text-white">File de publication vide</h4>
-              <p className="text-xs text-slate-400 max-w-md mx-auto">
-                Vous n&apos;avez aucune publication planifiée avec ces critères. Commencez à planifier votre contenu multi-réseaux !
+              <h4 className="text-base font-extrabold text-[#1E1B4B]">
+                {posts.length > 0
+                  ? 'Aucune publication ne correspond à ce filtre'
+                  : 'File de publication vide'}
+              </h4>
+              <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
+                {posts.length > 0
+                  ? 'Certaines publications existantes n’ont pas encore ce réseau assigné ou ont un autre statut. Affichez tous les réseaux pour les assigner en 1 clic.'
+                  : 'Commencez à planifier ou publier votre contenu multi-réseaux dès maintenant.'}
               </p>
-              <button
-                onClick={() => {
-                  setEditingPost(null);
-                  setComposerOpen(true);
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs shadow-lg shadow-violet-600/30 transition-all hover:scale-105 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Créer une publication maintenant
-              </button>
+              <div className="flex items-center justify-center gap-2 pt-1 flex-wrap">
+                {posts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlatformFilter('all');
+                      setStatusFilter('all');
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs cursor-pointer"
+                  >
+                    Afficher tous les réseaux ({posts.length})
+                  </button>
+                )}
+                {capabilities.canCreateDrafts && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingPost(null);
+                      setComposerOpen(true);
+                    }}
+                    className="clay-btn-gradient inline-flex items-center gap-2 px-4 py-2 text-white font-bold text-xs shadow-md cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Créer une publication</span>
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             filteredPosts.map((post) => {
@@ -766,116 +952,162 @@ export default function PublishPage() {
                 .filter((t) => t.startsWith('platform:'))
                 .map((t) => t.replace('platform:', ''));
               const statusInfo = getStatusBadge(post.status);
+              const firstMedia = post.media_urls?.[0];
+              const isPublishingThis = publishingPostId === post.id;
 
               return (
                 <div
                   key={post.id}
-                  className="pulse-card p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border border-slate-800 bg-slate-900/60"
+                  className="clay-card p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 hover:border-violet-300 transition-all"
                 >
-                  <div className="flex items-start gap-4 flex-1 min-w-0">
-                    {post.media_urls.length > 0 ? (
-                      <img
-                        src={post.media_urls[0]}
-                        alt="Media"
-                        className="w-20 h-20 rounded-2xl object-cover shrink-0 border border-slate-800"
-                      />
+                  <div className="flex items-start gap-4 flex-1 min-w-0 w-full">
+                    {firstMedia ? (
+                      isVideoMedia(firstMedia) ? (
+                        <div className="w-24 h-24 rounded-2xl bg-slate-900 text-violet-300 shrink-0 flex flex-col items-center justify-center border border-violet-200">
+                          <Film className="w-7 h-7" />
+                          <span className="text-[10px] font-bold uppercase mt-1">Vidéo</span>
+                        </div>
+                      ) : (
+                        <img
+                          src={firstMedia}
+                          alt="Media"
+                          className="w-24 h-24 rounded-2xl object-cover shrink-0 border border-violet-100 shadow-xs bg-slate-100"
+                        />
+                      )
                     ) : (
-                      <div className="w-20 h-20 rounded-2xl bg-slate-800 shrink-0 flex items-center justify-center text-xs text-slate-400 font-semibold border border-slate-700/50">
-                        Texte seul
+                      <div className="w-24 h-24 rounded-2xl bg-violet-50 shrink-0 flex flex-col items-center justify-center text-[11px] text-[#7C3AED] font-bold border border-violet-100">
+                        <span>Texte</span>
+                        <span className="text-[10px] font-medium text-slate-500">seul</span>
                       </div>
                     )}
 
-                    <div className="space-y-1.5 flex-1 min-w-0">
+                    <div className="space-y-2 flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-bold text-violet-400 inline-flex items-center gap-1" suppressHydrationWarning={true}>
+                        <span
+                          className="text-xs font-bold text-[#7C3AED] inline-flex items-center gap-1"
+                          suppressHydrationWarning={true}
+                        >
                           <Clock className="w-3.5 h-3.5" />
                           <FormattedDate date={post.scheduled_for} formatType="full" />
                         </span>
 
-                        <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${statusInfo.className}`}>
+                        <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${statusInfo.className}`}>
                           {statusInfo.label}
                         </span>
 
-                        <div className="flex items-center gap-1 ml-auto flex-wrap">
+                        <div className="flex items-center gap-1.5 sm:ml-auto flex-wrap">
                           {targetAccs.map((a) => (
                             <span
                               key={a.id}
-                              className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 uppercase border border-slate-700/50"
+                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase border ${getPlatformPillClass(a.platform)}`}
                             >
-                              {a.platform}
+                              {a.platform === 'twitter' ? 'X' : a.platform} • {a.account_name}
                             </span>
                           ))}
                           {plannedPlatforms.map((plat) => (
                             <span
                               key={`planned-${plat}`}
-                              className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-violet-950/70 text-violet-300 uppercase border border-violet-500/30"
+                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase border ${getPlatformPillClass(plat)}`}
                             >
-                              {plat === 'twitter' ? 'X' : plat}
+                              {plat === 'twitter' ? 'X' : plat} (Planifié)
                             </span>
                           ))}
+                          {targetAccs.length === 0 && plannedPlatforms.length === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(post)}
+                              className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 cursor-pointer"
+                            >
+                              + Assigner un réseau
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      <p className="text-xs text-slate-100 leading-relaxed font-medium">
+                      <p className="text-xs sm:text-sm text-slate-800 leading-relaxed font-medium whitespace-pre-line">
                         {post.content}
                       </p>
 
                       {post.first_comment && (
-                        <p className="text-[10px] text-slate-400">
-                          <strong className="text-slate-300">1er commentaire :</strong> {post.first_comment}
+                        <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-1.5">
+                          <strong className="text-[#1E1B4B]">1er commentaire :</strong> {post.first_comment}
+                        </p>
+                      )}
+
+                      {post.error_message && (
+                        <p className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-1.5 font-semibold">
+                          ⚠️ {post.error_message}
                         </p>
                       )}
                     </div>
                   </div>
 
-                  {/* Action Buttons: Preview, Approve/Reject, Edit, Delete */}
-                  <div className="flex items-center gap-2 self-end sm:self-center shrink-0 flex-wrap">
+                  {/* High-Contrast Action Buttons */}
+                  <div className="flex items-center gap-2 self-end lg:self-center shrink-0 flex-wrap">
+                    {capabilities.canPublishDirectly && post.status !== 'published' && (
+                      <button
+                        type="button"
+                        disabled={isPublishingThis}
+                        onClick={() => handlePublishNow(post)}
+                        className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-sm transition-colors cursor-pointer"
+                      >
+                        {isPublishingThis ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isPublishingThis ? 'Diffusion...' : 'Publier'}</span>
+                      </button>
+                    )}
+
                     <button
+                      type="button"
                       onClick={() => setSelectedPost(post)}
-                      className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
-                      title="Voir les détails"
+                      className="flex items-center gap-1 px-3 py-2 text-xs font-bold rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
                     >
-                      <Eye className="w-3.5 h-3.5 text-violet-400" />
+                      <Eye className="w-3.5 h-3.5 text-[#7C3AED]" />
                       <span>Aperçu</span>
                     </button>
-                    {capabilities.canApproveOrRejectPosts && (
+
+                    {capabilities.canApproveOrRejectPosts && post.status !== 'published' && (
                       <>
                         <button
                           type="button"
                           data-testid={`approve-post-${post.id}`}
                           onClick={() => handleClientDecision(post, 'approved')}
-                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl border border-emerald-500/40 bg-emerald-950/50 hover:bg-emerald-900/70 text-emerald-300 transition-colors cursor-pointer"
+                          className="flex items-center gap-1 px-3 py-2 text-xs font-bold rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-colors cursor-pointer"
                         >
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          <Check className="w-3.5 h-3.5" />
                           <span>Approuver</span>
                         </button>
                         <button
                           type="button"
                           data-testid={`reject-post-${post.id}`}
                           onClick={() => handleClientDecision(post, 'draft')}
-                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-xl border border-amber-500/40 bg-amber-950/50 hover:bg-amber-900/70 text-amber-300 transition-colors cursor-pointer"
+                          className="flex items-center gap-1 px-3 py-2 text-xs font-bold rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 transition-colors cursor-pointer"
                         >
-                          <X className="w-3.5 h-3.5 text-amber-400" />
+                          <X className="w-3.5 h-3.5" />
                           <span>Rejeter</span>
                         </button>
                       </>
                     )}
+
                     {capabilities.canCreateDrafts && (
                       <>
                         <button
+                          type="button"
                           onClick={() => openEditModal(post)}
-                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-xl border border-violet-500/30 bg-violet-950/40 hover:bg-violet-900/60 text-violet-300 transition-colors cursor-pointer"
-                          title="Modifier cette publication"
+                          className="flex items-center gap-1 px-3 py-2 text-xs font-bold rounded-xl border border-violet-200 bg-violet-50 hover:bg-violet-100 text-[#7C3AED] transition-colors cursor-pointer"
                         >
                           <FileEdit className="w-3.5 h-3.5" />
                           <span>Modifier</span>
                         </button>
                         <button
+                          type="button"
                           onClick={() => handleDeletePost(post.id)}
-                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-xl border border-rose-500/30 bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 transition-colors cursor-pointer"
-                          title="Supprimer définitivement"
+                          className="flex items-center gap-1 px-3 py-2 text-xs font-bold rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 transition-colors cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                          <Trash2 className="w-3.5 h-3.5" />
                           <span>Supprimer</span>
                         </button>
                       </>
@@ -888,24 +1120,25 @@ export default function PublishPage() {
         </div>
       )}
 
-      {/* Selected Post Detail Modal */}
+      {/* Selected Post Detail Modal (High-Contrast Light Theme) */}
       {selectedPost && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
-          <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
-              <h3 className="font-bold text-base text-white">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="w-full max-w-lg bg-white border border-violet-100 rounded-3xl p-6 shadow-2xl space-y-4 text-slate-800">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <h3 className="font-extrabold text-base text-[#1E1B4B]">
                 Détails de la publication
               </h3>
               <button
+                type="button"
                 onClick={() => setSelectedPost(null)}
-                className="text-slate-400 hover:text-white text-sm font-bold p-1 cursor-pointer"
+                className="text-slate-400 hover:text-slate-700 text-sm font-bold p-1 cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs text-slate-400">
+              <div className="flex items-center justify-between text-xs text-slate-600 flex-wrap gap-2">
                 <span>
                   Statut :{' '}
                   <strong className={`font-bold px-2 py-0.5 rounded-full text-[10px] ${getStatusBadge(selectedPost.status).className}`}>
@@ -913,52 +1146,76 @@ export default function PublishPage() {
                   </strong>
                 </span>
                 <span suppressHydrationWarning>
-                  Prévu pour : <strong className="text-white"><FormattedDate date={selectedPost.scheduled_for} formatType="datetime" /></strong>
+                  Prévu pour : <strong className="text-[#1E1B4B]"><FormattedDate date={selectedPost.scheduled_for} formatType="datetime" /></strong>
                 </span>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800">
-                <p className="text-xs text-slate-100 leading-relaxed whitespace-pre-wrap font-medium">
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap font-medium">
                   {selectedPost.content}
                 </p>
               </div>
 
               {selectedPost.first_comment && (
-                <div className="p-3 rounded-xl bg-slate-950/50 border border-slate-800/80">
-                  <p className="text-[11px] text-slate-400">
-                    <strong className="text-slate-300">1er commentaire :</strong> {selectedPost.first_comment}
+                <div className="p-3 rounded-xl bg-violet-50/70 border border-violet-100">
+                  <p className="text-[11px] text-slate-700">
+                    <strong className="text-[#1E1B4B]">1er commentaire :</strong> {selectedPost.first_comment}
                   </p>
                 </div>
               )}
 
+              {selectedPost.error_message && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
+                  ⚠️ {selectedPost.error_message}
+                </div>
+              )}
+
               {selectedPost.media_urls.length > 0 && (
-                <div className="rounded-xl overflow-hidden aspect-video border border-slate-800 bg-black">
-                  <img src={selectedPost.media_urls[0]} alt="Media" className="w-full h-full object-cover" />
+                <div className="rounded-2xl overflow-hidden aspect-video border border-slate-200 bg-slate-950">
+                  {isVideoMedia(selectedPost.media_urls[0]) ? (
+                    <video src={selectedPost.media_urls[0]} controls className="w-full h-full object-contain" />
+                  ) : (
+                    <img src={selectedPost.media_urls[0]} alt="Media" className="w-full h-full object-cover" />
+                  )}
                 </div>
               )}
             </div>
 
-            {/* Modal Actions: Edit, Delete, Close */}
-            <div className="pt-3 border-t border-slate-800 flex items-center justify-between">
+            {/* Modal Actions: Delete, Publish Now, Edit, Close */}
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
               <button
+                type="button"
                 onClick={() => handleDeletePost(selectedPost.id)}
-                className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-xl text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-4 h-4" />
                 <span>Supprimer</span>
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                {capabilities.canPublishDirectly && selectedPost.status !== 'published' && (
+                  <button
+                    type="button"
+                    disabled={publishingPostId === selectedPost.id}
+                    onClick={() => handlePublishNow(selectedPost)}
+                    className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm cursor-pointer disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{publishingPostId === selectedPost.id ? 'Diffusion...' : 'Publier maintenant'}</span>
+                  </button>
+                )}
                 <button
+                  type="button"
                   onClick={() => openEditModal(selectedPost)}
-                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-violet-600 hover:bg-violet-500 text-white shadow-md transition-all cursor-pointer"
+                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white shadow-sm transition-all cursor-pointer"
                 >
                   <FileEdit className="w-3.5 h-3.5" />
                   <span>Modifier</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => setSelectedPost(null)}
-                  className="px-4 py-2 text-xs font-semibold rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
+                  className="px-4 py-2 text-xs font-bold rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
                 >
                   Fermer
                 </button>

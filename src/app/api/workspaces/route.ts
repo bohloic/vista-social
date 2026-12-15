@@ -4,6 +4,7 @@ import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
 import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { createWorkspaceSchema, switchWorkspaceSchema } from '@/lib/workspace-validation';
+import { requireFeatureEntitlement } from '@/lib/entitlements';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -104,18 +105,32 @@ export async function POST(req: NextRequest) {
       throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
     }
 
-    // Limit free workspaces created per non-super_admin user to prevent abuse
-    if (user.role !== 'super_admin') {
+    // Enforce multi_workspace entitlement when creating an additional workspace
+    const { count: existingCount } = await supabase
+      .from('workspace_members')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id);
+
+    if ((existingCount || 0) >= 1 && user.role !== 'super_admin' && !user.isLifetimeFree) {
+      await requireFeatureEntitlement({
+        supabase,
+        user,
+        workspaceId: user.workspaceId || user.workspace_id,
+        feature: 'multi_workspace',
+      });
+    }
+
+    // Limit workspaces created per non-super_admin user to prevent abuse
+    if (user.role !== 'super_admin' && !user.isLifetimeFree) {
       const { count } = await supabase
         .from('workspace_members')
         .select('id', { count: 'exact', head: true })
-        .eq('user_id', user.id)
-        .eq('role', 'admin');
+        .eq('user_id', user.id);
       if ((count || 0) >= 3) {
         throw new ApiError(
           402,
           'FREE_WORKSPACE_LIMIT',
-          'Vous avez atteint la limite de 3 espaces de travail gratuits. Passez au forfait Agence pour gérer plus d’espaces.'
+          'Vous avez atteint la limite de 3 espaces de travail. Passez au forfait Agence pour gérer plus d’espaces.'
         );
       }
     }
@@ -129,21 +144,41 @@ export async function POST(req: NextRequest) {
       .replace(/^-|-$/g, '')
       .slice(0, 32) || 'workspace';
 
-    const { data: workspace, error: wsErr } = await supabase
+    let wsInsertRes = await supabase
       .from('workspaces')
       .insert({
         name,
         slug: `${slugBase}-${Date.now().toString(36)}`,
         plan: 'free',
+        owner_user_id: user.id,
       })
       .select('id, name, slug, plan, created_at')
       .single();
+
+    if (wsInsertRes.error) {
+      wsInsertRes = await supabase
+        .from('workspaces')
+        .insert({
+          name,
+          slug: `${slugBase}-${Date.now().toString(36)}`,
+          plan: 'free',
+        })
+        .select('id, name, slug, plan, created_at')
+        .single();
+    }
+
+    const { data: workspace, error: wsErr } = wsInsertRes;
 
     if (wsErr || !workspace) {
       throw new ApiError(500, 'WORKSPACE_CREATE_FAILED', wsErr?.message || 'Impossible de créer le workspace');
     }
 
-    const assignedRole = user.role === 'super_admin' ? 'super_admin' : 'admin';
+    const assignedRole =
+      user.role === 'super_admin'
+        ? 'super_admin'
+        : user.role === 'admin'
+          ? 'admin'
+          : 'client';
 
     await supabase.from('workspace_members').upsert(
       {
@@ -158,7 +193,6 @@ export async function POST(req: NextRequest) {
       .from('user_profiles')
       .update({
         workspace_id: workspace.id,
-        ...(user.role === 'client' ? { role: 'admin' } : {}),
       })
       .eq('id', user.id);
 

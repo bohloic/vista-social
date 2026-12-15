@@ -40,6 +40,20 @@ interface SubscriptionInfo {
   isExpired?: boolean;
 }
 
+interface BillingEntitlements {
+  effectivePlan: PlanId;
+  accessTier: string;
+  badgeLabel: string;
+  isTrialActive: boolean;
+  trialStatus: string;
+  trialEndsAt: string | null;
+  trialDaysRemaining: number;
+  subscriptionStatus: string | null;
+  subscriptionExpiresAt: string | null;
+  subscriptionDaysRemaining: number;
+  isExpired: boolean;
+}
+
 interface TransactionItem {
   id: string;
   provider: string;
@@ -92,7 +106,9 @@ export default function BillingPage() {
     pulsePages: UsageMetric;
     teamMembers: UsageMetric;
     monthlyPosts: UsageMetric;
+    monthlyAiCredits?: UsageMetric;
   } | null>(null);
+  const [entitlements, setEntitlements] = useState<BillingEntitlements | null>(null);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [pageBanner, setPageBanner] = useState<{
     type: 'success' | 'error' | 'pending';
@@ -120,6 +136,7 @@ export default function BillingPage() {
         if (data.plan) setCurrentPlan(data.plan);
         if (data.subscription !== undefined) setSubscription(data.subscription);
         if (data.usage) setUsage(data.usage);
+        if (data.entitlements) setEntitlements(data.entitlements);
         if (Array.isArray(data.transactions)) setTransactions(data.transactions);
         if (data.workspaceId) setWorkspaceId(data.workspaceId);
         if (typeof data.isLifetimeFree === 'boolean') setIsLifetimeFree(data.isLifetimeFree);
@@ -359,6 +376,9 @@ export default function BillingPage() {
         { label: 'Pulse Pages', metric: usage.pulsePages },
         { label: "Membres d'équipe", metric: usage.teamMembers },
         { label: 'Posts ce mois', metric: usage.monthlyPosts },
+        ...(usage.monthlyAiCredits
+          ? [{ label: 'Crédits IA ce mois', metric: usage.monthlyAiCredits }]
+          : []),
       ]
     : [];
 
@@ -587,14 +607,27 @@ export default function BillingPage() {
               </div>
               <div>
                 <h3 className="text-sm font-bold font-fredoka text-[#1E1B4B]">
-                  Formule active : {currentPlanDef.name}
+                  {entitlements?.isTrialActive
+                    ? `Période d'Essai Pro 7 Jours (${entitlements.trialDaysRemaining} j restant(s))`
+                    : `Formule active : ${currentPlanDef.name}`}
                 </h3>
                 <p className="text-xs text-slate-600 font-jakarta">
-                  {subscription?.expires_at && !subscription.isExpired ? (
+                  {entitlements?.isTrialActive && entitlements.trialEndsAt ? (
+                    <span className="inline-flex items-center gap-1">
+                      <CalendarClock className="w-3.5 h-3.5 text-violet-600" />
+                      Essai actif jusqu&apos;au{' '}
+                      <strong>{new Date(entitlements.trialEndsAt).toLocaleDateString('fr-FR')}</strong> — puis retour automatique au Plan Gratuit sans prélèvement.
+                    </span>
+                  ) : subscription?.expires_at && !subscription.isExpired ? (
                     <span className="inline-flex items-center gap-1">
                       <CalendarClock className="w-3.5 h-3.5 text-emerald-600" />
                       Valable jusqu&apos;au{' '}
-                      <strong>{new Date(subscription.expires_at).toLocaleDateString('fr-FR')}</strong>
+                      <strong>{new Date(subscription.expires_at).toLocaleDateString('fr-FR')}</strong>{' '}
+                      ({entitlements?.subscriptionDaysRemaining || 0} j restants)
+                    </span>
+                  ) : entitlements?.isExpired ? (
+                    <span className="text-rose-700 font-semibold">
+                      Votre essai ou abonnement a expiré : votre compte a été automatiquement rétrogradé au Plan Gratuit (données conservées en sécurité).
                     </span>
                   ) : (
                     'Souscrivez à une offre Starter, Pro ou Agence ci-dessus pour débloquer plus de comptes, pages et crédits IA.'
@@ -604,17 +637,59 @@ export default function BillingPage() {
             </div>
             <span
               className={`px-3 py-1 rounded-full text-xs font-bold font-jakarta border ${
-                currentPlan === 'free'
-                  ? 'bg-amber-50 border-amber-200 text-amber-800'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                entitlements?.isTrialActive
+                  ? 'bg-violet-50 border-violet-200 text-[#7C3AED]'
+                  : currentPlan === 'free'
+                    ? 'bg-amber-50 border-amber-200 text-amber-800'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700'
               }`}
             >
-              {currentPlan === 'free' ? 'Gratuit (Limité)' : `${currentPlanDef.name} • Actif`}
+              {entitlements?.isTrialActive
+                ? `Essai Pro • J-${entitlements.trialDaysRemaining}`
+                : currentPlan === 'free'
+                  ? entitlements?.isExpired
+                    ? 'Expiré • Plan Gratuit'
+                    : 'Gratuit (Limité)'
+                  : `${currentPlanDef.name} • Actif`}
             </span>
           </div>
 
+          {/* Trial / Subscription Countdown Bar */}
+          {(entitlements?.isTrialActive || (subscription?.expires_at && !subscription.isExpired)) && (
+            <div className="p-3 rounded-2xl bg-violet-50/70 border border-violet-100 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#1E1B4B]">
+                <span>
+                  {entitlements?.isTrialActive
+                    ? 'Progression de la période d’essai (7 jours)'
+                    : 'Cycle d’abonnement actif (30 jours)'}
+                </span>
+                <span className="text-[#7C3AED] font-bold">
+                  {entitlements?.isTrialActive
+                    ? `${entitlements.trialDaysRemaining} / 7 jours`
+                    : `${entitlements?.subscriptionDaysRemaining || 0} / 30 jours`}
+                </span>
+              </div>
+              <div className="h-2 w-full rounded-full bg-violet-200/70 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] to-[#EC4899] transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        8,
+                        entitlements?.isTrialActive
+                          ? Math.round((entitlements.trialDaysRemaining / 7) * 100)
+                          : Math.round(((entitlements?.subscriptionDaysRemaining || 0) / 30) * 100)
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {usageBars.length > 0 && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
               {usageBars.map(({ label, metric }) => {
                 const limit = metric.limit;
                 const pct =

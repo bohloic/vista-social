@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { writeFile, mkdir } from 'fs/promises';
 import path from 'path';
+import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
+const STORAGE_BUCKET = 'post-media';
+
 export async function POST(req: NextRequest) {
   try {
-    // Require authentication to prevent anonymous file upload DoS
     const { user } = await requireUser(req);
     const ip = getClientIp(req);
     const rateLimit = checkRateLimit(`upload:${user.id}:${ip}`, { maxTokens: 20, refillRate: 2 });
@@ -27,7 +29,6 @@ export async function POST(req: NextRequest) {
       throw new ApiError('BAD_REQUEST', 'Aucun fichier fourni', 400);
     }
 
-    // 1. Validation type
     const validMimes = [
       'image/jpeg',
       'image/png',
@@ -41,12 +42,11 @@ export async function POST(req: NextRequest) {
     if (!validMimes.includes(file.type)) {
       throw new ApiError(
         'BAD_REQUEST',
-        'Format non supporté. Utilisez JPG, PNG, WEBP, GIF, ou MP4.',
+        'Format non supporté. Utilisez JPG, PNG, WEBP, GIF, MP4 ou WebM.',
         400
       );
     }
 
-    // 2. Size limit: 50MB for video, 15MB for images
     const maxSize = file.type.startsWith('video/') ? 50 * 1024 * 1024 : 15 * 1024 * 1024;
     if (file.size > maxSize) {
       throw new ApiError(
@@ -56,30 +56,91 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Save file locally in public/uploads for instant serving
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
 
-    const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
-    await mkdir(uploadsDir, { recursive: true });
-
     const ext = path.extname(file.name) || (file.type.startsWith('video/') ? '.mp4' : '.jpg');
-    // Sanitize extension to avoid directory traversal
-    const safeExt = ext.replace(/[^a-zA-Z0-9.]/g, '').toLowerCase();
+    const safeExt = ext.replace(/[^a-zA-Z0-9.]/g, '').toLowerCase() || '.bin';
     const safeName = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}${safeExt}`;
-    const filePath = path.join(uploadsDir, safeName);
+    const ownerFolder = (user.workspaceId || user.workspace_id || user.id || 'shared').replace(/[^a-zA-Z0-9_-]/g, '');
 
-    await writeFile(filePath, buffer);
+    // 1. Primary on Vercel & Production: Supabase Storage public bucket
+    const supabase = getAdminSupabase();
+    if (supabase) {
+      try {
+        try {
+          await supabase.storage.createBucket(STORAGE_BUCKET, {
+            public: true,
+            fileSizeLimit: 50 * 1024 * 1024,
+          });
+        } catch {
+          // Bucket may already exist
+        }
 
-    const publicUrl = `/uploads/${safeName}`;
+        const storagePath = `${ownerFolder}/${safeName}`;
+        const { error: uploadErr } = await supabase.storage
+          .from(STORAGE_BUCKET)
+          .upload(storagePath, buffer, {
+            contentType: file.type,
+            upsert: false,
+          });
 
-    return NextResponse.json({
-      success: true,
-      url: publicUrl,
-      fileName: file.name,
-      fileType: file.type,
-      fileSize: file.size,
-    });
+        if (!uploadErr) {
+          const { data: pub } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath);
+          if (pub?.publicUrl) {
+            return NextResponse.json({
+              success: true,
+              url: pub.publicUrl,
+              storageMode: 'supabase_storage',
+              fileName: file.name,
+              fileType: file.type,
+              fileSize: file.size,
+            });
+          }
+        }
+      } catch {
+        // Fallback below if Storage is unavailable
+      }
+    }
+
+    // 2. Local filesystem fallback (development / writable server only, never on read-only Vercel)
+    if (!process.env.VERCEL) {
+      try {
+        const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
+        await mkdir(uploadsDir, { recursive: true });
+        const filePath = path.join(uploadsDir, safeName);
+        await writeFile(filePath, buffer);
+        return NextResponse.json({
+          success: true,
+          url: `/uploads/${safeName}`,
+          storageMode: 'local_fs',
+          fileName: file.name,
+          fileType: file.type,
+          fileSize: file.size,
+        });
+      } catch {
+        // Continue to data URL fallback
+      }
+    }
+
+    // 3. Safe Base64 Data URL fallback for images <= 4MB so Vercel never throws 500
+    if (file.type.startsWith('image/') && file.size <= 4 * 1024 * 1024) {
+      const dataUrl = `data:${file.type};base64,${buffer.toString('base64')}`;
+      return NextResponse.json({
+        success: true,
+        url: dataUrl,
+        storageMode: 'data_url',
+        fileName: file.name,
+        fileType: file.type,
+        fileSize: file.size,
+      });
+    }
+
+    throw new ApiError(
+      'STORAGE_UNAVAILABLE',
+      'Stockage distant indisponible pour ce fichier volumineux. Vérifiez le bucket Supabase Storage "post-media".',
+      503
+    );
   } catch (err) {
     return handleApiError(err);
   }

@@ -1,4 +1,11 @@
 import { getAdminSupabase } from '@/lib/supabase';
+import {
+  ExtractedTelemetry,
+  evaluateTrialEligibility,
+  recordDeviceTelemetryEvent,
+  recordTrialConsumption,
+} from '@/lib/device-telemetry';
+import { syncWorkspaceSubscriptionLifecycle, TRIAL_DURATION_DAYS } from '@/lib/entitlements';
 
 export const SUPPORTED_AUTH_PROVIDERS = ['google', 'facebook'] as const;
 export type AuthOAuthProvider = (typeof SUPPORTED_AUTH_PROVIDERS)[number];
@@ -63,6 +70,7 @@ export async function resolveOrCreateOAuthUser(params: {
   avatarUrl?: string | null;
   provider: AuthOAuthProvider;
   authUserId?: string | null;
+  telemetry?: ExtractedTelemetry;
 }): Promise<PersistedOAuthUser> {
   const provider = params.provider;
   const rawEmail = (params.email || '').toLowerCase().trim();
@@ -79,8 +87,8 @@ export async function resolveOrCreateOAuthUser(params: {
   const avatar = (params.avatarUrl || '').trim();
 
   const isAdmin = isAdminEmail(cleanEmail);
-  // Self-registered users outside invitations own their Free workspace as 'admin' to build their workflow & team
-  const defaultRole = isAdmin ? 'super_admin' : 'admin';
+  // Self-registered users start as 'client' (workspace owner via owner_user_id), promoted to 'admin' ONLY on paid SasPay subscription
+  const defaultRole = isAdmin ? 'super_admin' : 'client';
   const isLifetimeFree = isAdmin;
   const initialPlan = isAdmin ? 'agency' : 'free';
 
@@ -143,8 +151,37 @@ export async function resolveOrCreateOAuthUser(params: {
             .from('user_profiles')
             .update({ workspace_id: wsId, updated_at: new Date().toISOString() })
             .eq('id', existingProfile.id);
+          try {
+            await supabase
+              .from('workspaces')
+              .update({ owner_user_id: existingProfile.id })
+              .eq('id', wsId);
+          } catch {
+            // ignore
+          }
         }
       }
+
+      if (wsId) {
+        await syncWorkspaceSubscriptionLifecycle({
+          supabase,
+          workspaceId: wsId,
+          userId: existingProfile.id,
+          role: existingProfile.role || defaultRole,
+          isLifetimeFree: existingProfile.is_lifetime_free ?? isLifetimeFree,
+        });
+      }
+
+      const { data: freshProfile } = await supabase
+        .from('user_profiles')
+        .select('role, is_lifetime_free')
+        .eq('id', existingProfile.id)
+        .maybeSingle();
+
+      const freshRole = freshProfile?.role || existingProfile.role || defaultRole;
+      const freshLifetimeFree = Boolean(
+        freshProfile?.is_lifetime_free ?? existingProfile.is_lifetime_free ?? isLifetimeFree
+      );
 
       if (wsId) {
         try {
@@ -152,7 +189,7 @@ export async function resolveOrCreateOAuthUser(params: {
             {
               workspace_id: wsId,
               user_id: existingProfile.id,
-              role: existingProfile.role || defaultRole,
+              role: freshRole,
             },
             { onConflict: 'workspace_id,user_id' }
           );
@@ -161,12 +198,25 @@ export async function resolveOrCreateOAuthUser(params: {
         }
       }
 
+      if (params.telemetry) {
+        await recordDeviceTelemetryEvent({
+          supabase,
+          userId: existingProfile.id,
+          userEmail: existingProfile.email,
+          workspaceId: wsId,
+          eventType: 'oauth_login',
+          telemetry: params.telemetry,
+          riskScore: 0,
+          riskFlags: [],
+        });
+      }
+
       return {
         id: existingProfile.id,
         email: existingProfile.email,
         fullName: existingProfile.full_name || displayName,
-        role: existingProfile.role || defaultRole,
-        isLifetimeFree: existingProfile.is_lifetime_free ?? isLifetimeFree,
+        role: freshRole,
+        isLifetimeFree: freshLifetimeFree,
         workspaceId: wsId || 'ws-default',
         workspaceName: wsName,
         avatarUrl: existingProfile.avatar_url || avatar,
@@ -175,19 +225,61 @@ export async function resolveOrCreateOAuthUser(params: {
       };
     }
 
-    // 2. Create dedicated workspace for new OAuth user
+    // 2. Evaluate 7-day trial eligibility & create dedicated workspace for new OAuth user
+    const trialCheck = params.telemetry
+      ? await evaluateTrialEligibility({
+          supabase,
+          email: cleanEmail,
+          deviceFingerprintHash: params.telemetry.deviceFingerprintHash,
+          ipHash: params.telemetry.ipHash,
+          isAdminEmail: isAdmin,
+        })
+      : { eligible: true, riskScore: 0, riskFlags: [] as string[], emailHash: '', reason: undefined };
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const trialEndsIso = new Date(
+      nowMs + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000
+    ).toISOString();
+
     let wsId: string | null = null;
     let wsName = `Espace ${displayName}`;
-    const { data: createdWs } = await supabase
+    const wsBase = {
+      name: wsName,
+      slug: `ws-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+      plan: initialPlan,
+    };
+    const wsFull = isAdmin
+      ? wsBase
+      : trialCheck.eligible
+        ? {
+            ...wsBase,
+            trial_plan: 'pro',
+            trial_status: 'active',
+            trial_started_at: nowIso,
+            trial_ends_at: trialEndsIso,
+          }
+        : {
+            ...wsBase,
+            trial_plan: 'pro',
+            trial_status: 'ineligible',
+          };
+
+    let wsRes = await supabase
       .from('workspaces')
-      .insert({
-        name: wsName,
-        slug: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        plan: initialPlan,
-      })
+      .insert(wsFull)
       .select('id, name')
       .maybeSingle();
 
+    if (wsRes.error) {
+      wsRes = await supabase
+        .from('workspaces')
+        .insert(wsBase)
+        .select('id, name')
+        .maybeSingle();
+    }
+
+    const createdWs = wsRes.data;
     if (createdWs?.id) {
       wsId = createdWs.id;
       wsName = createdWs.name;
@@ -258,6 +350,15 @@ export async function resolveOrCreateOAuthUser(params: {
     if (createdUser) {
       if (wsId) {
         try {
+          await supabase
+            .from('workspaces')
+            .update({ owner_user_id: createdUser.id })
+            .eq('id', wsId);
+        } catch {
+          // ignore
+        }
+
+        try {
           await supabase.from('workspace_members').upsert(
             {
               workspace_id: wsId,
@@ -268,6 +369,71 @@ export async function resolveOrCreateOAuthUser(params: {
           );
         } catch {
           // non-blocking
+        }
+
+        if (!isAdmin && params.telemetry) {
+          if (trialCheck.eligible) {
+            await recordTrialConsumption({
+              supabase,
+              email: cleanEmail,
+              deviceFingerprintHash: params.telemetry.deviceFingerprintHash,
+              ipHash: params.telemetry.ipHash,
+              userId: createdUser.id,
+              workspaceId: wsId,
+              trialStartedAt: nowIso,
+              trialEndsAt: trialEndsIso,
+            });
+            try {
+              await supabase.from('subscription_events').insert({
+                workspace_id: wsId,
+                user_id: createdUser.id,
+                event_type: 'trial_started',
+                from_plan: 'free',
+                to_plan: 'trial_pro',
+                metadata: { trialEndsAt: trialEndsIso, days: TRIAL_DURATION_DAYS, provider },
+              });
+            } catch {
+              // non-blocking
+            }
+          } else {
+            try {
+              await supabase.from('subscription_events').insert({
+                workspace_id: wsId,
+                user_id: createdUser.id,
+                event_type: 'trial_blocked_reuse',
+                from_plan: 'free',
+                to_plan: 'free',
+                metadata: { reason: trialCheck.reason, riskFlags: trialCheck.riskFlags, provider },
+              });
+            } catch {
+              // non-blocking
+            }
+          }
+        }
+      }
+
+      if (params.telemetry) {
+        await recordDeviceTelemetryEvent({
+          supabase,
+          userId: createdUser.id,
+          userEmail: createdUser.email,
+          workspaceId: wsId,
+          eventType: 'register',
+          telemetry: params.telemetry,
+          riskScore: trialCheck.riskScore,
+          riskFlags: trialCheck.riskFlags,
+        });
+        if (!isAdmin) {
+          await recordDeviceTelemetryEvent({
+            supabase,
+            userId: createdUser.id,
+            userEmail: createdUser.email,
+            workspaceId: wsId,
+            eventType: trialCheck.eligible ? 'trial_started' : 'trial_blocked',
+            telemetry: params.telemetry,
+            riskScore: trialCheck.riskScore,
+            riskFlags: trialCheck.riskFlags,
+          });
         }
       }
 

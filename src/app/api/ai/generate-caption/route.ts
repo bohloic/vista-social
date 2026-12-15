@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { generateSocialCaption } from '@/lib/gemini';
 import { requireUser, handleApiError, sanitizePromptForLLM } from '@/lib/security/guards';
 import { checkRateLimit } from '@/lib/security/rate-limit';
+import { consumeAiCredit, requireFeatureEntitlement } from '@/lib/entitlements';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -21,7 +22,7 @@ const requestSchema = z
 
 export async function POST(req: NextRequest) {
   try {
-    const { user } = await requireUser(req);
+    const { user, supabase } = await requireUser(req);
     const rl = checkRateLimit(`ai:${user.id}`, 10, 60_000);
     if (!rl.allowed) {
       return NextResponse.json(
@@ -29,6 +30,22 @@ export async function POST(req: NextRequest) {
         { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } }
       );
     }
+
+    const wsId = user.workspaceId || user.workspace_id;
+    await requireFeatureEntitlement({
+      supabase,
+      user,
+      workspaceId: wsId,
+      feature: 'ai_copilot',
+    });
+    await consumeAiCredit({
+      supabase,
+      workspaceId: wsId,
+      userId: user.id,
+      role: user.role,
+      isLifetimeFree: user.isLifetimeFree,
+      feature: 'generate_caption',
+    });
 
     const json = await req.json();
     const validated = requestSchema.parse(json);

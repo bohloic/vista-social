@@ -551,7 +551,7 @@ test('30. [AUTH-OAUTH-AND-GEMINI] Gemini uses 3.5-flash-lite, and /login + /api/
   const oauthHelper = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
 
   assert.ok(geminiSrc.includes('gemini-3.5-flash-lite'), 'Gemini client must use gemini-3.5-flash-lite');
-  assert.equal(/gemini-2\.0-flash-lite|gemini-2\.0-flash|gemini-2\.5-flash-lite/.test(geminiSrc), false, 'Deprecated Gemini Flash-Lite models must be removed');
+  assert.equal(/gemini-2\.0-flash-lite|gemini-2\.0-flash|gemini-2\.5-flash-lite|gemini-2\.5-flash/.test(geminiSrc), false, 'Deprecated Gemini models including gemini-2.5-flash must be removed');
 
   assert.ok(oauthRoute.includes('createServerClient'), '/api/auth/oauth must use @supabase/ssr createServerClient PKCE');
   assert.ok(oauthRoute.includes('isSupportedAuthProvider') && oauthHelper.includes("'google'") && oauthHelper.includes("'facebook'"), '/api/auth/oauth must support google and facebook');
@@ -719,7 +719,7 @@ test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admi
   );
 });
 
-test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free plan + admin workflow owner (client promoted on paid SasPay), Dialogue Vocal replaces Tester micro, Super-Admin supports DELETE & Dashboard uses live DB stats', async () => {
+test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free plan + client role (admin ONLY on paid SasPay), Dialogue Vocal replaces Tester micro, Super-Admin supports DELETE & Dashboard uses live DB stats', async () => {
   const fs = await import('node:fs');
   const verifyEmailSrc = fs.readFileSync('src/app/api/auth/verify-email/route.ts', 'utf-8');
   const oauthUserSrc = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
@@ -731,14 +731,14 @@ test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free 
   const dashboardSrc = fs.readFileSync('src/app/page.tsx', 'utf-8');
   const settingsSrc = fs.readFileSync('src/app/settings/page.tsx', 'utf-8');
 
-  // 1. Self-signup outside invitations creates a Free plan workspace owned as admin (with client->admin upgrade preserved on paid SasPay)
+  // 1. Self-signup outside invitations creates a Free plan workspace (with 7-day trial if eligible) and 'client' role (admin ONLY on paid SasPay)
   assert.ok(
-    verifyEmailSrc.includes("plan: 'free'") && verifyEmailSrc.includes("role: 'admin'"),
-    'Email registration must assign free plan + admin workspace ownership by default'
+    verifyEmailSrc.includes("plan: isAdmin ? 'agency' : 'free'") && verifyEmailSrc.includes("isAdmin ? 'super_admin' : 'client'"),
+    'Email registration must assign free plan + client role by default (never admin)'
   );
   assert.ok(
-    oauthUserSrc.includes("isAdmin ? 'super_admin' : 'admin'") && oauthUserSrc.includes("isAdmin ? 'agency' : 'free'"),
-    'OAuth registration must assign free plan + admin workspace ownership by default'
+    oauthUserSrc.includes("isAdmin ? 'super_admin' : 'client'") && oauthUserSrc.includes("isAdmin ? 'agency' : 'free'"),
+    'OAuth registration must assign free plan + client role by default (never admin)'
   );
   assert.ok(plansSrc.includes(".eq('role', 'client')") && plansSrc.includes("role: 'admin'"), 'Paid subscription must auto-promote client to admin');
 
@@ -821,6 +821,89 @@ test('37. [MFA-STRICT-ANTI-REPLAY-COMPOSIO-PROXY-SASPAY-CALCOM] TOTP rejects exp
   assert.ok(composioSrc.includes('/tools/execute/proxy') && composioSrc.includes('api.linkedin.com/v2/userinfo'), 'Composio must use v3.1 proxy execute for LinkedIn & network profile enrichment');
   assert.ok(payLinkSrc.includes('requireUser') && payLinkSrc.includes('.strict()') && payLinkSrc.includes('createSasPayCheckoutSession'), 'Inbox payment-link API must enforce auth, strict Zod and real SasPay session creation');
   assert.ok(calRouteSrc.includes('requireUser') && calRouteSrc.includes('.strict()') && calRouteSrc.includes('loadWorkspaceCalComConfig'), 'Inbox calcom API must enforce auth, strict Zod and encrypted Cal.com v2 config');
+});
+
+test('39. [GEMINI-LIVE-AUDIO-SECURITY] Ephemeral token route, server constraints, CSP wss://, AudioWorklet PCM 16kHz & zero key leak', async () => {
+  const fs = await import('node:fs');
+  const routeSrc = fs.readFileSync('src/app/api/ai/live-token/route.ts', 'utf-8');
+  const serverSrc = fs.readFileSync('src/lib/gemini-live-server.ts', 'utf-8');
+  const liveSharedSrc = fs.readFileSync('src/lib/gemini-live.ts', 'utf-8');
+  const clientSrc = fs.readFileSync('src/lib/gemini-live-client.ts', 'utf-8');
+  const workletSrc = fs.readFileSync('public/audio/pcm-capture-processor.js', 'utf-8');
+  const nextConfigSrc = fs.readFileSync('next.config.ts', 'utf-8');
+  const copilotPanelSrc = fs.readFileSync('src/components/PulseAICopilotPanel.tsx', 'utf-8');
+
+  // 1. Live token endpoint must enforce auth, rate limiting, strict schema, session-derived workspaceId, and no-store cache
+  assert.ok(routeSrc.includes('requireUser(req)'), '/api/ai/live-token must enforce requireUser');
+  assert.ok(routeSrc.includes('checkRateLimit('), '/api/ai/live-token must enforce rate limiting');
+  assert.ok(routeSrc.includes('liveTokenRequestSchema.parse'), '/api/ai/live-token must validate body with strict Zod schema');
+  assert.ok(routeSrc.includes('no-store'), '/api/ai/live-token must set Cache-Control: no-store');
+  assert.equal(/body\.workspace_id|parsed\.workspace_id/.test(routeSrc), false, '/api/ai/live-token must never read workspace_id from request body');
+  assert.equal(routeSrc.includes('GEMINI_API_KEY'), false, '/api/ai/live-token must delegate secret handling to server minter');
+
+  // 2. Server ephemeral token minter must bind single-use constraints, v1alpha, VAD & gemini-3.1-flash-live-preview
+  assert.ok(serverSrc.includes('uses: 1'), 'Ephemeral token must be single-use (uses: 1)');
+  assert.ok(serverSrc.includes('liveConnectConstraints'), 'Ephemeral token must lock liveConnectConstraints');
+  assert.ok(serverSrc.includes('automaticActivityDetection') && serverSrc.includes('disabled: false'), 'Server-side VAD must be enabled');
+  assert.ok(liveSharedSrc.includes('gemini-3.1-flash-live-preview') && liveSharedSrc.includes('v1alpha'), 'Live shared module must target gemini-3.1-flash-live-preview and v1alpha');
+
+  // 3. CSP must allow wss://generativelanguage.googleapis.com
+  assert.ok(nextConfigSrc.includes('wss://generativelanguage.googleapis.com'), 'CSP connect-src must allow wss://generativelanguage.googleapis.com');
+
+  // 4. AudioWorklet & client must stream 16kHz PCM, flush playback on barge-in, and never touch GEMINI_API_KEY
+  assert.ok(workletSrc.includes('TARGET_SAMPLE_RATE = 16000') && workletSrc.includes("registerProcessor('pcm-capture-processor'"), 'AudioWorklet must resample to 16kHz PCM16');
+  assert.ok(clientSrc.includes('PCM_INPUT_MIME_TYPE') && clientSrc.includes('flushPlaybackQueue') && clientSrc.includes('sc.interrupted === true'), 'Client must stream PCM 16kHz and flush audio queue on server interrupted signal');
+  assert.equal(/GEMINI_API_KEY|NEXT_PUBLIC_GEMINI/.test(clientSrc), false, 'Browser Live client must never reference GEMINI_API_KEY');
+  assert.equal(/GEMINI_API_KEY|NEXT_PUBLIC_GEMINI/.test(copilotPanelSrc), false, 'Copilot panel must never reference GEMINI_API_KEY');
+});
+
+test('38. [TRIAL-7D-STRICT-ENTITLEMENTS-TELEMETRY] Dynamic Sidebar badge, 402 API feature gating, no workspace escalation, Super-Admin-only telemetry & RLS', async () => {
+  const fs = await import('node:fs');
+  const sidebarSrc = fs.readFileSync('src/components/Sidebar.tsx', 'utf-8');
+  const workspacesSrc = fs.readFileSync('src/app/api/workspaces/route.ts', 'utf-8');
+  const telemetryRouteSrc = fs.readFileSync('src/app/api/admin/telemetry/route.ts', 'utf-8');
+  const migrationSrc = fs.readFileSync('supabase/migrations/20261214_trials_entitlements_and_device_telemetry.sql', 'utf-8');
+
+  // 1. Sidebar removes hardcoded PRO badge and uses dynamic sidebar-plan-badge
+  assert.ok(sidebarSrc.includes('data-testid="sidebar-plan-badge"'), 'Sidebar must render dynamic plan/trial badge');
+  assert.equal(sidebarSrc.includes('bg-violet-50 text-[#7C3AED] border border-violet-200">\n                    PRO'), false, 'Sidebar must not hardcode PRO badge for all users');
+
+  // 2. Workspaces POST must not escalate client->admin and must enforce multi_workspace entitlement
+  assert.equal(workspacesSrc.includes("user.role === 'client' ? { role: 'admin' }"), false, 'Creating a workspace must never escalate client to admin');
+  assert.ok(workspacesSrc.includes("feature: 'multi_workspace'"), 'Creating additional workspaces must require multi_workspace entitlement');
+
+  // 3. Protected feature routes enforce requireFeatureEntitlement / consumeAiCredit / checkWorkspaceQuota
+  const gatedChecks: Array<[string, string[]]> = [
+    ['src/app/api/posts/route.ts', ['checkWorkspaceQuota', "resource: 'posts'"]],
+    ['src/app/api/crm/prospects/route.ts', ['requireFeatureEntitlement', "feature: 'crm'"]],
+    ['src/app/api/inbox/payment-link/route.ts', ['requireFeatureEntitlement', "feature: 'inbox'"]],
+    ['src/app/api/inbox/calcom/route.ts', ['requireFeatureEntitlement', "feature: 'inbox'"]],
+    ['src/app/api/ai/copilot/route.ts', ['requireFeatureEntitlement', 'consumeAiCredit']],
+    ['src/app/api/ai/generate-media/route.ts', ['requireFeatureEntitlement', 'consumeAiCredit', 'export async function POST']],
+    ['src/app/api/ai/generate-caption/route.ts', ['requireFeatureEntitlement', 'consumeAiCredit']],
+    ['src/app/api/ai/smart-reply/route.ts', ['requireFeatureEntitlement', 'consumeAiCredit']],
+    ['src/app/api/team/members/route.ts', ['requireFeatureEntitlement', "feature: 'team_management'"]],
+  ];
+
+  for (const [filePath, patterns] of gatedChecks) {
+    const src = fs.readFileSync(filePath, 'utf-8');
+    for (const pat of patterns) {
+      assert.ok(src.includes(pat), `${filePath} must include ${pat}`);
+    }
+  }
+
+  // 4. Super-Admin-only telemetry API BFLA guard & SQL FORCE RLS
+  assert.ok(
+    telemetryRouteSrc.includes("user.role !== 'super_admin'") && telemetryRouteSrc.includes('403'),
+    '/api/admin/telemetry must block non-super_admin callers with 403'
+  );
+  assert.ok(
+    migrationSrc.includes('ALTER TABLE public.user_device_telemetry FORCE ROW LEVEL SECURITY') &&
+      migrationSrc.includes('ALTER TABLE public.trial_consumption_ledger FORCE ROW LEVEL SECURITY') &&
+      migrationSrc.includes('ALTER TABLE public.super_admin_audit_logs FORCE ROW LEVEL SECURITY') &&
+      migrationSrc.includes('public.is_super_admin()'),
+    'Telemetry, trial ledger, and audit logs must enforce FORCE ROW LEVEL SECURITY restricted to public.is_super_admin()'
+  );
 });
 
 

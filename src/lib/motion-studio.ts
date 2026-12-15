@@ -12,6 +12,22 @@ export type MotionPresetId =
 
 export type MotionAspectRatio = '1:1' | '4:5' | '9:16' | '16:9' | 'a4';
 
+export type ImageMotionId =
+  | 'ken_burns_zoom'
+  | 'floating_3d_card'
+  | 'parallax_pan'
+  | 'pulse_beat'
+  | 'reveal_curtain';
+
+export type SceneMotif =
+  | 'ecommerce_promo'
+  | 'tech_ai'
+  | 'luxury_fashion'
+  | 'food_drink'
+  | 'education_event'
+  | 'finance_pro'
+  | 'creative_stage';
+
 export interface MotionBlueprint {
   prompt: string;
   headline: string;
@@ -20,12 +36,26 @@ export interface MotionBlueprint {
   cta: string;
   palette: [string, string, string, string]; // [bgStart, bgEnd, accent, text]
   motionPreset: MotionPresetId;
+  imageMotion: ImageMotionId;
+  sceneMotif: SceneMotif;
   aspectRatio: MotionAspectRatio;
   durationSec: number;
   keywords: string[];
   backgroundImageUrl?: string | null;
   providerUsed: string;
 }
+
+export const IMAGE_MOTION_LABELS: Array<{
+  id: ImageMotionId;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'ken_burns_zoom', label: 'Zoom Cinématique', desc: 'Zoom progressif + panoramique + reflet lumineux' },
+  { id: 'floating_3d_card', label: 'Vitrine 3D Flottante', desc: 'Carte produit en lévitation 3D avec halo & ombre' },
+  { id: 'parallax_pan', label: 'Travelling Panoramique', desc: 'Glissement latéral fluide & particules bokeh' },
+  { id: 'pulse_beat', label: 'Pulse Rythmique & Flash', desc: 'Pulsation dynamique synchronisée & éclats' },
+  { id: 'reveal_curtain', label: 'Reveal Cinéma', desc: 'Ouverture iris cinématique & dézoom progressif' },
+];
 
 export const MOTION_PRESET_LABELS: Array<{
   id: MotionPresetId;
@@ -40,46 +70,16 @@ export const MOTION_PRESET_LABELS: Array<{
   { id: 'pulse_spotlight', label: 'Spotlight Pulse', desc: 'Faisceau central & badge animé' },
 ];
 
-export function validateExternalStudioUrl(rawUrl?: string | null): { valid: boolean; reason?: string } {
-  if (!rawUrl || typeof rawUrl !== 'string') {
-    return { valid: false, reason: 'URL manquante' };
+export function validateCloudflareAccountId(rawId?: string | null): { valid: boolean; reason?: string } {
+  if (!rawId || typeof rawId !== 'string') {
+    return { valid: false, reason: 'CLOUDFLARE_ACCOUNT_ID manquant' };
   }
-  const trimmed = rawUrl.trim();
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return { valid: false, reason: 'URL invalide' };
-  }
-  if (parsed.protocol !== 'https:') {
-    return { valid: false, reason: 'Protocole HTTPS obligatoire pour le connecteur Studio' };
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
-    return { valid: false, reason: 'Hôte interne interdit (anti-SSRF)' };
-  }
-  // Block private / link-local / metadata IPv4 CIDRs
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
-    if (
-      a === 10 ||
-      a === 127 ||
-      a === 0 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
-    ) {
-      return { valid: false, reason: 'Adresse IP privée ou metadata interdite (anti-SSRF)' };
-    }
+  const trimmed = rawId.trim();
+  if (!/^[a-fA-F0-9]{16,64}$/.test(trimmed)) {
+    return {
+      valid: false,
+      reason: 'CLOUDFLARE_ACCOUNT_ID invalide (identifiant hexadécimal 16-64 caractères requis)',
+    };
   }
   return { valid: true };
 }
@@ -131,6 +131,8 @@ function extractPromptKeywords(prompt: string): string[] {
 function detectThemeFromPrompt(prompt: string, style: string): {
   palette: [string, string, string, string];
   preset: MotionPresetId;
+  sceneMotif: SceneMotif;
+  defaultImageMotion: ImageMotionId;
   defaultBadge: string;
   defaultCta: string;
 } {
@@ -140,6 +142,8 @@ function detectThemeFromPrompt(prompt: string, style: string): {
     return {
       palette: ['#1E1024', '#4A1259', '#F472B6', '#FFFFFF'],
       preset: 'glass_cards',
+      sceneMotif: 'luxury_fashion',
+      defaultImageMotion: 'ken_burns_zoom',
       defaultBadge: 'ÉDITION EXCLUSIVE',
       defaultCta: 'Découvrir la collection →',
     };
@@ -148,6 +152,8 @@ function detectThemeFromPrompt(prompt: string, style: string): {
     return {
       palette: ['#1A0B2E', '#4C1D95', '#F59E0B', '#FFFFFF'],
       preset: 'diagonal_reveal',
+      sceneMotif: 'ecommerce_promo',
+      defaultImageMotion: 'floating_3d_card',
       defaultBadge: 'OFFRE LIMITÉE',
       defaultCta: 'Commandez maintenant →',
     };
@@ -156,6 +162,8 @@ function detectThemeFromPrompt(prompt: string, style: string): {
     return {
       palette: ['#09192F', '#1E3A8A', '#38BDF8', '#FFFFFF'],
       preset: 'split_showcase',
+      sceneMotif: 'education_event',
+      defaultImageMotion: 'reveal_curtain',
       defaultBadge: 'INSCRIPTIONS OUVERTES',
       defaultCta: 'Réservez votre place →',
     };
@@ -164,6 +172,8 @@ function detectThemeFromPrompt(prompt: string, style: string): {
     return {
       palette: ['#052E2B', '#065F46', '#10B981', '#FFFFFF'],
       preset: 'pulse_spotlight',
+      sceneMotif: 'finance_pro',
+      defaultImageMotion: 'parallax_pan',
       defaultBadge: 'SOLUTION PRO',
       defaultCta: 'Demander une démo →',
     };
@@ -172,6 +182,8 @@ function detectThemeFromPrompt(prompt: string, style: string): {
     return {
       palette: ['#1C120C', '#451A03', '#FB923C', '#FFFFFF'],
       preset: 'split_showcase',
+      sceneMotif: 'food_drink',
+      defaultImageMotion: 'floating_3d_card',
       defaultBadge: 'FRAÎCHEUR DU JOUR',
       defaultCta: 'Commander sur WhatsApp →',
     };
@@ -180,6 +192,8 @@ function detectThemeFromPrompt(prompt: string, style: string): {
     return {
       palette: ['#140C2E', '#31105E', '#EC4899', '#FFFFFF'],
       preset: 'orbit_particles',
+      sceneMotif: 'creative_stage',
+      defaultImageMotion: 'pulse_beat',
       defaultBadge: 'NOUVEAUTÉ STUDIO',
       defaultCta: 'En savoir plus →',
     };
@@ -188,6 +202,8 @@ function detectThemeFromPrompt(prompt: string, style: string): {
   return {
     palette: ['#0F172A', '#312E81', '#8B5CF6', '#FFFFFF'],
     preset: 'kinetic_typography',
+    sceneMotif: 'tech_ai',
+    defaultImageMotion: 'ken_burns_zoom',
     defaultBadge: 'NOUVEAU',
     defaultCta: 'Contactez-nous en DM →',
   };
@@ -203,6 +219,7 @@ export function buildDeterministicMotionBlueprint(
   aspectRatio: MotionAspectRatio = '1:1',
   options?: {
     motionPreset?: MotionPresetId;
+    imageMotion?: ImageMotionId;
     durationSec?: number;
     headline?: string;
     subtitle?: string;
@@ -258,6 +275,8 @@ export function buildDeterministicMotionBlueprint(
     cta: options?.cta?.trim() || theme.defaultCta,
     palette,
     motionPreset: options?.motionPreset || theme.preset,
+    imageMotion: options?.imageMotion || theme.defaultImageMotion,
+    sceneMotif: theme.sceneMotif,
     aspectRatio,
     durationSec: options?.durationSec || 5,
     keywords,
@@ -292,6 +311,514 @@ function wrapLines(
   return lines;
 }
 
+export interface BackgroundMotionTransform {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  rotationRad: number;
+  cardFloatY: number;
+  cardTiltRad: number;
+  sheenPosition: number;
+  revealRatio: number;
+  flashAlpha: number;
+}
+
+/**
+ * Deterministic 60fps kinematic transform for uploaded or AI-generated background images.
+ */
+export function computeBackgroundMotionTransform(
+  progress: number,
+  width: number,
+  height: number,
+  imageMotion: ImageMotionId = 'ken_burns_zoom'
+): BackgroundMotionTransform {
+  const p = Math.max(0, Math.min(1, progress));
+  const sheenPosition = -0.35 + p * 1.7;
+
+  switch (imageMotion) {
+    case 'floating_3d_card': {
+      const enter = easeOutExpo(Math.min(1, p * 2.2));
+      return {
+        scale: 0.94 + enter * 0.08 + Math.sin(p * Math.PI * 2) * 0.025,
+        offsetX: Math.sin(p * Math.PI * 2) * width * 0.015,
+        offsetY: Math.cos(p * Math.PI * 2) * height * 0.012,
+        rotationRad: Math.sin(p * Math.PI * 2) * 0.015,
+        cardFloatY: Math.sin(p * Math.PI * 2) * height * 0.024,
+        cardTiltRad: Math.sin(p * Math.PI * 2) * 0.045,
+        sheenPosition,
+        revealRatio: 1,
+        flashAlpha: 0,
+      };
+    }
+    case 'parallax_pan': {
+      return {
+        scale: 1.28,
+        offsetX: (p - 0.5) * width * 0.22,
+        offsetY: Math.sin(p * Math.PI * 2) * height * 0.035,
+        rotationRad: (p - 0.5) * 0.03,
+        cardFloatY: 0,
+        cardTiltRad: 0,
+        sheenPosition,
+        revealRatio: 1,
+        flashAlpha: 0,
+      };
+    }
+    case 'pulse_beat': {
+      const beat = Math.abs(Math.sin(p * Math.PI * 3));
+      return {
+        scale: 1.06 + beat * 0.16,
+        offsetX: Math.sin(p * Math.PI * 4) * width * 0.02,
+        offsetY: Math.cos(p * Math.PI * 4) * height * 0.015,
+        rotationRad: Math.sin(p * Math.PI * 6) * 0.028,
+        cardFloatY: 0,
+        cardTiltRad: 0,
+        sheenPosition,
+        revealRatio: 1,
+        flashAlpha: beat > 0.85 ? (beat - 0.85) * 1.4 : 0,
+      };
+    }
+    case 'reveal_curtain': {
+      const revealRatio = easeOutExpo(Math.min(1, p / 0.48));
+      return {
+        scale: 1.34 - easeOutExpo(p) * 0.28,
+        offsetX: (1 - revealRatio) * width * 0.04,
+        offsetY: (1 - revealRatio) * height * 0.03,
+        rotationRad: (1 - revealRatio) * 0.06,
+        cardFloatY: 0,
+        cardTiltRad: 0,
+        sheenPosition,
+        revealRatio,
+        flashAlpha: 0,
+      };
+    }
+    case 'ken_burns_zoom':
+    default: {
+      return {
+        scale: 1.04 + easeOutExpo(p) * 0.26,
+        offsetX: (p - 0.5) * width * 0.09,
+        offsetY: (p - 0.5) * height * 0.06,
+        rotationRad: Math.sin(p * Math.PI * 2) * 0.025,
+        cardFloatY: 0,
+        cardTiltRad: 0,
+        sheenPosition,
+        revealRatio: 1,
+        flashAlpha: 0,
+      };
+    }
+  }
+}
+
+function drawCoverImage(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number,
+  scale: number
+) {
+  const imgRatio = img.naturalWidth / img.naturalHeight;
+  const canvasRatio = targetW / targetH;
+  let drawW = targetW * scale;
+  let drawH = targetH * scale;
+  if (imgRatio > canvasRatio) {
+    drawH = targetH * scale;
+    drawW = drawH * imgRatio;
+  } else {
+    drawW = targetW * scale;
+    drawH = drawW / imgRatio;
+  }
+  ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+}
+
+function drawParallaxBokehParticles(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  p: number,
+  accent: string,
+  count: number = 14
+) {
+  ctx.save();
+  for (let i = 0; i < count; i++) {
+    const seedX = ((i * 73 + 19) % 100) / 100;
+    const seedY = ((i * 41 + 37) % 100) / 100;
+    const speed = 0.22 + (i % 4) * 0.1;
+    const x = seedX * width + Math.sin(p * Math.PI * 2 + i) * width * 0.04;
+    const y = ((seedY - p * speed + 1) % 1) * height * 0.88;
+    const r = Math.min(width, height) * (0.008 + (i % 5) * 0.006);
+    const alpha = 0.14 + (i % 3) * 0.1 + Math.sin(p * Math.PI * 2 + i) * 0.08;
+    ctx.fillStyle = i % 2 === 0 ? accent : '#FFFFFF';
+    ctx.globalAlpha = Math.max(0.05, Math.min(0.45, alpha));
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawAuroraRibbons(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  p: number,
+  bgEnd: string,
+  accent: string
+) {
+  ctx.save();
+  for (let r = 0; r < 3; r++) {
+    const baseY = height * (0.18 + r * 0.22);
+    const amp = height * (0.045 + r * 0.015);
+    const phase = p * Math.PI * 2 + r * 1.4;
+    ctx.beginPath();
+    ctx.moveTo(0, baseY);
+    for (let x = 0; x <= width; x += Math.max(24, width / 18)) {
+      const y = baseY + Math.sin((x / width) * Math.PI * 2.5 + phase) * amp;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(width, height);
+    ctx.lineTo(0, height);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, baseY - amp, 0, baseY + height * 0.35);
+    grad.addColorStop(0, r === 1 ? `${accent}2E` : `${bgEnd}40`);
+    grad.addColorStop(1, 'rgba(9, 13, 22, 0)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+  }
+
+  // Rotating subtle stage beam
+  ctx.translate(width * 0.5, -height * 0.1);
+  ctx.rotate(Math.sin(p * Math.PI * 2) * 0.28);
+  const beamGrad = ctx.createLinearGradient(0, 0, 0, height * 0.9);
+  beamGrad.addColorStop(0, `${accent}38`);
+  beamGrad.addColorStop(1, `${accent}00`);
+  ctx.fillStyle = beamGrad;
+  ctx.beginPath();
+  ctx.moveTo(-width * 0.08, 0);
+  ctx.lineTo(width * 0.08, 0);
+  ctx.lineTo(width * 0.48, height * 0.9);
+  ctx.lineTo(-width * 0.48, height * 0.9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
+ * Renders a rich 60fps vector hero illustration in the upper stage when no photo background is set.
+ */
+function renderProceduralMotionScene(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  p: number,
+  blueprint: MotionBlueprint
+) {
+  const accent = blueprint.palette[2];
+  const motif: SceneMotif = blueprint.sceneMotif || 'tech_ai';
+  const cx = width * 0.5;
+  const cy = height * 0.24;
+  const unit = Math.min(width, height);
+
+  drawParallaxBokehParticles(ctx, width, height, p, accent, 16);
+
+  ctx.save();
+  // Ambient aura behind hero visual
+  const haloR = unit * (0.24 + Math.sin(p * Math.PI * 2) * 0.025);
+  const halo = ctx.createRadialGradient(cx, cy, unit * 0.02, cx, cy, haloR);
+  halo.addColorStop(0, `${accent}66`);
+  halo.addColorStop(0.55, `${accent}1E`);
+  halo.addColorStop(1, `${accent}00`);
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (motif === 'ecommerce_promo') {
+    // Rotating promo starburst + levitating product card + radiating geometric sparkles
+    const floatY = Math.sin(p * Math.PI * 2) * unit * 0.018;
+    ctx.save();
+    ctx.translate(cx, cy + floatY);
+    ctx.rotate(p * Math.PI * 0.5);
+    ctx.fillStyle = `${accent}33`;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    const spikes = 12;
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const rad = i % 2 === 0 ? unit * 0.145 : unit * 0.11;
+      const a = (i * Math.PI) / spikes;
+      const sx = Math.cos(a) * rad;
+      const sy = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Levitating stylized shopping bag / offer card
+    ctx.save();
+    ctx.translate(cx, cy + floatY * 1.2);
+    ctx.rotate(Math.sin(p * Math.PI * 2) * 0.06);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(-unit * 0.075, -unit * 0.065, unit * 0.15, unit * 0.14, 18);
+    ctx.fill();
+    ctx.stroke();
+
+    // Bag handle arc
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, -unit * 0.065, unit * 0.036, Math.PI, 0);
+    ctx.stroke();
+
+    // Spark lines
+    for (let k = 0; k < 6; k++) {
+      const a = (k * Math.PI) / 3 + p * Math.PI * 2;
+      const dist = unit * (0.165 + Math.sin(p * Math.PI * 4 + k) * 0.012);
+      ctx.fillStyle = k % 2 === 0 ? '#FFFFFF' : accent;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, unit * 0.009, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (motif === 'luxury_fashion') {
+    // Rotating faceted diamond prism + fine orbital rings
+    ctx.save();
+    ctx.translate(cx, cy);
+    for (let ring = 0; ring < 2; ring++) {
+      ctx.save();
+      ctx.rotate((ring === 0 ? 1 : -1) * p * Math.PI * 2 + ring * 0.7);
+      ctx.strokeStyle = ring === 0 ? `${accent}88` : 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, unit * (0.17 - ring * 0.03), unit * (0.075 + ring * 0.02), 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    const diamondRot = Math.sin(p * Math.PI * 2) * 0.2;
+    ctx.rotate(diamondRot);
+    const dSize = unit * 0.11;
+    ctx.fillStyle = `${accent}44`;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -dSize);
+    ctx.lineTo(dSize * 0.82, 0);
+    ctx.lineTo(0, dSize);
+    ctx.lineTo(-dSize * 0.82, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-dSize * 0.82, 0);
+    ctx.lineTo(dSize * 0.82, 0);
+    ctx.moveTo(0, -dSize);
+    ctx.lineTo(0, dSize);
+    ctx.stroke();
+    ctx.restore();
+  } else if (motif === 'food_drink') {
+    // Warm pulsing sun halo + rising aroma waves + concentric rings
+    ctx.save();
+    ctx.translate(cx, cy);
+    for (let ring = 1; ring <= 3; ring++) {
+      const rr = unit * (0.07 + ring * 0.038 + Math.sin(p * Math.PI * 2 - ring) * 0.008);
+      ctx.strokeStyle = `${accent}${ring === 1 ? 'AA' : ring === 2 ? '66' : '33'}`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    // 3 rising steam / aroma ribbons
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    for (let s = -1; s <= 1; s++) {
+      ctx.beginPath();
+      const baseX = s * unit * 0.045;
+      for (let step = 0; step <= 12; step++) {
+        const t = step / 12;
+        const wy = unit * 0.06 - t * unit * 0.16;
+        const wx = baseX + Math.sin(t * Math.PI * 2.5 - p * Math.PI * 4 + s) * unit * 0.015;
+        if (step === 0) ctx.moveTo(wx, wy);
+        else ctx.lineTo(wx, wy);
+      }
+      ctx.globalAlpha = 0.75;
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (motif === 'education_event') {
+    // 3 fanned floating slide cards + pulsing Play button
+    ctx.save();
+    ctx.translate(cx, cy);
+    for (let c = -1; c <= 1; c++) {
+      ctx.save();
+      const fanAngle = c * (0.16 + Math.sin(p * Math.PI * 2) * 0.04);
+      const lift = Math.abs(c) * unit * 0.01 + Math.sin(p * Math.PI * 2 + c) * unit * 0.01;
+      ctx.rotate(fanAngle);
+      ctx.translate(c * unit * 0.045, lift);
+      ctx.fillStyle = c === 0 ? 'rgba(15, 23, 42, 0.92)' : `${accent}33`;
+      ctx.strokeStyle = c === 0 ? '#FFFFFF' : `${accent}88`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(-unit * 0.095, -unit * 0.068, unit * 0.19, unit * 0.136, 16);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Pulsing play triangle
+    const playScale = 1 + Math.sin(p * Math.PI * 4) * 0.08;
+    ctx.scale(playScale, playScale);
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.arc(0, 0, unit * 0.036, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(-unit * 0.01, -unit * 0.016);
+    ctx.lineTo(unit * 0.018, 0);
+    ctx.lineTo(-unit * 0.01, unit * 0.016);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  } else if (motif === 'finance_pro') {
+    // Live-drawn growth curve + area gradient + pulsing nodes
+    ctx.save();
+    const boxW = unit * 0.42;
+    const boxH = unit * 0.2;
+    const left = cx - boxW / 2;
+    const top = cy - boxH / 2;
+
+    // Subtle radar grid
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1.5;
+    for (let g = 0; g <= 3; g++) {
+      const gy = top + (g * boxH) / 3;
+      ctx.beginPath();
+      ctx.moveTo(left, gy);
+      ctx.lineTo(left + boxW, gy);
+      ctx.stroke();
+    }
+
+    const pts = [
+      [0, 0.85],
+      [0.22, 0.68],
+      [0.44, 0.74],
+      [0.68, 0.4],
+      [0.86, 0.26],
+      [1.0, 0.08],
+    ];
+    const drawProgress = Math.max(0.15, easeOutExpo(Math.min(1, p * 1.25)));
+    const maxIdx = Math.max(1, Math.floor(drawProgress * (pts.length - 1)));
+
+    ctx.beginPath();
+    ctx.moveTo(left + pts[0][0] * boxW, top + pts[0][1] * boxH);
+    for (let i = 1; i <= maxIdx; i++) {
+      ctx.lineTo(left + pts[i][0] * boxW, top + pts[i][1] * boxH);
+    }
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // Area fill under drawn curve
+    ctx.lineTo(left + pts[maxIdx][0] * boxW, top + boxH);
+    ctx.lineTo(left, top + boxH);
+    ctx.closePath();
+    const areaGrad = ctx.createLinearGradient(0, top, 0, top + boxH);
+    areaGrad.addColorStop(0, `${accent}55`);
+    areaGrad.addColorStop(1, `${accent}00`);
+    ctx.fillStyle = areaGrad;
+    ctx.fill();
+
+    // Pulsing leading dot
+    const lastPt = pts[maxIdx];
+    const lx = left + lastPt[0] * boxW;
+    const ly = top + lastPt[1] * boxH;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(lx, ly, unit * (0.011 + Math.sin(p * Math.PI * 6) * 0.003), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  } else if (motif === 'creative_stage') {
+    // 11 animated neon equalizer bars + rotating portal ring
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.save();
+    ctx.rotate(p * Math.PI * 2);
+    ctx.strokeStyle = `${accent}88`;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([14, 10]);
+    ctx.beginPath();
+    ctx.arc(0, 0, unit * 0.16, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    const barCount = 11;
+    const barW = unit * 0.016;
+    const gap = unit * 0.012;
+    const totalW = barCount * barW + (barCount - 1) * gap;
+    for (let b = 0; b < barCount; b++) {
+      const wave = 0.35 + 0.65 * Math.abs(Math.sin(p * Math.PI * 4 + b * 0.55));
+      const bh = unit * 0.16 * wave;
+      const bx = -totalW / 2 + b * (barW + gap);
+      ctx.fillStyle = b % 2 === 0 ? accent : '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(bx, -bh / 2, barW, bh, barW / 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else {
+    // tech_ai: counter-rotating holographic rings + 8-node constellation with traveling pulses
+    ctx.save();
+    ctx.translate(cx, cy);
+    for (let r = 0; r < 2; r++) {
+      ctx.save();
+      ctx.rotate((r === 0 ? 1 : -1.5) * p * Math.PI * 2);
+      ctx.strokeStyle = r === 0 ? `${accent}99` : 'rgba(255,255,255,0.38)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash(r === 0 ? [20, 12] : [8, 10]);
+      ctx.beginPath();
+      ctx.arc(0, 0, unit * (0.145 - r * 0.038), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const nodeCount = 8;
+    const nodes: Array<[number, number]> = [];
+    for (let n = 0; n < nodeCount; n++) {
+      const a = (n * Math.PI * 2) / nodeCount + p * Math.PI * 0.6;
+      const rad = unit * (n % 2 === 0 ? 0.135 : 0.085);
+      nodes.push([Math.cos(a) * rad, Math.sin(a) * rad]);
+    }
+    ctx.strokeStyle = `${accent}66`;
+    ctx.lineWidth = 1.8;
+    for (let n = 0; n < nodeCount; n++) {
+      const next = nodes[(n + 1) % nodeCount];
+      const opp = nodes[(n + 3) % nodeCount];
+      ctx.beginPath();
+      ctx.moveTo(nodes[n][0], nodes[n][1]);
+      ctx.lineTo(next[0], next[1]);
+      ctx.lineTo(opp[0], opp[1]);
+      ctx.stroke();
+    }
+    for (let n = 0; n < nodeCount; n++) {
+      const pulse = 0.008 + Math.sin(p * Math.PI * 4 + n) * 0.003;
+      ctx.fillStyle = n % 2 === 0 ? '#FFFFFF' : accent;
+      ctx.beginPath();
+      ctx.arc(nodes[n][0], nodes[n][1], unit * pulse, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 /**
  * Renders a single animated Motion Design frame onto a 2D canvas context.
  * progress in [0, 1].
@@ -307,9 +834,10 @@ export function renderMotionFrame(
   const p = Math.max(0, Math.min(1, progress));
   const [bgStart, bgEnd, accent, textColor] = blueprint.palette;
   const preset = blueprint.motionPreset;
+  const imageMotion: ImageMotionId = blueprint.imageMotion || 'ken_burns_zoom';
 
-  // 1. Animated multi-stop gradient background
-  const angleShift = Math.sin(p * Math.PI * 2) * width * 0.15;
+  // 1. Animated multi-stop gradient background + flowing aurora ribbons
+  const angleShift = Math.sin(p * Math.PI * 2) * width * 0.18;
   const bgGrad = ctx.createLinearGradient(angleShift, 0, width - angleShift, height);
   bgGrad.addColorStop(0, bgStart);
   bgGrad.addColorStop(0.55, bgEnd);
@@ -317,34 +845,111 @@ export function renderMotionFrame(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Optional Ken Burns background photo (from custom API or user product photo)
-  if (bgImage && bgImage.complete && bgImage.naturalWidth > 0) {
-    ctx.save();
-    const scale = 1.02 + p * 0.08;
-    const imgRatio = bgImage.naturalWidth / bgImage.naturalHeight;
-    const canvasRatio = width / height;
-    let drawW = width * scale;
-    let drawH = height * scale;
-    if (imgRatio > canvasRatio) {
-      drawH = height * scale;
-      drawW = drawH * imgRatio;
-    } else {
-      drawW = width * scale;
-      drawH = drawW / imgRatio;
-    }
-    const offsetX = (width - drawW) / 2 - (p - 0.5) * width * 0.03;
-    const offsetY = (height - drawH) / 2;
-    ctx.globalAlpha = 0.86;
-    ctx.drawImage(bgImage, offsetX, offsetY, drawW, drawH);
-    ctx.restore();
+  drawAuroraRibbons(ctx, width, height, p, bgEnd, accent);
 
-    // Scrim for guaranteed WCAG AAA typography contrast
-    const scrim = ctx.createLinearGradient(0, height * 0.15, 0, height);
-    scrim.addColorStop(0, 'rgba(9, 13, 22, 0.35)');
-    scrim.addColorStop(0.55, 'rgba(9, 13, 22, 0.72)');
-    scrim.addColorStop(1, 'rgba(9, 13, 22, 0.94)');
+  // 2. Animated background photo OR rich procedural vector hero scene
+  const hasPhoto = Boolean(bgImage && bgImage.complete && bgImage.naturalWidth > 0);
+  if (hasPhoto && bgImage) {
+    const xf = computeBackgroundMotionTransform(p, width, height, imageMotion);
+
+    if (imageMotion === 'floating_3d_card') {
+      // Dimmed moving ambient background
+      ctx.save();
+      ctx.translate(width / 2 + xf.offsetX, height / 2 + xf.offsetY);
+      ctx.rotate(xf.rotationRad * 0.5);
+      ctx.globalAlpha = 0.42;
+      drawCoverImage(ctx, bgImage, width, height, 1.16 + Math.sin(p * Math.PI) * 0.06);
+      ctx.restore();
+
+      // Floating 3D Showcase Card in upper zone (y: 6%..43%)
+      const cardW = width * 0.82;
+      const cardH = height * 0.36;
+      const cardCx = width * 0.5;
+      const cardCy = height * 0.245 + xf.cardFloatY;
+
+      ctx.save();
+      ctx.translate(cardCx, cardCy);
+      ctx.rotate(xf.cardTiltRad);
+      ctx.scale(xf.scale, xf.scale);
+
+      // Dynamic shadow + glowing border
+      ctx.shadowColor = `${accent}66`;
+      ctx.shadowBlur = 32;
+      ctx.shadowOffsetY = 16;
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 28);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+
+      // Clipped crisp product image
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 28);
+      ctx.clip();
+      ctx.globalAlpha = 1;
+      drawCoverImage(ctx, bgImage, cardW, cardH, 1.04 + Math.sin(p * Math.PI * 2) * 0.03);
+
+      // Glossy diagonal light sheen sweeping across card
+      const sheenX = xf.sheenPosition * cardW - cardW / 2;
+      const sheenGrad = ctx.createLinearGradient(sheenX - 90, -cardH / 2, sheenX + 90, cardH / 2);
+      sheenGrad.addColorStop(0, 'rgba(255,255,255,0)');
+      sheenGrad.addColorStop(0.5, 'rgba(255,255,255,0.28)');
+      sheenGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sheenGrad;
+      ctx.fillRect(-cardW / 2, -cardH / 2, cardW, cardH);
+      ctx.restore();
+
+      ctx.strokeStyle = `${accent}CC`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, 28);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.save();
+      if (imageMotion === 'reveal_curtain') {
+        const irisW = width * Math.max(0.08, xf.revealRatio);
+        const irisH = height * Math.max(0.08, xf.revealRatio);
+        ctx.beginPath();
+        ctx.roundRect((width - irisW) / 2, (height - irisH) / 2, irisW, irisH, (1 - xf.revealRatio) * 140);
+        ctx.clip();
+      }
+
+      ctx.translate(width / 2 + xf.offsetX, height / 2 + xf.offsetY);
+      ctx.rotate(xf.rotationRad);
+      ctx.globalAlpha = 0.96;
+      drawCoverImage(ctx, bgImage, width, height, xf.scale);
+      ctx.restore();
+
+      // Diagonal light sheen sweep over animated image
+      ctx.save();
+      const sheenX = xf.sheenPosition * width;
+      const sheenGrad = ctx.createLinearGradient(sheenX - width * 0.14, 0, sheenX + width * 0.14, height);
+      sheenGrad.addColorStop(0, 'rgba(255,255,255,0)');
+      sheenGrad.addColorStop(0.5, 'rgba(255,255,255,0.16)');
+      sheenGrad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sheenGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      if (xf.flashAlpha > 0) {
+        ctx.fillStyle = `rgba(255,255,255,${xf.flashAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, width, height);
+      }
+      ctx.restore();
+    }
+
+    drawParallaxBokehParticles(ctx, width, height, p, accent, 10);
+
+    // Lower-half scrim for WCAG AAA typography contrast while keeping top image vibrant
+    const scrim = ctx.createLinearGradient(0, height * 0.42, 0, height);
+    scrim.addColorStop(0, 'rgba(9, 13, 22, 0)');
+    scrim.addColorStop(0.45, 'rgba(9, 13, 22, 0.58)');
+    scrim.addColorStop(1, 'rgba(9, 13, 22, 0.90)');
     ctx.fillStyle = scrim;
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, height * 0.42, width, height * 0.58);
+  } else {
+    renderProceduralMotionScene(ctx, width, height, p, blueprint);
   }
 
   // 3. Preset-specific Motion Design visual choreography
@@ -558,17 +1163,31 @@ export function renderMotionFrame(
     ctx.roundRect(padX, ctaY, ctaW, ctaH, 16);
     ctx.fill();
 
+    // Sliding sheen highlight across CTA pill
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(padX, ctaY, ctaW, ctaH, 16);
+    ctx.clip();
+    const ctaSheenX = padX + ((p * 1.6) % 1.4 - 0.2) * ctaW;
+    const ctaSheen = ctx.createLinearGradient(ctaSheenX - 36, ctaY, ctaSheenX + 36, ctaY + ctaH);
+    ctaSheen.addColorStop(0, 'rgba(255,255,255,0)');
+    ctaSheen.addColorStop(0.5, `${accent}33`);
+    ctaSheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = ctaSheen;
+    ctx.fillRect(padX, ctaY, ctaW, ctaH);
+    ctx.restore();
+
     ctx.fillStyle = '#0F172A';
     ctx.fillText(ctaText, padX + 26, ctaY + Math.round(ctaSize * 0.45));
     ctx.restore();
   }
 
-  // 9. Bottom kinetic accent progress bar
+  // 9. Bottom kinetic accent progress bar tied to continuous playback progress
   ctx.save();
   ctx.fillStyle = 'rgba(255,255,255,0.14)';
   ctx.fillRect(0, height - 10, width, 10);
   ctx.fillStyle = accent;
-  ctx.fillRect(0, height - 10, width * Math.max(0.08, headlineProgress), 10);
+  ctx.fillRect(0, height - 10, width * Math.max(0.06, p), 10);
   ctx.restore();
 }
 

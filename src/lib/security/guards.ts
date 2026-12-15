@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminSupabase, getBrowserSupabase } from '@/lib/supabase';
 import { verifySignedSession } from '@/lib/auth-crypto';
+import { EntitlementError } from '@/lib/entitlements';
 
 export type WorkspaceRole = 'super_admin' | 'admin' | 'manager' | 'editor' | 'client';
 
@@ -71,8 +72,8 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
       let wsId = verified.workspaceId || verified.workspace_id;
       let isLifetimeFree = verified.isLifetimeFree ?? verified.is_lifetime_free ?? false;
 
-      // If workspaceId is missing from cookie, try to resolve from user_profiles
-      if (!wsId && adminSupabase) {
+      // Always refresh role, workspace_id and is_lifetime_free from DB so downgrades take effect immediately
+      if (adminSupabase) {
         try {
           const { data: profile } = await adminSupabase
             .from('user_profiles')
@@ -81,21 +82,9 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
             .maybeSingle();
 
           if (profile) {
-            wsId = profile.workspace_id;
+            wsId = profile.workspace_id || wsId;
             role = (profile.role as WorkspaceRole) || role;
             isLifetimeFree = profile.is_lifetime_free ?? isLifetimeFree;
-          }
-
-          if (!wsId) {
-            const { data: firstWs } = await adminSupabase
-              .from('workspaces')
-              .select('id')
-              .limit(1)
-              .maybeSingle();
-            if (firstWs?.id) {
-              wsId = firstWs.id;
-              await adminSupabase.from('user_profiles').update({ workspace_id: firstWs.id }).eq('id', userId);
-            }
           }
         } catch {
           // ignore profile lookup errors
@@ -125,7 +114,7 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
       let wsId = verified.workspaceId || verified.workspace_id;
       let isLifetimeFree = verified.isLifetimeFree ?? verified.is_lifetime_free ?? false;
 
-      if (!wsId && adminSupabase) {
+      if (adminSupabase) {
         try {
           const { data: profile } = await adminSupabase
             .from('user_profiles')
@@ -133,7 +122,7 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
             .eq('id', userId)
             .maybeSingle();
           if (profile) {
-            wsId = profile.workspace_id;
+            wsId = profile.workspace_id || wsId;
             role = (profile.role as WorkspaceRole) || role;
             isLifetimeFree = profile.is_lifetime_free ?? isLifetimeFree;
           }
@@ -333,6 +322,65 @@ export async function requireWorkspaceRole(
 }
 
 /**
+ * Allows standard allowedRoles OR a 'client' user who is the verified owner of the workspace
+ * (used so Free / 7-day Trial workspace owners can use authorized features without holding the 'admin' role).
+ */
+export async function requireWorkspaceRoleOrOwner(params: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any;
+  userId: string;
+  workspaceId: string;
+  allowedRoles: WorkspaceRole[];
+  currentUserRole?: WorkspaceRole;
+}): Promise<WorkspaceRole> {
+  const { supabase, userId, workspaceId, allowedRoles, currentUserRole } = params;
+  try {
+    return await requireWorkspaceRole(supabase, userId, workspaceId, allowedRoles, currentUserRole);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403 && supabase && currentUserRole === 'client') {
+      try {
+        const { data: ws } = await supabase
+          .from('workspaces')
+          .select('owner_user_id')
+          .eq('id', workspaceId)
+          .maybeSingle();
+
+        if (ws?.owner_user_id === userId) {
+          return 'client';
+        }
+      } catch {
+        // ignore if owner_user_id column not yet migrated
+      }
+
+      // Fallback check: verify user_profiles.workspace_id matches and user is earliest member of workspace
+      try {
+        const [{ data: profile }, { data: earliestMember }] = await Promise.all([
+          supabase
+            .from('user_profiles')
+            .select('workspace_id')
+            .eq('id', userId)
+            .maybeSingle(),
+          supabase
+            .from('workspace_members')
+            .select('user_id')
+            .eq('workspace_id', workspaceId)
+            .order('created_at', { ascending: true })
+            .limit(1)
+            .maybeSingle(),
+        ]);
+
+        if (profile?.workspace_id === workspaceId && earliestMember?.user_id === userId) {
+          return 'client';
+        }
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
+}
+
+/**
  * Escapes HTML special characters to prevent Reflected/Stored XSS in server-rendered HTML responses.
  */
 export function escapeHtml(unsafe: string): string {
@@ -370,6 +418,19 @@ export function isSafeHttpUrl(url: string | undefined | null): boolean {
 }
 
 export function handleApiError(err: unknown): NextResponse {
+  if (err instanceof EntitlementError || (err instanceof Error && err.name === 'EntitlementError')) {
+    const entErr = err as EntitlementError;
+    return NextResponse.json(
+      {
+        error: entErr.message,
+        code: entErr.code,
+        upgradeUrl: entErr.upgradeUrl || '/billing',
+        ...(entErr.feature ? { feature: entErr.feature } : {}),
+      },
+      { status: entErr.status || 402 }
+    );
+  }
+
   if (err instanceof ApiError) {
     return NextResponse.json(
       { error: err.message, code: err.code },

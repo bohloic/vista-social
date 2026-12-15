@@ -630,11 +630,19 @@ export async function executeComposioProxy(params: {
   endpoint: string;
   method?: 'GET' | 'POST';
   body?: Record<string, unknown>;
+  headers?: Record<string, string>;
 }): Promise<{ ok: boolean; data?: unknown; error?: string; status: number }> {
   const cleanUserId = String(params.userId || '').trim();
   const cleanAccountId = String(params.connectedAccountId || '').trim();
   if (!cleanUserId || !cleanAccountId) {
     return { ok: false, error: 'userId et connectedAccountId requis', status: 400 };
+  }
+
+  const parameters: Array<{ name: string; value: string; in: string }> = [];
+  if (params.headers) {
+    for (const [k, v] of Object.entries(params.headers)) {
+      parameters.push({ name: k, value: v, in: 'header' });
+    }
   }
 
   const bodyStr = JSON.stringify({
@@ -643,6 +651,7 @@ export async function executeComposioProxy(params: {
     endpoint: params.endpoint,
     method: params.method || 'GET',
     ...(params.body ? { body: params.body } : {}),
+    ...(parameters.length > 0 ? { parameters } : {}),
   });
 
   let res = await composioFetch('/api/v3.1/tools/execute/proxy', {

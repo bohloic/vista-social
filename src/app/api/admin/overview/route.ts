@@ -5,6 +5,8 @@ import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { getMaintenanceStatus } from '@/lib/maintenance';
 import { isSuccessfulPaymentStatus, resolvePaymentPayer } from '@/lib/payment-payer';
+import { computeEffectiveEntitlements, TRIAL_DURATION_DAYS } from '@/lib/entitlements';
+import { recordSuperAdminAudit } from '@/lib/device-telemetry';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -43,11 +45,11 @@ export async function GET(req: NextRequest) {
       throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
     }
 
-    const [wsRes, membersRes, profilesRes, txRes, subsRes, socialRes, postsRes, maintenance] =
+    const [wsFullRes, membersRes, profilesRes, txRes, subsRes, socialRes, postsRes, maintenance] =
       await Promise.all([
         supabase
           .from('workspaces')
-          .select('id, name, slug, plan, created_at')
+          .select('id, name, slug, plan, owner_user_id, trial_plan, trial_status, trial_started_at, trial_ends_at, downgraded_at, created_at')
           .order('created_at', { ascending: false }),
         supabase
           .from('workspace_members')
@@ -76,6 +78,14 @@ export async function GET(req: NextRequest) {
         supabase.from('posts').select('id, workspace_id'),
         getMaintenanceStatus(true),
       ]);
+
+    let wsRes: { data: Array<Record<string, any>> | null; error: { message: string } | null } = wsFullRes;
+    if (wsFullRes.error) {
+      wsRes = await supabase
+        .from('workspaces')
+        .select('id, name, slug, plan, created_at')
+        .order('created_at', { ascending: false });
+    }
 
     if (wsRes.error) {
       throw new ApiError(500, 'ADMIN_OVERVIEW_ERROR', wsRes.error.message);
@@ -169,11 +179,40 @@ export async function GET(req: NextRequest) {
       ).length;
 
       const sub = subscriptionByWs.get(ws.id);
+      const ownerMem =
+        members.find((m) => m.id === ws.owner_user_id) ||
+        members.find((m) => m.role === 'super_admin' || m.role === 'admin') ||
+        members[0];
+      const ents = computeEffectiveEntitlements({
+        workspacePlan: ws.plan,
+        ownerUserId: ws.owner_user_id || ownerMem?.id || null,
+        userId: ownerMem?.id || null,
+        role: ownerMem?.role || 'client',
+        isLifetimeFree: Boolean(ownerMem?.is_lifetime_free),
+        trialStatus: ws.trial_status || 'none',
+        trialEndsAt: ws.trial_ends_at || null,
+        subscriptionStatus: sub?.status || null,
+        subscriptionPlan: sub?.plan || null,
+        subscriptionExpiresAt: sub?.expires_at || null,
+      });
+
+      const subIsExpired = Boolean(
+        sub?.status === 'expired' ||
+          (sub?.expires_at && new Date(sub.expires_at).getTime() <= Date.now())
+      );
+
       return {
         id: ws.id,
         name: ws.name,
         slug: ws.slug,
         plan: ws.plan || 'free',
+        effectivePlan: ents.effectivePlan,
+        accessTier: ents.accessTier,
+        badgeLabel: ents.badgeLabel,
+        trial_status: ents.trialStatus,
+        trial_ends_at: ws.trial_ends_at || null,
+        trialDaysRemaining: ents.trialDaysRemaining,
+        isExpired: ents.isExpired,
         created_at: ws.created_at,
         adminsCount,
         membersCount: members.length,
@@ -186,6 +225,7 @@ export async function GET(req: NextRequest) {
               amount: sub.amount,
               currency: sub.currency,
               expires_at: sub.expires_at,
+              isExpired: subIsExpired,
             }
           : null,
         members,
@@ -268,8 +308,12 @@ export async function GET(req: NextRequest) {
     }, 0);
 
     const activePaidWorkspaces = workspaces.filter(
-      (ws) => ws.plan && ws.plan !== 'free'
+      (ws) => ws.accessTier === 'paid' || ws.accessTier === 'lifetime_free'
     ).length;
+    const activeTrialWorkspaces = workspaces.filter(
+      (ws) => ws.accessTier === 'trial'
+    ).length;
+    const expiredWorkspaces = workspaces.filter((ws) => ws.isExpired).length;
 
     return NextResponse.json({
       success: true,
@@ -282,6 +326,8 @@ export async function GET(req: NextRequest) {
         totalSocialAccounts: socialAccountsRaw.length,
         totalPosts: postsRaw.length,
         activePaidWorkspaces,
+        activeTrialWorkspaces,
+        expiredWorkspaces,
         totalRevenueXof,
         successfulPaymentsCount: successfulPayments.length,
         pendingPaymentsCount: pendingPayments.length,
@@ -444,6 +490,19 @@ const patchAdminSchema = z.discriminatedUnion('action', [
       name: z.string().trim().min(2).max(100),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal('grant_trial'),
+      workspaceId: z.string().regex(UUID_REGEX, 'Identifiant workspace UUID invalide'),
+      days: z.number().int().min(1).max(30).optional().default(TRIAL_DURATION_DAYS),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('expire_workspace'),
+      workspaceId: z.string().regex(UUID_REGEX, 'Identifiant workspace UUID invalide'),
+    })
+    .strict(),
 ]);
 
 export async function PATCH(req: NextRequest) {
@@ -582,6 +641,124 @@ export async function PATCH(req: NextRequest) {
         workspaceId,
         name,
         message: `Nom de l'espace mis à jour : « ${name} ».`,
+      });
+    }
+
+    if (payload.action === 'grant_trial') {
+      const { workspaceId, days } = payload;
+      const nowIso = new Date().toISOString();
+      const trialEndsIso = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      const { error: wsErr } = await supabase
+        .from('workspaces')
+        .update({
+          plan: 'free',
+          trial_plan: 'pro',
+          trial_status: 'active',
+          trial_started_at: nowIso,
+          trial_ends_at: trialEndsIso,
+        })
+        .eq('id', workspaceId);
+      if (wsErr) {
+        throw new ApiError(500, 'GRANT_TRIAL_FAILED', wsErr.message);
+      }
+
+      try {
+        await supabase.from('subscription_events').insert({
+          workspace_id: workspaceId,
+          user_id: user.id,
+          event_type: 'superadmin_trial_granted',
+          from_plan: 'free',
+          to_plan: 'trial_pro',
+          metadata: { days, trialEndsAt: trialEndsIso, grantedBy: user.email },
+        });
+      } catch {
+        // non-blocking
+      }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: user.id,
+        adminEmail: user.email,
+        adminIp: ip,
+        action: 'grant_trial',
+        targetId: workspaceId,
+        details: { days, trialEndsAt: trialEndsIso },
+      });
+
+      return NextResponse.json({
+        success: true,
+        workspaceId,
+        message: `Essai Pro de ${days} jours activé sur ce workspace.`,
+      });
+    }
+
+    if (payload.action === 'expire_workspace') {
+      const { workspaceId } = payload;
+      const nowIso = new Date().toISOString();
+      await supabase
+        .from('subscriptions')
+        .update({ status: 'expired', expires_at: nowIso })
+        .eq('workspace_id', workspaceId)
+        .eq('status', 'active');
+
+      const { error: wsErr } = await supabase
+        .from('workspaces')
+        .update({
+          plan: 'free',
+          trial_status: 'expired',
+          downgraded_at: nowIso,
+        })
+        .eq('id', workspaceId);
+      if (wsErr) {
+        await supabase.from('workspaces').update({ plan: 'free' }).eq('id', workspaceId);
+      }
+
+      const { data: wsAdmins } = await supabase
+        .from('user_profiles')
+        .select('id, role, is_lifetime_free')
+        .eq('workspace_id', workspaceId)
+        .eq('role', 'admin');
+
+      const toDowngrade = (wsAdmins || [])
+        .filter((p) => p.role === 'admin' && !p.is_lifetime_free)
+        .map((p) => p.id);
+
+      if (toDowngrade.length > 0) {
+        await supabase.from('user_profiles').update({ role: 'client' }).in('id', toDowngrade);
+        await supabase
+          .from('workspace_members')
+          .update({ role: 'client' })
+          .eq('workspace_id', workspaceId)
+          .in('user_id', toDowngrade);
+      }
+
+      try {
+        await supabase.from('subscription_events').insert({
+          workspace_id: workspaceId,
+          user_id: user.id,
+          event_type: 'superadmin_forced_expiration',
+          from_plan: 'paid_or_trial',
+          to_plan: 'free',
+          metadata: { forcedBy: user.email },
+        });
+      } catch {
+        // non-blocking
+      }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: user.id,
+        adminEmail: user.email,
+        adminIp: ip,
+        action: 'expire_workspace',
+        targetId: workspaceId,
+        details: { downgradedUsers: toDowngrade.length },
+      });
+
+      return NextResponse.json({
+        success: true,
+        workspaceId,
+        message: 'Espace rétrogradé immédiatement en Plan Gratuit.',
       });
     }
 

@@ -133,6 +133,8 @@ export function ComposerModal({
         if (firstPlanned) {
           setActivePreviewPlatform(firstPlanned.replace('platform:', '') as SocialPlatform);
         }
+      } else {
+        setSelectedAccounts([]);
       }
     } else {
       try {
@@ -482,7 +484,7 @@ export function ComposerModal({
     setIsSubmitting(true);
     try {
       if (editingPost && onUpdatePost) {
-        await onUpdatePost({
+        const result = await onUpdatePost({
           ...editingPost,
           content,
           post_type: postType,
@@ -493,6 +495,11 @@ export function ComposerModal({
           first_comment: firstComment.trim() ? firstComment.trim() : undefined,
           target_accounts: selectedAccounts,
         });
+        if (result && typeof result === 'object' && result.publishFailed) {
+          setValidationError(result.error || 'Échec de publication sur le réseau cible.');
+          leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
         onClose();
         return;
       }
@@ -502,7 +509,7 @@ export function ComposerModal({
         editingPost?.workspace_id ||
         '00000000-0000-0000-0000-000000000000';
 
-      await onSavePost({
+      const saveResult = await onSavePost({
         workspace_id: resolvedWorkspaceId,
         author_name: 'Lead Community Manager',
         content,
@@ -515,6 +522,12 @@ export function ComposerModal({
         target_accounts: selectedAccounts,
         tags: ['PulseSocial Sync'],
       });
+
+      if (saveResult && typeof saveResult === 'object' && saveResult.publishFailed) {
+        setValidationError(saveResult.error || 'Échec de publication sur le réseau cible.');
+        leftPanelRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
 
       try {
         sessionStorage.removeItem(COMPOSER_DRAFT_KEY);
@@ -1123,12 +1136,12 @@ export function ComposerModal({
           </button>
 
           <div className="flex items-center gap-3">
-            {!editingPost && (
+            {(!editingPost || editingPost.status !== 'published') && (
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handlePublishOrSchedule(true)}
-                className="px-4 py-2 text-xs font-semibold text-slate-300 bg-slate-800 border border-slate-700 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-all shadow-sm cursor-pointer"
+                className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-all shadow-md shadow-emerald-600/20 cursor-pointer"
               >
                 {isSubmitting ? 'Publication...' : 'Publier maintenant'}
               </button>

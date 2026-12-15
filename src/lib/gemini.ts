@@ -54,6 +54,23 @@ async function callPollinationsTextAPI(systemPrompt: string, userPrompt: string)
   return null;
 }
 
+const DEPRECATED_GEMINI_MODEL_PATTERN = /^gemini-(1\.5|2\.0|2\.5)-/i;
+
+export function resolveTextModels(envModel?: string): string[] {
+  const trimmed = typeof envModel === 'string' ? envModel.trim().replace(/^models\//i, '') : '';
+  const validEnvModel =
+    trimmed && !DEPRECATED_GEMINI_MODEL_PATTERN.test(trimmed) ? trimmed : '';
+
+  return Array.from(
+    new Set([
+      ...(validEnvModel ? [validEnvModel] : []),
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+      'gemini-3.1-flash-lite-preview',
+    ])
+  );
+}
+
 async function callGeminiDirect(payload: Record<string, unknown>): Promise<{
   text: string | null;
   error?: string;
@@ -69,13 +86,7 @@ async function callGeminiDirect(payload: Record<string, unknown>): Promise<{
     };
   }
 
-  const models = Array.from(
-    new Set([
-      ...(process.env.GEMINI_MODEL ? [process.env.GEMINI_MODEL.trim()] : []),
-      'gemini-3.5-flash-lite',
-      'gemini-2.5-flash',
-    ])
-  );
+  const models = resolveTextModels(process.env.GEMINI_MODEL);
   let lastStatus = 502;
   let lastError = 'Échec de communication avec l’API Gemini.';
 

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, requireWorkspaceRole, ApiError, handleApiError } from '@/lib/security/guards';
+import { requireUser, requireWorkspaceRole, requireWorkspaceRoleOrOwner, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { checkWorkspaceQuota } from '@/lib/plans';
 import { z } from 'zod';
@@ -156,8 +156,14 @@ export async function POST(req: NextRequest) {
       throw new ApiError('VALIDATION_ERROR', 'Aucun espace de travail valide associé à votre session', 422);
     }
 
-    // RBAC: super_admin, admin, manager, or editor required to create/update pulse pages
-    await requireWorkspaceRole(user.id, targetWsId, ['super_admin', 'admin', 'manager', 'editor'], user.role);
+    // RBAC: super_admin, admin, manager, editor, or workspace owner (Free/Trial)
+    await requireWorkspaceRoleOrOwner({
+      supabase,
+      userId: user.id,
+      workspaceId: targetWsId,
+      allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+      currentUserRole: user.role,
+    });
 
     let existingPageId: string | null = null;
     if (id && UUID_REGEX.test(id)) {
@@ -210,6 +216,7 @@ export async function POST(req: NextRequest) {
         resource: 'pulse_pages',
         isLifetimeFree: user.isLifetimeFree,
         role: user.role,
+        userId: user.id,
       });
       if (!quota.allowed) {
         return NextResponse.json(
@@ -281,12 +288,13 @@ export async function DELETE(req: NextRequest) {
       throw new ApiError('VALIDATION_ERROR', 'Aucun espace de travail valide associé à votre session', 422);
     }
 
-    await requireWorkspaceRole(
-      user.id,
-      targetWsId,
-      ['super_admin', 'admin', 'manager', 'editor'],
-      user.role
-    );
+    await requireWorkspaceRoleOrOwner({
+      supabase,
+      userId: user.id,
+      workspaceId: targetWsId,
+      allowedRoles: ['super_admin', 'admin', 'manager', 'editor'],
+      currentUserRole: user.role,
+    });
 
     const { data: deleted, error } = await supabase
       .from('pulse_pages')

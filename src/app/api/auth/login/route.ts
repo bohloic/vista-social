@@ -3,6 +3,7 @@ import { getAdminSupabase } from '@/lib/supabase';
 import { verifyPassword, createSignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { sendEmailOtpCode } from '@/lib/email-otp';
+import { clientDeviceSignalsSchema } from '@/lib/device-telemetry';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +13,7 @@ const loginSchema = z
   .object({
     email: z.string().email('Format email invalide').max(255),
     password: z.string().min(1, 'Mot de passe requis').max(128),
+    deviceSignals: clientDeviceSignalsSchema.optional(),
   })
   .strict();
 
@@ -37,7 +39,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { email, password } = parsed.data;
+    const { email, password, deviceSignals } = parsed.data;
     const supabase = getAdminSupabase();
 
     if (!supabase) {
@@ -110,6 +112,7 @@ export async function POST(req: NextRequest) {
       isLifetimeFree: Boolean(user.is_lifetime_free),
       delivery: otpRes.delivery,
       codeHash: otpRes.codeHash,
+      ...(deviceSignals ? { deviceSignals } : {}),
       exp: Date.now() + 10 * 60 * 1000,
     });
 

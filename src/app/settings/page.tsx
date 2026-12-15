@@ -7,6 +7,7 @@ import { SocialAccount } from '@/lib/types';
 import { getRoleCapabilities, normalizeRole, ROLE_BADGE_STYLES, ROLE_LABELS, UserRole } from '@/lib/permissions';
 import { buildUrlWithParams, sanitizeAllowedValue } from '@/lib/usePersistentState';
 import { isSuccessfulPaymentStatus } from '@/lib/payment-payer';
+import { FeatureKey } from '@/lib/entitlements';
 import {
   Settings,
   Share2,
@@ -40,6 +41,9 @@ import {
   Building2,
   Crown,
   Activity,
+  Laptop,
+  CalendarClock,
+  RotateCcw,
 } from 'lucide-react';
 
 interface TeamMember {
@@ -137,12 +141,14 @@ const OAUTH_PROVIDERS = [
 
 const SETTINGS_TABS = ['oauth', 'tokens', 'accounts', 'team', 'supervision', 'api', 'profile', 'security'] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
-const SUPER_SUB_TABS = ['overview', 'workspaces', 'payments', 'accounts'] as const;
+const SUPER_SUB_TABS = ['overview', 'workspaces', 'payments', 'accounts', 'security_telemetry'] as const;
 type SuperSubTab = (typeof SUPER_SUB_TABS)[number];
 
 export default function SettingsPage() {
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
   const [userRole, setUserRole] = useState<UserRole>('client');
+  const [isWorkspaceOwner, setIsWorkspaceOwner] = useState<boolean>(false);
+  const [userFeatures, setUserFeatures] = useState<Partial<Record<FeatureKey, boolean>>>({});
   const [currentUser, setCurrentUser] = useState<{
     id: string;
     fullName: string;
@@ -221,11 +227,82 @@ export default function SettingsPage() {
   const [adminSearch, setAdminSearch] = useState('');
   const [superSubTab, setSuperSubTab] = useState<SuperSubTab>('overview');
 
-  const isTabAllowedForRole = (tab: SettingsTab, role: UserRole): boolean => {
+  // Super-Admin forensic device & anti-abuse telemetry state
+  const [telemetryLoading, setTelemetryLoading] = useState(false);
+  const [telemetrySearch, setTelemetrySearch] = useState('');
+  const [telemetryRiskOnly, setTelemetryRiskOnly] = useState(false);
+  const [syncingExpirations, setSyncingExpirations] = useState(false);
+  const [adminTelemetry, setAdminTelemetry] = useState<{
+    migrationPending?: boolean;
+    stats: {
+      totalTelemetryEvents: number;
+      uniqueDevices: number;
+      flaggedEvents: number;
+      blockedTrialAbuses: number;
+      activeTrials: number;
+      expiredWorkspaces: number;
+    };
+    telemetryEvents: Array<{
+      id: string;
+      user_id?: string | null;
+      user_email: string;
+      workspace_id?: string | null;
+      workspace_name?: string | null;
+      event_type: string;
+      device_fingerprint_hash: string;
+      ip_address: string;
+      geo_country?: string;
+      geo_city?: string;
+      geo_region?: string;
+      os_name?: string;
+      browser_name?: string;
+      device_type?: string;
+      screen_resolution?: string;
+      timezone?: string;
+      language?: string;
+      hardware_concurrency?: number | null;
+      device_memory_gb?: number | null;
+      risk_score: number;
+      risk_flags?: string[];
+      created_at: string;
+    }>;
+    trialLedger: Array<{
+      id: string;
+      email_hash: string;
+      email_masked: string;
+      device_fingerprint_hash?: string | null;
+      first_workspace_id?: string | null;
+      trial_started_at: string;
+      trial_ends_at: string;
+      revoked_by_super_admin: boolean;
+      notes?: string;
+      created_at: string;
+    }>;
+    subscriptionEvents: Array<{
+      id: string;
+      workspace_id: string;
+      workspace_name?: string;
+      event_type: string;
+      from_plan?: string | null;
+      to_plan?: string | null;
+      created_at: string;
+    }>;
+  } | null>(null);
+
+  const isTabAllowedForRole = (
+    tab: SettingsTab,
+    role: UserRole,
+    ownerFlag = isWorkspaceOwner,
+    featuresMap = userFeatures
+  ): boolean => {
     const caps = getRoleCapabilities(role);
     if (tab === 'profile' || tab === 'security') return true;
-    if (tab === 'oauth' || tab === 'accounts') return caps.canManageSocialAccounts;
-    if (tab === 'team') return caps.canManageTeam;
+    if (tab === 'oauth' || tab === 'accounts') {
+      return caps.canManageSocialAccounts || (role === 'client' && ownerFlag);
+    }
+    if (tab === 'team') {
+      return caps.canManageTeam || Boolean(role === 'client' && ownerFlag && featuresMap.team_management);
+    }
     if (tab === 'supervision') return role === 'super_admin';
     if (tab === 'tokens') return caps.canManageManualTokens;
     if (tab === 'api') return caps.canTestInfrastructure;
@@ -291,6 +368,19 @@ export default function SettingsPage() {
       name: string;
       slug: string;
       plan: string;
+      effectivePlan?: string;
+      accessTier?: string;
+      badgeLabel?: string;
+      trial_status?: string;
+      trial_ends_at?: string | null;
+      trialDaysRemaining?: number;
+      isExpired?: boolean;
+      subscription?: {
+        status?: string;
+        plan?: string;
+        expires_at?: string | null;
+        isExpired?: boolean;
+      } | null;
       created_at?: string;
       adminsCount: number;
       membersCount: number;
@@ -476,6 +566,96 @@ export default function SettingsPage() {
       setConnectMessage('Erreur réseau lors du changement de workspace.');
     } finally {
       setWorkspaceSaving(false);
+    }
+  };
+
+  // Fetch forensic machine telemetry & anti-abuse ledger (Super-Admin only)
+  const fetchAdminTelemetry = async (queryOverride?: string, riskOverride?: boolean) => {
+    setTelemetryLoading(true);
+    try {
+      const qVal = queryOverride !== undefined ? queryOverride : telemetrySearch;
+      const riskVal = riskOverride !== undefined ? riskOverride : telemetryRiskOnly;
+      const params = new URLSearchParams();
+      if (qVal.trim()) params.set('q', qVal.trim());
+      if (riskVal) params.set('riskOnly', '1');
+      const res = await fetch(`/api/admin/telemetry?${params.toString()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          setAdminTelemetry({
+            migrationPending: Boolean(data.migrationPending),
+            stats: data.stats,
+            telemetryEvents: data.telemetryEvents || [],
+            trialLedger: data.trialLedger || [],
+            subscriptionEvents: data.subscriptionEvents || [],
+          });
+        }
+      }
+    } catch {
+      console.warn('Failed to fetch super-admin telemetry');
+    } finally {
+      setTelemetryLoading(false);
+    }
+  };
+
+  const handleSyncExpirations = async () => {
+    setSyncingExpirations(true);
+    try {
+      const res = await fetch('/api/admin/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sync_expirations' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ ${data.message}`);
+        await Promise.all([fetchAdminOverview(), fetchAdminTelemetry()]);
+      } else {
+        setConnectMessage(`Erreur : ${data.error || 'Synchronisation impossible'}`);
+      }
+    } catch {
+      setConnectMessage('Erreur réseau lors de la synchronisation des expirations.');
+    } finally {
+      setSyncingExpirations(false);
+    }
+  };
+
+  const handleResetTrialEligibility = async (entry: {
+    email_hash: string;
+    device_fingerprint_hash?: string | null;
+    first_workspace_id?: string | null;
+    email_masked: string;
+  }) => {
+    if (
+      !confirm(
+        `Réinitialiser l'éligibilité à l'essai 7 jours pour ${entry.email_masked} et cette machine ?`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch('/api/admin/telemetry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reset_trial_eligibility',
+          emailHash: entry.email_hash,
+          ...(entry.device_fingerprint_hash
+            ? { deviceFingerprintHash: entry.device_fingerprint_hash }
+            : {}),
+          ...(entry.first_workspace_id ? { workspaceId: entry.first_workspace_id } : {}),
+          grantFreshTrial: true,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setConnectMessage(`✓ ${data.message}`);
+        await Promise.all([fetchAdminTelemetry(), fetchAdminOverview()]);
+      } else {
+        alert(data.error || 'Réinitialisation impossible');
+      }
+    } catch {
+      alert('Erreur réseau lors de la réinitialisation.');
     }
   };
 
@@ -924,13 +1104,17 @@ export default function SettingsPage() {
 
     // 2. Synchronous role hydration from localStorage to avoid tab flash
     let initialRole: UserRole = 'client';
+    let initialOwner = false;
     try {
       const cachedUser = localStorage.getItem('pulsesocial_user');
       if (cachedUser) {
         const parsed = JSON.parse(cachedUser);
         if (parsed?.role) {
           initialRole = normalizeRole(parsed.role);
+          initialOwner = Boolean(parsed.isWorkspaceOwner);
           setUserRole(initialRole);
+          setIsWorkspaceOwner(initialOwner);
+          if (parsed.features) setUserFeatures(parsed.features);
           setCurrentUser({
             id: parsed.id || parsed.userId || '',
             fullName: parsed.fullName || 'Utilisateur',
@@ -950,7 +1134,7 @@ export default function SettingsPage() {
       } catch {
         // ignore
       }
-    } else if (initialRole === 'super_admin' || initialRole === 'admin') {
+    } else if (initialRole === 'super_admin' || initialRole === 'admin' || initialOwner) {
       setActiveTab('oauth');
     } else {
       setActiveTab('profile');
@@ -962,7 +1146,11 @@ export default function SettingsPage() {
       .then((data) => {
         if (data?.authenticated && data?.user) {
           const r = normalizeRole(data.user.role);
+          const ownerFlag = Boolean(data.user.isWorkspaceOwner);
+          const feats = (data.user.features || {}) as Partial<Record<FeatureKey, boolean>>;
           setUserRole(r);
+          setIsWorkspaceOwner(ownerFlag);
+          setUserFeatures(feats);
           setCurrentUser({
             id: data.user.id || '',
             fullName: data.user.fullName || 'Utilisateur',
@@ -970,18 +1158,25 @@ export default function SettingsPage() {
             workspaceName: data.user.workspace?.name || 'Mon Espace',
           });
           fetchUserWorkspaces();
-          if (r === 'super_admin' || r === 'admin') {
+          if (r === 'super_admin' || r === 'admin' || ownerFlag) {
             fetchAccounts();
             fetchTeamMembers();
             if (r === 'super_admin') {
               fetchAdminOverview();
+              fetchAdminTelemetry();
             }
           }
           setActiveTab((prev) => {
-            const candidate = restoredTab || (prev === 'profile' && initialRole === 'client' && (r === 'super_admin' || r === 'admin') ? 'oauth' : prev);
-            const finalTab: SettingsTab = isTabAllowedForRole(candidate, r)
+            const candidate =
+              restoredTab ||
+              (prev === 'profile' &&
+              initialRole === 'client' &&
+              (r === 'super_admin' || r === 'admin' || ownerFlag)
+                ? 'oauth'
+                : prev);
+            const finalTab: SettingsTab = isTabAllowedForRole(candidate, r, ownerFlag, feats)
               ? candidate
-              : r === 'super_admin' || r === 'admin'
+              : r === 'super_admin' || r === 'admin' || ownerFlag
                 ? 'oauth'
                 : 'profile';
             if (typeof window !== 'undefined') {
@@ -1342,7 +1537,7 @@ export default function SettingsPage() {
 
       {/* Role-Filtered Tabs */}
       <div className="flex items-center gap-1 sm:gap-2 border-b border-violet-100 pb-px overflow-x-auto scrollbar-thin scrollbar-thumb-violet-200">
-        {capabilities.canManageSocialAccounts && (
+        {(capabilities.canManageSocialAccounts || (userRole === 'client' && isWorkspaceOwner)) && (
           <>
             <button
               type="button"
@@ -1369,7 +1564,7 @@ export default function SettingsPage() {
           </>
         )}
 
-        {capabilities.canManageTeam && (
+        {(capabilities.canManageTeam || (userRole === 'client' && isWorkspaceOwner && userFeatures.team_management)) && (
           <button
             type="button"
             onClick={() => handleSelectTab('team')}
@@ -2101,7 +2296,7 @@ export default function SettingsPage() {
                   Clé d&apos;API Gemini connectée et opérationnelle
                 </p>
                 <p className="text-[10px] text-emerald-400">
-                  Modèle : gemini-3.5-flash-lite • Variables d&apos;environnement serveur sécurisées (Production)
+                  Modèles : gemini-3.5-flash-lite (Texte) &amp; gemini-3.1-flash-live-preview (Vocal Audio-to-Audio Live) • Variables d&apos;environnement serveur sécurisées
                 </p>
               </div>
             </div>
@@ -2616,15 +2811,29 @@ export default function SettingsPage() {
                 Maintenance, workspaces, comptes, abonnements, paiements SasPay et réseaux connectés.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={fetchAdminOverview}
-              disabled={adminOverviewLoading}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${adminOverviewLoading ? 'animate-spin' : ''}`} />
-              <span>Actualiser</span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleSyncExpirations}
+                disabled={syncingExpirations}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <CalendarClock className={`w-3.5 h-3.5 ${syncingExpirations ? 'animate-spin' : ''}`} />
+                <span>Synchroniser expirations</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  fetchAdminOverview();
+                  fetchAdminTelemetry();
+                }}
+                disabled={adminOverviewLoading || telemetryLoading}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${adminOverviewLoading || telemetryLoading ? 'animate-spin' : ''}`} />
+                <span>Actualiser</span>
+              </button>
+            </div>
           </div>
 
           {/* Sub-tabs */}
@@ -2634,13 +2843,20 @@ export default function SettingsPage() {
               { id: 'workspaces', label: `Workspaces & Comptes (${adminOverview?.workspaces.length || 0})`, icon: Building2 },
               { id: 'payments', label: `Paiements (${adminOverview?.payments?.length || 0})`, icon: CreditCard },
               { id: 'accounts', label: `Réseaux (${adminOverview?.socialAccounts?.length || 0})`, icon: Share2 },
+              { id: 'security_telemetry', label: `Sécurité & Machines (${adminTelemetry?.stats?.uniqueDevices || 0})`, icon: Laptop },
             ].map((st) => {
               const Icon = st.icon;
               return (
                 <button
                   key={st.id}
                   type="button"
-                  onClick={() => handleSelectSuperSubTab(st.id as SuperSubTab)}
+                  data-testid={`super-subtab-${st.id}`}
+                  onClick={() => {
+                    handleSelectSuperSubTab(st.id as SuperSubTab);
+                    if (st.id === 'security_telemetry') {
+                      fetchAdminTelemetry();
+                    }
+                  }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${superSubTab === st.id
                     ? 'bg-[#7C3AED] text-white shadow-xs'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -2825,6 +3041,26 @@ export default function SettingsPage() {
                                 <option value="agency">Plan AGENCY</option>
                                 <option value="enterprise">Plan ENTERPRISE</option>
                               </select>
+                              {ws.badgeLabel && (
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                    ws.accessTier === 'trial'
+                                      ? 'bg-amber-100 text-amber-800 border-amber-200'
+                                      : ws.isExpired
+                                        ? 'bg-rose-100 text-rose-700 border-rose-200'
+                                        : 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                                  }`}
+                                >
+                                  {ws.badgeLabel}
+                                  {ws.trial_status === 'active' && ws.trial_ends_at
+                                    ? ` (fin ${new Date(ws.trial_ends_at).toLocaleDateString('fr-FR')})`
+                                    : ws.subscription?.expires_at && !ws.subscription.isExpired
+                                      ? ` (exp ${new Date(ws.subscription.expires_at).toLocaleDateString('fr-FR')})`
+                                      : ws.isExpired
+                                        ? ' • Expiré'
+                                        : ''}
+                                </span>
+                              )}
                               <span className="text-[10px] text-slate-500 font-medium">
                                 {ws.membersCount} membre(s) • {ws.socialAccountsCount || 0} réseau(x) • {ws.postsCount || 0} post(s)
                               </span>
@@ -2832,6 +3068,33 @@ export default function SettingsPage() {
                             <p className="text-[10px] text-slate-400 font-mono">ID : {ws.id}</p>
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSuperAdminPatch({
+                                  action: 'grant_trial',
+                                  workspaceId: ws.id,
+                                  days: 7,
+                                })
+                              }
+                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              <CalendarClock className="w-3.5 h-3.5" />
+                              <span>Essai 7j</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSuperAdminPatch({
+                                  action: 'expire_workspace',
+                                  workspaceId: ws.id,
+                                })
+                              }
+                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Expirer -&gt; Free</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -3112,6 +3375,251 @@ export default function SettingsPage() {
                       </div>
                     ))
                   )}
+                </div>
+              )}
+
+              {/* SUB-TAB 5: SÉCURITÉ, ANTI-ABUS & IDENTIFICATION MACHINES (STRICT SUPER-ADMIN) */}
+              {superSubTab === 'security_telemetry' && (
+                <div className="space-y-5" data-testid="superadmin-telemetry-panel">
+                  {adminTelemetry?.migrationPending && (
+                    <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Migration SQL requise : appliquez{' '}
+                        <code className="font-mono font-bold">
+                          supabase/migrations/20261214_trials_entitlements_and_device_telemetry.sql
+                        </code>{' '}
+                        dans Supabase pour activer la journalisation forensique persistante.
+                      </span>
+                    </div>
+                  )}
+
+                  {/* KPIs Anti-Abus */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                      <p className="text-[10px] font-bold uppercase text-slate-500">Machines Uniques</p>
+                      <p className="text-lg font-black text-slate-900">
+                        {adminTelemetry?.stats.uniqueDevices || 0}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
+                      <p className="text-[10px] font-bold uppercase text-amber-800">Alertes Risque</p>
+                      <p className="text-lg font-black text-amber-900">
+                        {adminTelemetry?.stats.flaggedEvents || 0}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200">
+                      <p className="text-[10px] font-bold uppercase text-rose-700">Essais Bloqués</p>
+                      <p className="text-lg font-black text-rose-800">
+                        {adminTelemetry?.stats.blockedTrialAbuses || 0}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-violet-50 border border-violet-200">
+                      <p className="text-[10px] font-bold uppercase text-violet-700">Essais 7j Actifs</p>
+                      <p className="text-lg font-black text-violet-900">
+                        {adminTelemetry?.stats.activeTrials || 0}
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200">
+                      <p className="text-[10px] font-bold uppercase text-indigo-700">Expirés -&gt; Free</p>
+                      <p className="text-lg font-black text-indigo-900">
+                        {adminTelemetry?.stats.expiredWorkspaces || 0}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Filter Bar */}
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="text"
+                      value={telemetrySearch}
+                      onChange={(e) => setTelemetrySearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') fetchAdminTelemetry(telemetrySearch, telemetryRiskOnly);
+                      }}
+                      placeholder="Rechercher par email, IP, ville, OS, navigateur ou hash empreinte..."
+                      className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
+                    />
+                    <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={telemetryRiskOnly}
+                        onChange={(e) => {
+                          setTelemetryRiskOnly(e.target.checked);
+                          fetchAdminTelemetry(telemetrySearch, e.target.checked);
+                        }}
+                      />
+                      <span>Alertes uniquement</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => fetchAdminTelemetry(telemetrySearch, telemetryRiskOnly)}
+                      className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold cursor-pointer"
+                    >
+                      Filtrer
+                    </button>
+                  </div>
+
+                  {/* Forensic Device & User Identification Table */}
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                      <Laptop className="w-3.5 h-3.5 text-purple-600" />
+                      <span>Identification Utilisateurs &amp; Machines (Accès Super-Admin uniquement)</span>
+                    </h4>
+                    <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
+                          <tr>
+                            <th className="px-3 py-2.5">Utilisateur</th>
+                            <th className="px-3 py-2.5">Événement</th>
+                            <th className="px-3 py-2.5">IP &amp; Géo</th>
+                            <th className="px-3 py-2.5">Machine / Navigateur</th>
+                            <th className="px-3 py-2.5">Empreinte Hash</th>
+                            <th className="px-3 py-2.5">Risque</th>
+                            <th className="px-3 py-2.5">Date</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {(adminTelemetry?.telemetryEvents || []).length === 0 ? (
+                            <tr>
+                              <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
+                                Aucun événement machine enregistré pour le moment.
+                              </td>
+                            </tr>
+                          ) : (
+                            (adminTelemetry?.telemetryEvents || []).map((ev) => (
+                              <tr key={ev.id} className="hover:bg-slate-50/70">
+                                <td className="px-3 py-2.5">
+                                  <p className="font-bold text-slate-900">{ev.user_email || 'Inconnu'}</p>
+                                  {ev.workspace_name && (
+                                    <p className="text-[10px] text-slate-500">{ev.workspace_name}</p>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 border border-violet-200">
+                                    {ev.event_type}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <p className="font-mono text-[11px] text-slate-800">{ev.ip_address}</p>
+                                  <p className="text-[10px] text-slate-500">
+                                    {[ev.geo_city, ev.geo_country].filter(Boolean).join(', ') || 'Géo non fournie'}
+                                  </p>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <p className="font-semibold text-slate-800">
+                                    {ev.os_name || '?'} • {ev.browser_name || '?'} ({ev.device_type || 'desktop'})
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    {[ev.screen_resolution, ev.timezone, ev.hardware_concurrency ? `${ev.hardware_concurrency} CPU` : '']
+                                      .filter(Boolean)
+                                      .join(' • ') || 'Signaux navigateur'}
+                                  </p>
+                                </td>
+                                <td className="px-3 py-2.5 font-mono text-[10px] text-slate-600">
+                                  {String(ev.device_fingerprint_hash || '').slice(0, 14)}…
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      ev.risk_score >= 60
+                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                        : ev.risk_score >= 25
+                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    }`}
+                                  >
+                                    {ev.risk_score}/100
+                                  </span>
+                                  {Array.isArray(ev.risk_flags) && ev.risk_flags.length > 0 && (
+                                    <p className="text-[9px] text-rose-600 mt-0.5">
+                                      {ev.risk_flags.join(', ')}
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5 text-[10px] text-slate-500 whitespace-nowrap">
+                                  {new Date(ev.created_at).toLocaleString('fr-FR')}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Persistent Trial Consumption Ledger (Survives account deletion) */}
+                  <div className="space-y-2 pt-2">
+                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Registre Anti-Abus des Essais 7 Jours (Persiste après suppression de compte)</span>
+                    </h4>
+                    <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
+                          <tr>
+                            <th className="px-3 py-2.5">E-mail (Masqué)</th>
+                            <th className="px-3 py-2.5">Hash Machine</th>
+                            <th className="px-3 py-2.5">Début / Fin Essai</th>
+                            <th className="px-3 py-2.5">Statut</th>
+                            <th className="px-3 py-2.5">Action Test / Support</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {(adminTelemetry?.trialLedger || []).length === 0 ? (
+                            <tr>
+                              <td colSpan={5} className="px-4 py-6 text-center text-slate-400">
+                                Aucun essai consommé enregistré.
+                              </td>
+                            </tr>
+                          ) : (
+                            (adminTelemetry?.trialLedger || []).map((entry) => (
+                              <tr key={entry.id}>
+                                <td className="px-3 py-2.5 font-semibold text-slate-900">
+                                  {entry.email_masked}
+                                  <p className="font-mono text-[9px] text-slate-400">
+                                    {entry.email_hash.slice(0, 12)}…
+                                  </p>
+                                </td>
+                                <td className="px-3 py-2.5 font-mono text-[10px] text-slate-600">
+                                  {entry.device_fingerprint_hash
+                                    ? `${entry.device_fingerprint_hash.slice(0, 14)}…`
+                                    : '-'}
+                                </td>
+                                <td className="px-3 py-2.5 text-[10px] text-slate-600">
+                                  {new Date(entry.trial_started_at).toLocaleDateString('fr-FR')} →{' '}
+                                  {new Date(entry.trial_ends_at).toLocaleDateString('fr-FR')}
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      entry.revoked_by_super_admin
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-slate-100 text-slate-700 border-slate-200'
+                                    }`}
+                                  >
+                                    {entry.revoked_by_super_admin ? 'Réinitialisé (Test)' : 'Consommé'}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  {!entry.revoked_by_super_admin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResetTrialEligibility(entry)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-[#7C3AED] border border-violet-200 text-[10px] font-bold cursor-pointer"
+                                    >
+                                      <RotateCcw className="w-3 h-3" />
+                                      <span>Réinitialiser essai (Test)</span>
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
                 </div>
               )}
             </>

@@ -21,9 +21,20 @@ import {
   Brain,
   Radio,
   HelpCircle,
+  ShieldCheck,
 } from 'lucide-react';
 import { ResourceShortcutGuide } from './ResourceShortcutGuide';
 import type { CopilotAction, CopilotAttachment, CopilotMemory } from '@/lib/gemini';
+import {
+  ALLOWED_LIVE_VOICES,
+  DEFAULT_LIVE_VOICE,
+  type GeminiLiveVoiceName,
+  type VadSensitivityLevel,
+} from '@/lib/gemini-live';
+import {
+  GeminiLiveVoiceSession,
+  type LiveVoiceState,
+} from '@/lib/gemini-live-client';
 
 interface PendingConfirmation {
   type: string;
@@ -90,7 +101,16 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
   const [selectedMicId, setSelectedMicId] = useState<string>('');
   const [micLevel, setMicLevel] = useState<number>(0);
   const [micDetectedSignal, setMicDetectedSignal] = useState(false);
+  const [liveState, setLiveState] = useState<LiveVoiceState>('idle');
+  const [liveMicMuted, setLiveMicMuted] = useState(false);
+  const [liveVoice, setLiveVoice] = useState<GeminiLiveVoiceName>(DEFAULT_LIVE_VOICE);
+  const [liveVadSensitivity, setLiveVadSensitivity] = useState<VadSensitivityLevel>('medium');
+  const [liveUserTranscript, setLiveUserTranscript] = useState('');
+  const [liveAssistantTranscript, setLiveAssistantTranscript] = useState('');
+  const [liveModelName, setLiveModelName] = useState('gemini-3.1-flash-live-preview');
   const recognitionRef = useRef<any>(null);
+  const liveSessionRef = useRef<GeminiLiveVoiceSession | null>(null);
+  const messagesRef = useRef<ChatMessage[]>(messages);
   const interimSpeechRef = useRef<string>('');
   const inputRef = useRef<string>('');
   const isVoiceDialogueRef = useRef<boolean>(false);
@@ -104,6 +124,10 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
   useEffect(() => {
     inputRef.current = input;
   }, [input]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   // Global Keyboard Shortcut: Alt + M to toggle Microphone
   useEffect(() => {
@@ -177,7 +201,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading, interimSpeech]);
+  }, [messages, loading, interimSpeech, liveUserTranscript, liveAssistantTranscript]);
 
   const persistMessages = (next: ChatMessage[]) => {
     setMessages(next);
@@ -367,6 +391,10 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
+      if (liveSessionRef.current) {
+        void liveSessionRef.current.stop();
+        liveSessionRef.current = null;
+      }
       stopMicMonitor();
     };
   }, []);
@@ -420,10 +448,119 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
     isVoiceDialogueRef.current = false;
     setIsVoiceDialogue(false);
     setIsAssistantSpeaking(false);
+    setLiveState('idle');
+    setLiveMicMuted(false);
+    setLiveUserTranscript('');
+    setLiveAssistantTranscript('');
+    setMicLevel(0);
+    setMicDetectedSignal(false);
+    if (liveSessionRef.current) {
+      void liveSessionRef.current.stop();
+      liveSessionRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     stopListening(false, true);
+  };
+
+  const startLiveAudioDialogue = async (
+    overrideVoice?: GeminiLiveVoiceName,
+    overrideVad?: VadSensitivityLevel
+  ) => {
+    setUploadError(null);
+    stopListening(false, true);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (liveSessionRef.current) {
+      await liveSessionRef.current.stop();
+      liveSessionRef.current = null;
+    }
+
+    isVoiceDialogueRef.current = true;
+    setIsVoiceDialogue(true);
+    setVoiceOutputEnabled(true);
+    setLiveMicMuted(false);
+    setLiveUserTranscript('');
+    setLiveAssistantTranscript('');
+    setLiveState('connecting');
+
+    const session = new GeminiLiveVoiceSession({
+      onStateChange: (next) => {
+        setLiveState(next);
+        setIsAssistantSpeaking(next === 'speaking');
+        if (next === 'idle') {
+          isVoiceDialogueRef.current = false;
+          setIsVoiceDialogue(false);
+        }
+      },
+      onMicLevel: (pct) => {
+        setMicLevel(pct);
+        if (pct >= 6) {
+          setMicDetectedSignal(true);
+        }
+      },
+      onInputTranscript: (text) => {
+        setLiveUserTranscript(text);
+      },
+      onOutputTranscript: (text) => {
+        setLiveAssistantTranscript(text);
+      },
+      onTurnComplete: ({ userText, assistantText }) => {
+        setLiveUserTranscript('');
+        setLiveAssistantTranscript('');
+        const now = Date.now();
+        const additions: ChatMessage[] = [];
+        if (userText) {
+          additions.push({
+            id: `u-live-${now}`,
+            role: 'user',
+            content: userText,
+            timestamp: new Date(now).toISOString(),
+          });
+        }
+        if (assistantText) {
+          additions.push({
+            id: `a-live-${now + 1}`,
+            role: 'assistant',
+            content: assistantText,
+            timestamp: new Date(now + 1).toISOString(),
+          });
+        }
+        if (additions.length > 0) {
+          persistMessages([...messagesRef.current, ...additions]);
+        }
+      },
+      onInterrupted: () => {
+        setLiveAssistantTranscript('');
+      },
+      onSessionInfo: (info) => {
+        setLiveModelName(info.model);
+      },
+      onError: (msg) => {
+        setUploadError(msg);
+        isVoiceDialogueRef.current = false;
+        setIsVoiceDialogue(false);
+        setIsAssistantSpeaking(false);
+        setLiveState('error');
+      },
+    });
+
+    liveSessionRef.current = session;
+    await session.start({
+      currentPath: pathname,
+      deviceId: selectedMicId || undefined,
+      voiceName: overrideVoice || liveVoice,
+      vadSensitivity: overrideVad || liveVadSensitivity,
+      speakerMuted: false,
+      memory: {
+        brandSummary: memory.brandSummary,
+        userPreferences: memory.userPreferences,
+        keyEntities: memory.keyEntities,
+      },
+    });
+    await refreshAudioDevices();
   };
 
   const startListening = async (dialogueMode = isVoiceDialogueRef.current) => {
@@ -557,6 +694,9 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
 
   // Toggle Push-to-Dictate
   const toggleListening = async () => {
+    if (isVoiceDialogue) {
+      stopVoiceDialogue();
+    }
     if (isListening) {
       stopListening(false);
       return;
@@ -564,19 +704,19 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
     await startListening(false);
   };
 
-  // Toggle Two-Way Hands-Free Voice Dialogue ("Dialogue Vocal")
+  // Toggle Two-Way Native Audio-to-Audio Gemini Live Dialogue ("Dialogue Vocal")
   const toggleVoiceDialogue = async () => {
     if (isVoiceDialogue) {
       stopVoiceDialogue();
       return;
     }
-    isVoiceDialogueRef.current = true;
-    setIsVoiceDialogue(true);
-    setVoiceOutputEnabled(true);
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-    await startListening(true);
+    await startLiveAudioDialogue();
+  };
+
+  const toggleLiveMicMute = () => {
+    const next = !liveMicMuted;
+    setLiveMicMuted(next);
+    liveSessionRef.current?.setMicMuted(next);
   };
 
   // File upload handler (Up to 10 files: images, videos, documents)
@@ -850,7 +990,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
 
       persistMessages([...nextMessages, assistantMsg]);
 
-      if (voiceOutputEnabled) {
+      if (voiceOutputEnabled && !isVoiceDialogueRef.current) {
         speakText(replyText);
       }
     } catch (err: unknown) {
@@ -999,6 +1139,7 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
             onClick={() => {
               const next = !voiceOutputEnabled;
               setVoiceOutputEnabled(next);
+              liveSessionRef.current?.setSpeakerMuted(!next);
               if (!next && typeof window !== 'undefined' && 'speechSynthesis' in window) {
                 window.speechSynthesis.cancel();
               }
@@ -1155,11 +1296,22 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
           </div>
         ))}
 
-        {/* Interim Speech Transcription Live Indicator */}
-        {interimSpeech && (
+        {/* Interim Speech / Gemini Live Streaming Transcripts */}
+        {(interimSpeech || liveUserTranscript) && (
           <div className="flex flex-col items-end">
-            <div className="max-w-[85%] rounded-2xl px-3.5 py-2 text-xs bg-violet-600/40 text-violet-200 border border-violet-500/30 animate-pulse italic">
-              « {interimSpeech} »
+            <div className="max-w-[85%] rounded-2xl px-3.5 py-2 text-xs bg-violet-600/40 text-violet-100 border border-violet-500/40 italic">
+              « {liveUserTranscript || interimSpeech} »
+            </div>
+          </div>
+        )}
+
+        {liveAssistantTranscript && (
+          <div className="flex flex-col items-start">
+            <div className="max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs bg-slate-900 border border-indigo-500/40 text-indigo-100 rounded-bl-sm">
+              <span className="text-[10px] font-bold text-indigo-300 block mb-1">
+                PulseAI Live (PCM 24kHz)
+              </span>
+              <p className="whitespace-pre-line">{liveAssistantTranscript}</p>
             </div>
           </div>
         )}
@@ -1187,28 +1339,45 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
         ))}
       </div>
 
-      {/* Live Voice Recording / Dialogue Status Bar */}
+      {/* Live Voice Recording / Gemini Live Audio-to-Audio Status Bar */}
       {(isListening || isVoiceDialogue || isAssistantSpeaking) && (
-        <div className="px-3.5 py-2.5 bg-rose-500/10 border-t border-rose-500/30 flex flex-col gap-2 text-xs text-rose-200">
+        <div className="px-3.5 py-2.5 bg-indigo-950/50 border-t border-indigo-500/35 flex flex-col gap-2 text-xs text-indigo-100">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
               <span
-                className={`w-2.5 h-2.5 rounded-full shrink-0 ${isAssistantSpeaking
-                  ? 'bg-violet-400 animate-pulse'
-                  : 'bg-rose-500 animate-ping'
-                  }`}
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  liveState === 'speaking' || isAssistantSpeaking
+                    ? 'bg-violet-400 animate-pulse'
+                    : liveState === 'interrupted'
+                      ? 'bg-amber-400'
+                      : liveState === 'connecting' || liveState === 'reconnecting'
+                        ? 'bg-sky-400 animate-pulse'
+                        : liveMicMuted
+                          ? 'bg-slate-500'
+                          : 'bg-emerald-400 animate-ping'
+                }`}
               />
               <span className="font-semibold text-[11px]">
-                {isAssistantSpeaking
-                  ? 'PulseAI vous répond à voix haute...'
-                  : isVoiceDialogue
-                    ? 'Dialogue vocal actif (parlez, envoi auto après pause)'
+                {isVoiceDialogue
+                  ? liveState === 'connecting'
+                    ? 'Connexion sécurisée Gemini Live...'
+                    : liveState === 'reconnecting'
+                      ? 'Reconnexion de la session vocale...'
+                      : liveState === 'interrupted'
+                        ? 'Barge-in détecté — À vous'
+                        : liveState === 'speaking'
+                          ? 'PulseAI parle (Audio natif 24kHz)...'
+                          : liveMicMuted
+                            ? 'Micro en pause (Dialogue Vocal actif)'
+                            : 'Gemini Live • Écoute active (VAD serveur)'
+                  : isAssistantSpeaking
+                    ? 'PulseAI vous répond à voix haute...'
                     : 'Écoute vocale active (fr-FR) :'}
               </span>
               {/* Live Audio VU-Meter Bars */}
-              {isListening && (
+              {(isListening || (isVoiceDialogue && !liveMicMuted)) && (
                 <>
-                  <div className="flex items-end gap-0.5 h-4 px-1.5 py-0.5 rounded bg-slate-950/70 border border-rose-500/20" aria-label={`Niveau micro ${micLevel}%`}>
+                  <div className="flex items-end gap-0.5 h-4 px-1.5 py-0.5 rounded bg-slate-950/70 border border-indigo-500/25" aria-label={`Niveau micro ${micLevel}%`}>
                     {[12, 22, 34, 48, 62, 76, 88, 96].map((threshold, idx) => {
                       const active = micLevel >= threshold;
                       return (
@@ -1227,21 +1396,34 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
                       : 'bg-amber-500/20 text-amber-300'
                       }`}
                   >
-                    {micDetectedSignal || micLevel >= 6 ? `Signal OK (${micLevel}%)` : 'Parlez...'}
+                    {micDetectedSignal || micLevel >= 6 ? `PCM 16kHz (${micLevel}%)` : 'Parlez...'}
                   </span>
                 </>
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {isVoiceDialogue ? (
-                <button
-                  type="button"
-                  onClick={stopVoiceDialogue}
-                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] cursor-pointer"
-                >
-                  Quitter le dialogue
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={toggleLiveMicMute}
+                    className={`px-2.5 py-1 rounded-lg font-bold text-[10px] cursor-pointer border ${
+                      liveMicMuted
+                        ? 'bg-amber-600/25 border-amber-500/50 text-amber-200 hover:bg-amber-600/40'
+                        : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                    }`}
+                  >
+                    {liveMicMuted ? 'Activer micro' : 'Couper micro'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopVoiceDialogue}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] cursor-pointer"
+                  >
+                    Quitter le dialogue
+                  </button>
+                </>
               ) : (
                 <>
                   <button
@@ -1262,6 +1444,61 @@ export function PulseAICopilotPanel({ compact = false, onClose }: PulseAICopilot
               )}
             </div>
           </div>
+
+          {isVoiceDialogue && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-indigo-500/20 text-[10px]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <label className="text-slate-300 font-medium" htmlFor="live-voice-select">
+                  Voix :
+                </label>
+                <select
+                  id="live-voice-select"
+                  value={liveVoice}
+                  onChange={(e) => {
+                    const v = e.target.value as GeminiLiveVoiceName;
+                    setLiveVoice(v);
+                    if (isVoiceDialogue) {
+                      void startLiveAudioDialogue(v, liveVadSensitivity);
+                    }
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-indigo-400"
+                >
+                  {ALLOWED_LIVE_VOICES.map((voice) => (
+                    <option key={voice} value={voice}>
+                      {voice}
+                    </option>
+                  ))}
+                </select>
+
+                <label className="text-slate-300 font-medium ml-1" htmlFor="live-vad-select">
+                  VAD :
+                </label>
+                <select
+                  id="live-vad-select"
+                  value={liveVadSensitivity}
+                  onChange={(e) => {
+                    const vad = e.target.value as VadSensitivityLevel;
+                    setLiveVadSensitivity(vad);
+                    if (isVoiceDialogue) {
+                      void startLiveAudioDialogue(liveVoice, vad);
+                    }
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 focus:outline-none focus:border-indigo-400"
+                >
+                  <option value="high">VAD Rapide</option>
+                  <option value="medium">VAD Équilibré</option>
+                  <option value="low">VAD Calme</option>
+                </select>
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-emerald-300/90 font-medium">
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+                <span>
+                  {liveModelName} • WSS chiffré • Jeton 1x • PCM 16k→24k
+                </span>
+              </span>
+            </div>
+          )}
 
           {interimSpeech && (
             <p className="text-[11px] text-indigo-200 bg-slate-950/60 px-2.5 py-1 rounded-lg border border-indigo-500/20 italic">

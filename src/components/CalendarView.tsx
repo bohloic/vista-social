@@ -15,7 +15,7 @@ import {
   subMonths,
 } from 'date-fns';
 import { fr } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, Plus, Clock, CheckCircle2, FileEdit } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, Clock } from 'lucide-react';
 
 interface CalendarViewProps {
   posts: Post[];
@@ -39,49 +39,54 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
       case 'instagram':
         return 'bg-gradient-to-r from-amber-500 to-pink-500 text-white';
       case 'linkedin':
+        return 'bg-sky-600 text-white';
+      case 'facebook':
         return 'bg-blue-600 text-white';
       case 'twitter':
-        return 'bg-slate-700 text-white';
+        return 'bg-slate-800 text-white';
       case 'tiktok':
-        return 'bg-slate-900 border border-teal-400/40 text-teal-300';
+        return 'bg-emerald-600 text-white';
       default:
-        return 'bg-indigo-600 text-white';
+        return 'bg-[#7C3AED] text-white';
     }
   };
 
-  const scheduledCount = posts.filter((p) => p.status === 'scheduled').length;
+  const scheduledCount = posts.filter((p) => p.status === 'scheduled' || p.status === 'approved').length;
 
   return (
-    <div className="rounded-2xl p-6 shadow-xl border border-slate-800 bg-slate-900 text-slate-100">
+    <div className="clay-card p-5 sm:p-6 text-slate-800">
       {/* Calendar Header Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 border-b border-slate-800 gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-5 border-b border-violet-100 gap-4">
         <div className="flex items-center gap-3">
-          <h3 className="text-xl font-black text-white capitalize tracking-tight" suppressHydrationWarning={true}>
+          <h3 className="text-xl font-black text-[#1E1B4B] capitalize tracking-tight font-fredoka" suppressHydrationWarning={true}>
             {format(currentDate, 'MMMM yyyy', { locale: fr })}
           </h3>
-          <span className="text-xs px-2.5 py-0.5 rounded-full bg-violet-900/60 text-violet-200 font-bold border border-violet-500/50">
-            {scheduledCount} en attente
+          <span className="text-xs px-2.5 py-0.5 rounded-full bg-violet-50 text-[#7C3AED] font-bold border border-violet-200">
+            {scheduledCount} en file
           </span>
         </div>
 
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={() => setCurrentDate(new Date())}
-            className="px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 text-white transition-colors cursor-pointer"
+            className="px-3 py-1.5 text-xs font-bold rounded-xl border border-violet-200 bg-violet-50 hover:bg-violet-100 text-[#7C3AED] transition-colors cursor-pointer"
           >
             Aujourd&apos;hui
           </button>
-          <div className="flex items-center rounded-xl border border-slate-700 overflow-hidden bg-slate-800/80">
+          <div className="flex items-center rounded-xl border border-slate-200 overflow-hidden bg-white">
             <button
+              type="button"
               onClick={() => setCurrentDate(subMonths(currentDate, 1))}
-              className="p-1.5 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+              className="p-1.5 hover:bg-slate-100 text-slate-600 hover:text-[#1E1B4B] transition-colors cursor-pointer"
               aria-label="Mois précédent"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <button
+              type="button"
               onClick={() => setCurrentDate(addMonths(currentDate, 1))}
-              className="p-1.5 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+              className="p-1.5 hover:bg-slate-100 text-slate-600 hover:text-[#1E1B4B] transition-colors cursor-pointer"
               aria-label="Mois suivant"
             >
               <ChevronRight className="w-4 h-4" />
@@ -91,7 +96,7 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
       </div>
 
       {/* Weekdays row */}
-      <div className="grid grid-cols-7 gap-px pt-4 text-center text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
+      <div className="grid grid-cols-7 gap-px pt-4 text-center text-[11px] font-extrabold text-slate-500 uppercase tracking-wider mb-2">
         <span>Lun</span>
         <span>Mar</span>
         <span>Mer</span>
@@ -101,7 +106,7 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
         <span>Dim</span>
       </div>
 
-      {/* Days Grid (Harmonious Dark Theme, zero pure white blinding tiles) */}
+      {/* Days Grid (High-contrast Light Claymorphic Theme) */}
       <div className="grid grid-cols-7 gap-2">
         {days.map((day) => {
           const isSelectedMonth = isSameMonth(day, monthStart);
@@ -111,12 +116,12 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
           return (
             <div
               key={day.toISOString()}
-              className={`min-h-[125px] p-2 rounded-2xl border transition-all flex flex-col group relative ${
+              className={`min-h-[120px] p-2 rounded-2xl border transition-all flex flex-col group relative ${
                 isSelectedMonth
                   ? isToday
-                    ? 'border-violet-500 bg-violet-950/40 shadow-md shadow-violet-500/20'
-                    : 'border-slate-800/90 bg-slate-900/80 hover:border-violet-500/40 text-slate-100'
-                  : 'border-slate-800/80 bg-slate-950/80 text-slate-400 font-semibold opacity-75'
+                    ? 'border-[#7C3AED] bg-violet-50/70 shadow-sm'
+                    : 'border-slate-200/80 bg-white hover:border-violet-300 text-slate-800'
+                  : 'border-slate-100 bg-slate-50/70 text-slate-400 opacity-75'
               }`}
             >
               {/* Day Header */}
@@ -124,17 +129,17 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
                 <span
                   className={`text-xs font-bold w-6 h-6 rounded-full flex items-center justify-center ${
                     isToday
-                      ? 'bg-violet-600 text-white shadow-sm font-black'
-                      : 'text-slate-300 group-hover:text-white'
+                      ? 'bg-[#7C3AED] text-white shadow-xs font-black'
+                      : 'text-slate-700'
                   }`}
                 >
                   {format(day, 'd')}
                 </span>
 
-                {/* Add post button on hover */}
                 <button
+                  type="button"
                   onClick={() => onNewPostWithDate(day)}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white transition-all shadow-sm active:scale-95 cursor-pointer"
+                  className="opacity-0 group-hover:opacity-100 p-1 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-white transition-all shadow-xs active:scale-95 cursor-pointer"
                   title="Planifier pour ce jour"
                 >
                   <Plus className="w-3 h-3" />
@@ -144,9 +149,16 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
               {/* Scheduled Posts in Cell */}
               <div className="flex-1 space-y-1 overflow-y-auto max-h-[85px]">
                 {dayPosts.map((post) => {
-                  const targetAccounts = accounts.filter((a) =>
-                    post.target_accounts?.includes(a.id)
-                  );
+                  const targets = post.target_accounts || [];
+                  const targetAccounts = accounts.filter((a) => targets.includes(a.id));
+                  const plannedPlatforms = targets
+                    .filter((t) => t.startsWith('platform:'))
+                    .map((t) => t.replace('platform:', ''));
+
+                  const badgePlatforms = [
+                    ...targetAccounts.map((a) => ({ key: a.id, plat: a.platform, title: a.account_name })),
+                    ...plannedPlatforms.map((p) => ({ key: `pl-${p}`, plat: p, title: p })),
+                  ];
 
                   return (
                     <div
@@ -154,34 +166,34 @@ export function CalendarView({ posts, accounts, onNewPostWithDate, onSelectPost 
                       onClick={() => onSelectPost(post)}
                       className={`p-1.5 rounded-xl text-[10px] cursor-pointer transition-all border ${
                         post.status === 'published'
-                          ? 'bg-emerald-950/50 border-emerald-500/30 text-emerald-200 hover:border-emerald-500'
-                          : post.status === 'draft'
-                          ? 'bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-600'
-                          : 'bg-violet-950/50 border-violet-500/30 text-violet-200 hover:border-violet-500 hover:shadow-md'
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900 hover:border-emerald-400'
+                          : post.status === 'failed'
+                            ? 'bg-rose-50 border-rose-200 text-rose-900 hover:border-rose-400'
+                            : post.status === 'draft'
+                              ? 'bg-slate-100 border-slate-200 text-slate-700 hover:border-slate-400'
+                              : 'bg-violet-50 border-violet-200 text-[#1E1B4B] hover:border-[#7C3AED]'
                       }`}
                     >
-                      <div className="flex items-center justify-between mb-0.5">
-                        <span className="font-semibold flex items-center gap-1 text-slate-200" suppressHydrationWarning={true}>
-                          <Clock className="w-2.5 h-2.5 text-violet-400" />
+                      <div className="flex items-center justify-between mb-0.5 gap-1">
+                        <span className="font-bold flex items-center gap-1 text-slate-700" suppressHydrationWarning={true}>
+                          <Clock className="w-2.5 h-2.5 text-[#7C3AED]" />
                           {format(new Date(post.scheduled_for), 'HH:mm')}
                         </span>
-                        <div className="flex items-center gap-0.5">
-                          {targetAccounts.map((acc) => (
+                        <div className="flex items-center gap-0.5 flex-wrap justify-end">
+                          {badgePlatforms.slice(0, 3).map((b) => (
                             <span
-                              key={acc.id}
-                              className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[7px] font-bold ${getPlatformBadge(
-                                acc.platform
+                              key={b.key}
+                              className={`px-1 h-3.5 rounded flex items-center justify-center text-[7px] font-extrabold ${getPlatformBadge(
+                                b.plat
                               )}`}
-                              title={acc.account_name}
+                              title={b.title}
                             >
-                              {acc.platform.slice(0, 2).toUpperCase()}
+                              {b.plat === 'twitter' ? 'X' : b.plat.slice(0, 2).toUpperCase()}
                             </span>
                           ))}
                         </div>
                       </div>
-                      <p className="line-clamp-1 leading-snug font-medium text-[10px] text-slate-100">
-                        {post.content}
-                      </p>
+                      <p className="truncate font-semibold">{post.content}</p>
                     </div>
                   );
                 })}

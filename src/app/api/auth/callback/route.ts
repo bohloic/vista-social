@@ -9,6 +9,7 @@ import {
   isSupportedAuthProvider,
   resolveOrCreateOAuthUser,
 } from '@/lib/oauth-user';
+import { extractServerRequestTelemetry } from '@/lib/device-telemetry';
 
 export const dynamic = 'force-dynamic';
 
@@ -94,12 +95,14 @@ export async function GET(req: NextRequest) {
       (typeof meta.picture === 'string' && meta.picture) ||
       '';
 
+    const telemetry = extractServerRequestTelemetry(req);
     const userRecord = await resolveOrCreateOAuthUser({
       email,
       fullName,
       avatarUrl,
       provider,
       authUserId: data.user.id,
+      telemetry,
     });
 
     const sessionToken = createSignedSession({
@@ -220,12 +223,14 @@ export async function POST(req: NextRequest) {
       (typeof meta.picture === 'string' && meta.picture) ||
       '';
 
+    const telemetry = extractServerRequestTelemetry(req);
     const userRecord = await resolveOrCreateOAuthUser({
       email,
       fullName,
       avatarUrl,
       provider,
       authUserId: authData.user.id,
+      telemetry,
     });
 
     const sessionToken = createSignedSession({
