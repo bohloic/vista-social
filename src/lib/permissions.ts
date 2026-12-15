@@ -103,7 +103,7 @@ export interface RoleCapabilitySet {
 
 export const ROLE_CAPABILITIES: Record<UserRole, RoleCapabilitySet> = {
   super_admin: {
-    canPromoteSuperAdmin: true,
+    canPromoteSuperAdmin: false,
     canManageTeam: true,
     canManageSocialAccounts: true,
     canManageManualTokens: true,

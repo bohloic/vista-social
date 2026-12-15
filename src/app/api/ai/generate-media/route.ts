@@ -32,7 +32,7 @@ const generateMediaSchema = z
     imageMotion: z
       .enum(['ken_burns_zoom', 'floating_3d_card', 'parallax_pan', 'pulse_beat', 'reveal_curtain'])
       .optional(),
-    durationSec: z.number().int().min(3).max(12).default(5),
+    durationSec: z.number().int().min(4).max(30).default(12),
   })
   .strict();
 
@@ -100,6 +100,51 @@ async function callCloudflareWorkersAI(params: {
   }
 }
 
+async function fetchImageAsDataUri(imageUrl: string): Promise<string | null> {
+  try {
+    const parsed = new URL(imageUrl);
+    if (parsed.protocol !== 'https:') return null;
+    const imgRes = await fetch(parsed.toString(), { signal: AbortSignal.timeout(15000) });
+    if (!imgRes.ok) return null;
+    const mime = (imgRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+    if (!mime.startsWith('image/')) return null;
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+async function parseFluxRouterResponse(res: Response): Promise<{ imageUrl?: string; error?: string }> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType.startsWith('image/')) {
+    const arrayBuffer = await res.arrayBuffer();
+    const base64 = Buffer.from(arrayBuffer).toString('base64');
+    return { imageUrl: `data:${contentType.split(';')[0]};base64,${base64}` };
+  }
+
+  const data = (await res.json().catch(() => null)) as {
+    images?: Array<{ url?: string; content_type?: string }>;
+    outputs?: string[];
+    data?: { outputs?: string[] };
+    error?: string;
+  } | null;
+
+  const candidateUrl =
+    data?.images?.[0]?.url || data?.outputs?.[0] || data?.data?.outputs?.[0] || '';
+  if (candidateUrl) {
+    if (candidateUrl.startsWith('data:image/')) {
+      return { imageUrl: candidateUrl };
+    }
+    if (candidateUrl.startsWith('https://')) {
+      const converted = await fetchImageAsDataUri(candidateUrl);
+      return { imageUrl: converted || candidateUrl };
+    }
+  }
+
+  return { error: data?.error || 'Réponse FLUX HuggingFace sans image exploitable' };
+}
+
 async function callFluxHuggingFace(params: {
   optimizedPrompt: string;
   width: number;
@@ -110,41 +155,74 @@ async function callFluxHuggingFace(params: {
     return { error: 'HUGGINGFACE_API_KEY non configurée' };
   }
 
-  try {
-    const res = await fetch(
-      'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
-      {
+  const w = Math.min(1024, Math.max(512, Math.round(params.width / 8) * 8));
+  const h = Math.min(1024, Math.max(512, Math.round(params.height / 8) * 8));
+  const promptText = params.optimizedPrompt.slice(0, 1500);
+
+  const providers: Array<{ name: string; url: string; body: Record<string, unknown> }> = [
+    {
+      name: 'fal-ai',
+      url: 'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell',
+      body: {
+        prompt: promptText,
+        image_size: { width: w, height: h },
+        num_inference_steps: 4,
+        num_images: 1,
+      },
+    },
+    {
+      name: 'wavespeed',
+      url: 'https://router.huggingface.co/wavespeed/wavespeed-ai/flux-schnell',
+      body: {
+        prompt: promptText,
+        size: `${w}*${h}`,
+      },
+    },
+  ];
+
+  let lastError = 'Échec génération FLUX HuggingFace';
+  for (const p of providers) {
+    try {
+      const res = await fetch(p.url, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${hfToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          inputs: params.optimizedPrompt,
-          parameters: {
-            width: Math.min(1024, params.width),
-            height: Math.min(1024, params.height),
-          },
-        }),
-        signal: AbortSignal.timeout(20000),
+        body: JSON.stringify(p.body),
+        signal: AbortSignal.timeout(25000),
+      });
+
+      if (res.status === 402) {
+        return {
+          error:
+            'Crédits Hugging Face Inference épuisés (HTTP 402) — utilisez Cloudflare Workers AI (gratuit/jour) ou rechargez vos crédits HF',
+        };
       }
-    );
+      if (res.status === 401 || res.status === 403) {
+        return {
+          error: `Clé HUGGINGFACE_API_KEY refusée (${res.status}) — vérifiez la permission "Inference Providers"`,
+        };
+      }
+      if (!res.ok) {
+        lastError = `FLUX HuggingFace (${p.name}) HTTP ${res.status}`;
+        if (res.status === 404 || res.status === 410 || res.status === 503) {
+          continue;
+        }
+        return { error: lastError };
+      }
 
-    if (!res.ok) {
-      return { error: `FLUX HuggingFace HTTP ${res.status}` };
+      const parsed = await parseFluxRouterResponse(res);
+      if (parsed.imageUrl) {
+        return parsed;
+      }
+      if (parsed.error) lastError = parsed.error;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Échec génération FLUX';
     }
-
-    const contentType = res.headers.get('content-type') || 'image/png';
-    if (!contentType.startsWith('image/')) {
-      return { error: 'Réponse FLUX non-image' };
-    }
-
-    const arrayBuffer = await res.arrayBuffer();
-    const base64 = Buffer.from(arrayBuffer).toString('base64');
-    return { imageUrl: `data:${contentType};base64,${base64}` };
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : 'Échec génération FLUX' };
   }
+
+  return { error: lastError };
 }
 
 export async function POST(req: NextRequest) {

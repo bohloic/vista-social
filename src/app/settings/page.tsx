@@ -6,7 +6,6 @@ import React, { useState, useEffect } from 'react';
 import { SocialAccount } from '@/lib/types';
 import { getRoleCapabilities, normalizeRole, ROLE_BADGE_STYLES, ROLE_LABELS, UserRole } from '@/lib/permissions';
 import { buildUrlWithParams, sanitizeAllowedValue } from '@/lib/usePersistentState';
-import { isSuccessfulPaymentStatus } from '@/lib/payment-payer';
 import { FeatureKey } from '@/lib/entitlements';
 import {
   Settings,
@@ -139,10 +138,8 @@ const OAUTH_PROVIDERS = [
   },
 ];
 
-const SETTINGS_TABS = ['oauth', 'tokens', 'accounts', 'team', 'supervision', 'api', 'profile', 'security'] as const;
+const SETTINGS_TABS = ['oauth', 'tokens', 'accounts', 'team', 'api', 'profile', 'security'] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
-const SUPER_SUB_TABS = ['overview', 'workspaces', 'payments', 'accounts', 'security_telemetry'] as const;
-type SuperSubTab = (typeof SUPER_SUB_TABS)[number];
 
 export default function SettingsPage() {
   const [accounts, setAccounts] = useState<SocialAccount[]>([]);
@@ -213,81 +210,14 @@ export default function SettingsPage() {
   const [inviteWorkspaceId, setInviteWorkspaceId] = useState<string | null>(null);
   const [inviteFullName, setInviteFullName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<'super_admin' | 'admin' | 'manager' | 'editor' | 'client'>('editor');
+  const [inviteRole, setInviteRole] = useState<'admin' | 'manager' | 'editor' | 'client'>('editor');
   const [inviteLoading, setInviteLoading] = useState(false);
 
   // Edit team member modal state
   const [editingMember, setEditingMember] = useState<(TeamMember & { workspace_id?: string | null }) | null>(null);
   const [editMemberName, setEditMemberName] = useState('');
-  const [editMemberRole, setEditMemberRole] = useState<'super_admin' | 'admin' | 'manager' | 'editor' | 'client'>('editor');
+  const [editMemberRole, setEditMemberRole] = useState<'admin' | 'manager' | 'editor' | 'client'>('editor');
   const [editMemberLoading, setEditMemberLoading] = useState(false);
-
-  // Super-Admin global overview state
-  const [adminOverviewLoading, setAdminOverviewLoading] = useState(false);
-  const [adminSearch, setAdminSearch] = useState('');
-  const [superSubTab, setSuperSubTab] = useState<SuperSubTab>('overview');
-
-  // Super-Admin forensic device & anti-abuse telemetry state
-  const [telemetryLoading, setTelemetryLoading] = useState(false);
-  const [telemetrySearch, setTelemetrySearch] = useState('');
-  const [telemetryRiskOnly, setTelemetryRiskOnly] = useState(false);
-  const [syncingExpirations, setSyncingExpirations] = useState(false);
-  const [adminTelemetry, setAdminTelemetry] = useState<{
-    migrationPending?: boolean;
-    stats: {
-      totalTelemetryEvents: number;
-      uniqueDevices: number;
-      flaggedEvents: number;
-      blockedTrialAbuses: number;
-      activeTrials: number;
-      expiredWorkspaces: number;
-    };
-    telemetryEvents: Array<{
-      id: string;
-      user_id?: string | null;
-      user_email: string;
-      workspace_id?: string | null;
-      workspace_name?: string | null;
-      event_type: string;
-      device_fingerprint_hash: string;
-      ip_address: string;
-      geo_country?: string;
-      geo_city?: string;
-      geo_region?: string;
-      os_name?: string;
-      browser_name?: string;
-      device_type?: string;
-      screen_resolution?: string;
-      timezone?: string;
-      language?: string;
-      hardware_concurrency?: number | null;
-      device_memory_gb?: number | null;
-      risk_score: number;
-      risk_flags?: string[];
-      created_at: string;
-    }>;
-    trialLedger: Array<{
-      id: string;
-      email_hash: string;
-      email_masked: string;
-      device_fingerprint_hash?: string | null;
-      first_workspace_id?: string | null;
-      trial_started_at: string;
-      trial_ends_at: string;
-      revoked_by_super_admin: boolean;
-      notes?: string;
-      created_at: string;
-    }>;
-    subscriptionEvents: Array<{
-      id: string;
-      workspace_id: string;
-      workspace_name?: string;
-      event_type: string;
-      from_plan?: string | null;
-      to_plan?: string | null;
-      created_at: string;
-    }>;
-  } | null>(null);
 
   const isTabAllowedForRole = (
     tab: SettingsTab,
@@ -303,7 +233,6 @@ export default function SettingsPage() {
     if (tab === 'team') {
       return caps.canManageTeam || Boolean(role === 'client' && ownerFlag && featuresMap.team_management);
     }
-    if (tab === 'supervision') return role === 'super_admin';
     if (tab === 'tokens') return caps.canManageManualTokens;
     if (tab === 'api') return caps.canTestInfrastructure;
     return false;
@@ -318,7 +247,7 @@ export default function SettingsPage() {
           `${window.location.pathname}${window.location.search}${window.location.hash}`,
           {
             tab: nextTab,
-            subtab: nextTab === 'supervision' ? superSubTab : null,
+            subtab: null,
           }
         );
         window.history.replaceState({}, '', nextUrl);
@@ -327,103 +256,6 @@ export default function SettingsPage() {
       }
     }
   };
-
-  const handleSelectSuperSubTab = (nextSubTab: SuperSubTab) => {
-    setSuperSubTab(nextSubTab);
-    if (typeof window !== 'undefined') {
-      try {
-        sessionStorage.setItem('pulsesocial_settings_subtab', nextSubTab);
-        const nextUrl = buildUrlWithParams(
-          `${window.location.pathname}${window.location.search}${window.location.hash}`,
-          { tab: 'supervision', subtab: nextSubTab }
-        );
-        window.history.replaceState({}, '', nextUrl);
-      } catch {
-        // ignore
-      }
-    }
-  };
-  const [maintenanceForm, setMaintenanceForm] = useState({
-    enabled: false,
-    message: 'PulseSocial est actuellement en maintenance planifiée. Nos équipes rétablissent le service très rapidement.',
-    estimatedReturn: '',
-  });
-  const [maintenanceSaving, setMaintenanceSaving] = useState(false);
-  const [adminOverview, setAdminOverview] = useState<{
-    summary: {
-      totalWorkspaces: number;
-      totalUsers: number;
-      totalAdmins: number;
-      totalClients?: number;
-      totalSuperAdmins: number;
-      totalSocialAccounts?: number;
-      totalPosts?: number;
-      activePaidWorkspaces?: number;
-      totalRevenueXof?: number;
-      successfulPaymentsCount?: number;
-      pendingPaymentsCount?: number;
-    };
-    workspaces: Array<{
-      id: string;
-      name: string;
-      slug: string;
-      plan: string;
-      effectivePlan?: string;
-      accessTier?: string;
-      badgeLabel?: string;
-      trial_status?: string;
-      trial_ends_at?: string | null;
-      trialDaysRemaining?: number;
-      isExpired?: boolean;
-      subscription?: {
-        status?: string;
-        plan?: string;
-        expires_at?: string | null;
-        isExpired?: boolean;
-      } | null;
-      created_at?: string;
-      adminsCount: number;
-      membersCount: number;
-      socialAccountsCount?: number;
-      postsCount?: number;
-      members: Array<TeamMember & { workspace_id?: string | null }>;
-    }>;
-    unassignedUsers: Array<TeamMember & { workspace_id?: string | null }>;
-    payments?: Array<{
-      id: string;
-      workspace_id: string;
-      workspace_name: string;
-      payer_user_id?: string | null;
-      payer_name?: string;
-      payer_email?: string;
-      payer_phone?: string;
-      payer_source?: string;
-      provider: string;
-      currency: string;
-      amount: number;
-      plan: string;
-      status: string;
-      transaction_ref: string;
-      created_at: string;
-    }>;
-    socialAccounts?: Array<{
-      id: string;
-      workspace_id: string;
-      workspace_name: string;
-      platform: string;
-      account_name: string;
-      username: string;
-      status: string;
-      is_connected: boolean;
-      followers_count?: number;
-      updated_at?: string;
-    }>;
-    maintenance?: {
-      enabled: boolean;
-      message: string;
-      estimatedReturn: string;
-    };
-  } | null>(null);
 
   // Real API Tokens form
   const [userWorkspaces, setUserWorkspaces] = useState<
@@ -566,130 +398,6 @@ export default function SettingsPage() {
       setConnectMessage('Erreur réseau lors du changement de workspace.');
     } finally {
       setWorkspaceSaving(false);
-    }
-  };
-
-  // Fetch forensic machine telemetry & anti-abuse ledger (Super-Admin only)
-  const fetchAdminTelemetry = async (queryOverride?: string, riskOverride?: boolean) => {
-    setTelemetryLoading(true);
-    try {
-      const qVal = queryOverride !== undefined ? queryOverride : telemetrySearch;
-      const riskVal = riskOverride !== undefined ? riskOverride : telemetryRiskOnly;
-      const params = new URLSearchParams();
-      if (qVal.trim()) params.set('q', qVal.trim());
-      if (riskVal) params.set('riskOnly', '1');
-      const res = await fetch(`/api/admin/telemetry?${params.toString()}`, { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          setAdminTelemetry({
-            migrationPending: Boolean(data.migrationPending),
-            stats: data.stats,
-            telemetryEvents: data.telemetryEvents || [],
-            trialLedger: data.trialLedger || [],
-            subscriptionEvents: data.subscriptionEvents || [],
-          });
-        }
-      }
-    } catch {
-      console.warn('Failed to fetch super-admin telemetry');
-    } finally {
-      setTelemetryLoading(false);
-    }
-  };
-
-  const handleSyncExpirations = async () => {
-    setSyncingExpirations(true);
-    try {
-      const res = await fetch('/api/admin/telemetry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'sync_expirations' }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setConnectMessage(`✓ ${data.message}`);
-        await Promise.all([fetchAdminOverview(), fetchAdminTelemetry()]);
-      } else {
-        setConnectMessage(`Erreur : ${data.error || 'Synchronisation impossible'}`);
-      }
-    } catch {
-      setConnectMessage('Erreur réseau lors de la synchronisation des expirations.');
-    } finally {
-      setSyncingExpirations(false);
-    }
-  };
-
-  const handleResetTrialEligibility = async (entry: {
-    email_hash: string;
-    device_fingerprint_hash?: string | null;
-    first_workspace_id?: string | null;
-    email_masked: string;
-  }) => {
-    if (
-      !confirm(
-        `Réinitialiser l'éligibilité à l'essai 7 jours pour ${entry.email_masked} et cette machine ?`
-      )
-    ) {
-      return;
-    }
-    try {
-      const res = await fetch('/api/admin/telemetry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'reset_trial_eligibility',
-          emailHash: entry.email_hash,
-          ...(entry.device_fingerprint_hash
-            ? { deviceFingerprintHash: entry.device_fingerprint_hash }
-            : {}),
-          ...(entry.first_workspace_id ? { workspaceId: entry.first_workspace_id } : {}),
-          grantFreshTrial: true,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setConnectMessage(`✓ ${data.message}`);
-        await Promise.all([fetchAdminTelemetry(), fetchAdminOverview()]);
-      } else {
-        alert(data.error || 'Réinitialisation impossible');
-      }
-    } catch {
-      alert('Erreur réseau lors de la réinitialisation.');
-    }
-  };
-
-  // Fetch global Super-Admin overview across all workspaces, payments, accounts & maintenance
-  const fetchAdminOverview = async () => {
-    setAdminOverviewLoading(true);
-    try {
-      const res = await fetch('/api/admin/overview', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success) {
-          setAdminOverview({
-            summary: data.summary,
-            workspaces: data.workspaces || [],
-            unassignedUsers: data.unassignedUsers || [],
-            payments: data.payments || [],
-            socialAccounts: data.socialAccounts || [],
-            maintenance: data.maintenance,
-          });
-          if (data.maintenance) {
-            setMaintenanceForm({
-              enabled: Boolean(data.maintenance.enabled),
-              message:
-                data.maintenance.message ||
-                'PulseSocial est actuellement en maintenance planifiée. Nos équipes rétablissent le service très rapidement.',
-              estimatedReturn: data.maintenance.estimatedReturn || '',
-            });
-          }
-        }
-      }
-    } catch {
-      console.warn('Failed to fetch super-admin overview');
-    } finally {
-      setAdminOverviewLoading(false);
     }
   };
 
@@ -877,48 +585,6 @@ export default function SettingsPage() {
     }
   };
 
-  const handleSaveMaintenance = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setMaintenanceSaving(true);
-    try {
-      const res = await fetch('/api/admin/maintenance', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(maintenanceForm),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setConnectMessage(`✓ ${data.message}`);
-        fetchAdminOverview();
-      } else {
-        setConnectMessage(`Erreur : ${data.error || 'Mise à jour maintenance impossible.'}`);
-      }
-    } catch {
-      setConnectMessage('Erreur réseau lors de la mise à jour maintenance.');
-    } finally {
-      setMaintenanceSaving(false);
-    }
-  };
-
-  const handleSuperAdminPatch = async (payload: Record<string, unknown>) => {
-    try {
-      const res = await fetch('/api/admin/overview', {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setConnectMessage(`✓ ${data.message}`);
-        fetchAdminOverview();
-      } else {
-        alert(data.error || 'Action Super-Admin refusée');
-      }
-    } catch {
-      alert('Erreur réseau');
-    }
-  };
-
   const fetchMfaStatus = async () => {
     try {
       const res = await fetch('/api/auth/mfa', { cache: 'no-store' });
@@ -1026,14 +692,12 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    // 1. Resolve persisted tab & subtab from URL query params first, then sessionStorage
+    // 1. Resolve persisted tab from URL query params first, then sessionStorage
     let restoredTab: SettingsTab | null = null;
-    let restoredSubTab: SuperSubTab | null = null;
 
     if (typeof window !== 'undefined') {
       const sp = new URLSearchParams(window.location.search);
       const tabParam = sp.get('tab');
-      const subTabParam = sp.get('subtab');
       const connectedParam = sp.get('connected');
       const composioErrParam = sp.get('composio_error');
       const toolkitErrParam = sp.get('toolkit');
@@ -1045,19 +709,6 @@ export default function SettingsPage() {
           const savedTab = sessionStorage.getItem('pulsesocial_settings_tab');
           if (savedTab && (SETTINGS_TABS as readonly string[]).includes(savedTab)) {
             restoredTab = savedTab as SettingsTab;
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (subTabParam && (SUPER_SUB_TABS as readonly string[]).includes(subTabParam)) {
-        restoredSubTab = subTabParam as SuperSubTab;
-      } else {
-        try {
-          const savedSubTab = sessionStorage.getItem('pulsesocial_settings_subtab');
-          if (savedSubTab && (SUPER_SUB_TABS as readonly string[]).includes(savedSubTab)) {
-            restoredSubTab = savedSubTab as SuperSubTab;
           }
         } catch {
           // ignore
@@ -1096,10 +747,6 @@ export default function SettingsPage() {
           })
         );
       }
-    }
-
-    if (restoredSubTab) {
-      setSuperSubTab(restoredSubTab);
     }
 
     // 2. Synchronous role hydration from localStorage to avoid tab flash
@@ -1161,10 +808,6 @@ export default function SettingsPage() {
           if (r === 'super_admin' || r === 'admin' || ownerFlag) {
             fetchAccounts();
             fetchTeamMembers();
-            if (r === 'super_admin') {
-              fetchAdminOverview();
-              fetchAdminTelemetry();
-            }
           }
           setActiveTab((prev) => {
             const candidate =
@@ -1186,7 +829,7 @@ export default function SettingsPage() {
                   `${window.location.pathname}${window.location.search}${window.location.hash}`,
                   {
                     tab: finalTab,
-                    subtab: finalTab === 'supervision' ? (restoredSubTab || superSubTab) : null,
+                    subtab: null,
                   }
                 );
                 window.history.replaceState({}, '', syncedUrl);
@@ -1342,7 +985,6 @@ export default function SettingsPage() {
         setInviteFullName('');
         setInviteEmail('');
         fetchTeamMembers();
-        if (userRole === 'super_admin') fetchAdminOverview();
       } else {
         alert(data.error || 'Erreur lors de l\'invitation');
       }
@@ -1369,7 +1011,6 @@ export default function SettingsPage() {
       if (res.ok && data.success) {
         setConnectMessage('✓ Rôle mis à jour avec succès.');
         fetchTeamMembers();
-        if (userRole === 'super_admin') fetchAdminOverview();
       } else {
         alert(data.error || 'Impossible de mettre à jour le rôle');
       }
@@ -1382,7 +1023,7 @@ export default function SettingsPage() {
   const openEditMemberModal = (member: TeamMember & { workspace_id?: string | null }) => {
     setEditingMember(member);
     setEditMemberName(member.full_name || '');
-    setEditMemberRole(member.role);
+    setEditMemberRole(member.role === 'super_admin' ? 'admin' : member.role);
   };
 
   // Save edited member name + role
@@ -1406,7 +1047,6 @@ export default function SettingsPage() {
         setConnectMessage(`✓ Collaborateur ${editMemberName.trim()} mis à jour.`);
         setEditingMember(null);
         fetchTeamMembers();
-        if (userRole === 'super_admin') fetchAdminOverview();
       } else {
         alert(data.error || 'Impossible de modifier ce membre');
       }
@@ -1434,66 +1074,11 @@ export default function SettingsPage() {
       if (res.ok && data.success) {
         setConnectMessage(`✓ Membre ${name} retiré de l'espace.`);
         fetchTeamMembers();
-        if (userRole === 'super_admin') fetchAdminOverview();
       } else {
         alert(data.error || 'Impossible de retirer le membre');
       }
     } catch (err) {
       alert('Erreur réseau');
-    }
-  };
-
-  // Super-Admin: permanently delete a workspace (and all its data)
-  const handleDeleteWorkspace = async (workspaceId: string, workspaceName: string) => {
-    if (
-      !confirm(
-        `Supprimer définitivement l'espace « ${workspaceName} » ainsi que ses publications, comptes et membres associés ?`
-      )
-    ) {
-      return;
-    }
-
-    try {
-      const res = await fetch(`/api/admin/overview?workspaceId=${encodeURIComponent(workspaceId)}`, {
-        method: 'DELETE',
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setConnectMessage(`✓ Espace « ${workspaceName} » supprimé.`);
-        fetchAdminOverview();
-      } else {
-        alert(data.error || "Impossible de supprimer cet espace de travail");
-      }
-    } catch {
-      alert("Erreur réseau lors de la suppression de l'espace");
-    }
-  };
-
-  // Super-Admin: permanently delete a user account
-  const handleDeleteAccount = async (userId: string, name: string) => {
-    if (
-      !confirm(
-        `Supprimer définitivement le compte utilisateur « ${name} » de la plateforme ? Cette action est irréversible.`
-      )
-    ) {
-      return;
-    }
-
-    try {
-      const res = await fetch(
-        `/api/admin/overview?userId=${encodeURIComponent(userId)}&deleteAccount=1`,
-        { method: 'DELETE' }
-      );
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setConnectMessage(`✓ Compte utilisateur « ${name} » supprimé définitivement.`);
-        fetchTeamMembers();
-        fetchAdminOverview();
-      } else {
-        alert(data.error || 'Impossible de supprimer ce compte utilisateur');
-      }
-    } catch {
-      alert('Erreur réseau lors de la suppression du compte');
     }
   };
 
@@ -1575,24 +1160,6 @@ export default function SettingsPage() {
           >
             <Users className="w-4 h-4 shrink-0" />
             <span>Équipe ({teamMembers.length})</span>
-          </button>
-        )}
-
-        {userRole === 'super_admin' && (
-          <button
-            type="button"
-            data-testid="tab-supervision"
-            onClick={() => {
-              handleSelectTab('supervision');
-              fetchAdminOverview();
-            }}
-            className={`flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 text-xs font-semibold font-jakarta border-b-2 whitespace-nowrap transition-all cursor-pointer ${activeTab === 'supervision'
-              ? 'border-[#7C3AED] text-[#7C3AED] font-bold'
-              : 'border-transparent text-slate-500 hover:text-[#1E1B4B]'
-              }`}
-          >
-            <Shield className="w-4 h-4 text-purple-600 shrink-0" />
-            <span>Supervision Globale</span>
           </button>
         )}
 
@@ -2798,835 +2365,6 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* TAB: SUPERVISION GLOBALE SUPER-ADMIN */}
-      {activeTab === 'supervision' && userRole === 'super_admin' && (
-        <div className="pulse-card p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
-            <div>
-              <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
-                <Shield className="w-4 h-4 text-purple-600" />
-                Supervision Globale Plateforme
-              </h3>
-              <p className="text-xs text-slate-500 font-medium">
-                Maintenance, workspaces, comptes, abonnements, paiements SasPay et réseaux connectés.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={handleSyncExpirations}
-                disabled={syncingExpirations}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                <CalendarClock className={`w-3.5 h-3.5 ${syncingExpirations ? 'animate-spin' : ''}`} />
-                <span>Synchroniser expirations</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  fetchAdminOverview();
-                  fetchAdminTelemetry();
-                }}
-                disabled={adminOverviewLoading || telemetryLoading}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${adminOverviewLoading || telemetryLoading ? 'animate-spin' : ''}`} />
-                <span>Actualiser</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Sub-tabs */}
-          <div className="flex items-center gap-2 flex-wrap border-b border-slate-200 pb-3">
-            {[
-              { id: 'overview', label: 'Vue & Maintenance', icon: Wrench },
-              { id: 'workspaces', label: `Workspaces & Comptes (${adminOverview?.workspaces.length || 0})`, icon: Building2 },
-              { id: 'payments', label: `Paiements (${adminOverview?.payments?.length || 0})`, icon: CreditCard },
-              { id: 'accounts', label: `Réseaux (${adminOverview?.socialAccounts?.length || 0})`, icon: Share2 },
-              { id: 'security_telemetry', label: `Sécurité & Machines (${adminTelemetry?.stats?.uniqueDevices || 0})`, icon: Laptop },
-            ].map((st) => {
-              const Icon = st.icon;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  data-testid={`super-subtab-${st.id}`}
-                  onClick={() => {
-                    handleSelectSuperSubTab(st.id as SuperSubTab);
-                    if (st.id === 'security_telemetry') {
-                      fetchAdminTelemetry();
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${superSubTab === st.id
-                    ? 'bg-[#7C3AED] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{st.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {adminOverviewLoading && !adminOverview ? (
-            <div className="py-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-violet-600" />
-              <span>Chargement de la supervision globale...</span>
-            </div>
-          ) : (
-            <>
-              {/* SUB-TAB 1: OVERVIEW & MAINTENANCE */}
-              {superSubTab === 'overview' && (
-                <div className="space-y-5">
-                  {adminOverview?.summary && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      <div className="p-3.5 rounded-2xl bg-violet-50 border border-violet-200">
-                        <p className="text-[10px] font-bold uppercase text-violet-700">Workspaces (Payants)</p>
-                        <p className="text-xl font-black text-slate-900">
-                          {adminOverview.summary.totalWorkspaces}{' '}
-                          <span className="text-xs font-bold text-violet-600">
-                            ({adminOverview.summary.activePaidWorkspaces || 0} payants)
-                          </span>
-                        </p>
-                      </div>
-                      <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200">
-                        <p className="text-[10px] font-bold uppercase text-indigo-700">Utilisateurs</p>
-                        <p className="text-xl font-black text-slate-900">
-                          {adminOverview.summary.totalUsers}{' '}
-                          <span className="text-xs font-bold text-indigo-600">
-                            ({adminOverview.summary.totalAdmins} admins / {adminOverview.summary.totalClients || 0} clients)
-                          </span>
-                        </p>
-                      </div>
-                      <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
-                        <p className="text-[10px] font-bold uppercase text-emerald-700">Revenus Validés</p>
-                        <p className="text-xl font-black text-slate-900">
-                          {(adminOverview.summary.totalRevenueXof || 0).toLocaleString('fr-FR')} F
-                        </p>
-                      </div>
-                      <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
-                        <p className="text-[10px] font-bold uppercase text-amber-800">Réseaux &amp; Posts</p>
-                        <p className="text-xl font-black text-slate-900">
-                          {adminOverview.summary.totalSocialAccounts || 0} comptes • {adminOverview.summary.totalPosts || 0} posts
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Maintenance Control Card */}
-                  <form
-                    onSubmit={handleSaveMaintenance}
-                    data-testid="superadmin-maintenance-panel"
-                    className={`p-5 rounded-2xl border space-y-4 ${maintenanceForm.enabled
-                      ? 'bg-amber-50 border-amber-300'
-                      : 'bg-slate-50 border-slate-200'
-                      }`}
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className={`p-2 rounded-xl ${maintenanceForm.enabled ? 'bg-amber-500 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>
-                          <Wrench className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h4 className="font-bold text-sm text-slate-900">Mode Maintenance du Site</h4>
-                          <p className="text-[11px] text-slate-600">
-                            Redirige les visiteurs et clients vers <code className="font-mono">/maintenance</code> tout en gardant votre accès Super-Admin actif.
-                          </p>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        data-testid="maintenance-toggle-btn"
-                        onClick={() => setMaintenanceForm((prev) => ({ ...prev, enabled: !prev.enabled }))}
-                        className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-colors cursor-pointer ${maintenanceForm.enabled
-                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
-                          : 'bg-slate-900 hover:bg-slate-800 text-white'
-                          }`}
-                      >
-                        {maintenanceForm.enabled ? 'Maintenance ACTIVE (Cliquer pour couper)' : 'Site En Ligne (Activer maintenance)'}
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="sm:col-span-2">
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          Message affiché aux visiteurs
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          minLength={4}
-                          value={maintenanceForm.message}
-                          onChange={(e) => setMaintenanceForm({ ...maintenanceForm, message: e.target.value })}
-                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:border-violet-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                          Retour estimé (optionnel)
-                        </label>
-                        <input
-                          type="text"
-                          placeholder="Ex: Aujourd'hui à 18h00 GMT"
-                          value={maintenanceForm.estimatedReturn}
-                          onChange={(e) => setMaintenanceForm({ ...maintenanceForm, estimatedReturn: e.target.value })}
-                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-900 focus:outline-none focus:border-violet-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={maintenanceSaving}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        {maintenanceSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                        <span>Enregistrer l&apos;état maintenance</span>
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              )}
-
-              {/* SUB-TAB 2: WORKSPACES & COMPTES */}
-              {superSubTab === 'workspaces' && (
-                <div className="space-y-4">
-                  <input
-                    type="text"
-                    value={adminSearch}
-                    onChange={(e) => setAdminSearch(e.target.value)}
-                    placeholder="Filtrer par workspace, nom ou email..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
-                  />
-
-                  {(adminOverview?.workspaces || [])
-                    .filter((ws) => {
-                      const q = adminSearch.trim().toLowerCase();
-                      if (!q) return true;
-                      return (
-                        ws.name.toLowerCase().includes(q) ||
-                        ws.members.some(
-                          (m) =>
-                            m.full_name.toLowerCase().includes(q) || m.email.toLowerCase().includes(q)
-                        )
-                      );
-                    })
-                    .map((ws) => (
-                      <div
-                        key={ws.id}
-                        className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3 text-slate-900"
-                      >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
-                          <div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h4 className="font-bold text-sm text-slate-900">{ws.name}</h4>
-                              <select
-                                aria-label={`Plan de ${ws.name}`}
-                                value={ws.plan || 'free'}
-                                onChange={(e) =>
-                                  handleSuperAdminPatch({
-                                    action: 'update_workspace_plan',
-                                    workspaceId: ws.id,
-                                    plan: e.target.value,
-                                  })
-                                }
-                                className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-violet-100 text-violet-800 border border-violet-200 cursor-pointer"
-                              >
-                                <option value="free">Plan FREE</option>
-                                <option value="starter">Plan STARTER</option>
-                                <option value="pro">Plan PRO</option>
-                                <option value="agency">Plan AGENCY</option>
-                                <option value="enterprise">Plan ENTERPRISE</option>
-                              </select>
-                              {ws.badgeLabel && (
-                                <span
-                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                    ws.accessTier === 'trial'
-                                      ? 'bg-amber-100 text-amber-800 border-amber-200'
-                                      : ws.isExpired
-                                        ? 'bg-rose-100 text-rose-700 border-rose-200'
-                                        : 'bg-emerald-100 text-emerald-700 border-emerald-200'
-                                  }`}
-                                >
-                                  {ws.badgeLabel}
-                                  {ws.trial_status === 'active' && ws.trial_ends_at
-                                    ? ` (fin ${new Date(ws.trial_ends_at).toLocaleDateString('fr-FR')})`
-                                    : ws.subscription?.expires_at && !ws.subscription.isExpired
-                                      ? ` (exp ${new Date(ws.subscription.expires_at).toLocaleDateString('fr-FR')})`
-                                      : ws.isExpired
-                                        ? ' • Expiré'
-                                        : ''}
-                                </span>
-                              )}
-                              <span className="text-[10px] text-slate-500 font-medium">
-                                {ws.membersCount} membre(s) • {ws.socialAccountsCount || 0} réseau(x) • {ws.postsCount || 0} post(s)
-                              </span>
-                            </div>
-                            <p className="text-[10px] text-slate-400 font-mono">ID : {ws.id}</p>
-                          </div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleSuperAdminPatch({
-                                  action: 'grant_trial',
-                                  workspaceId: ws.id,
-                                  days: 7,
-                                })
-                              }
-                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold cursor-pointer"
-                            >
-                              <CalendarClock className="w-3.5 h-3.5" />
-                              <span>Essai 7j</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleSuperAdminPatch({
-                                  action: 'expire_workspace',
-                                  workspaceId: ws.id,
-                                })
-                              }
-                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-[11px] font-bold cursor-pointer"
-                            >
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>Expirer -&gt; Free</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setInviteWorkspaceId(ws.id);
-                                setInviteModalOpen(true);
-                              }}
-                              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-bold cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Inviter ici</span>
-                            </button>
-                            {!ws.members.some((m) => m.id === currentUser.id) && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteWorkspace(ws.id, ws.name)}
-                                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer"
-                                title="Supprimer cet espace de travail"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Supprimer l&apos;espace</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {ws.members.length === 0 ? (
-                          <p className="text-xs text-slate-500 italic">Aucun membre actif dans cet espace.</p>
-                        ) : (
-                          <div className="space-y-2">
-                            {ws.members.map((m) => (
-                              <div
-                                key={`${ws.id}-${m.id}`}
-                                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-white border border-slate-200 shadow-2xs"
-                              >
-                                <div>
-                                  <p className="font-bold text-xs text-slate-900 flex items-center gap-2 flex-wrap">
-                                    <span>{m.full_name}</span>
-                                    <span
-                                      className={`text-[10px] px-1.5 py-0.5 rounded border ${ROLE_BADGE_STYLES[m.role as UserRole] || ROLE_BADGE_STYLES.client}`}
-                                    >
-                                      {ROLE_LABELS[m.role as UserRole] || m.role}
-                                    </span>
-                                    {m.is_lifetime_free && (
-                                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
-                                        LIFETIME FREE
-                                      </span>
-                                    )}
-                                  </p>
-                                  <p className="text-[11px] text-slate-500">{m.email}</p>
-                                </div>
-
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <button
-                                    type="button"
-                                    disabled={m.id === currentUser.id}
-                                    onClick={() =>
-                                      handleSuperAdminPatch({
-                                        action: 'toggle_lifetime_free',
-                                        userId: m.id,
-                                        isLifetimeFree: !m.is_lifetime_free,
-                                      })
-                                    }
-                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer disabled:opacity-40 ${m.is_lifetime_free
-                                      ? 'bg-amber-100 text-amber-800 border-amber-300'
-                                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-amber-50'
-                                      }`}
-                                    title="Basculer l'accès gratuit à vie"
-                                  >
-                                    <Crown className="w-3 h-3" />
-                                    <span>VIP</span>
-                                  </button>
-                                  <select
-                                    value={m.role}
-                                    disabled={m.id === currentUser.id}
-                                    onChange={(e) => handleUpdateRole(m.id, e.target.value, ws.id)}
-                                    className="px-2 py-1 text-[11px] rounded-lg border border-slate-300 bg-slate-50 text-slate-800 cursor-pointer disabled:opacity-50"
-                                  >
-                                    <option value="super_admin">Super-Admin</option>
-                                    <option value="admin">Admin</option>
-                                    <option value="manager">Manager</option>
-                                    <option value="editor">Éditeur</option>
-                                    <option value="client">Client</option>
-                                  </select>
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditMemberModal({ ...m, workspace_id: ws.id })}
-                                    className="p-1.5 rounded-lg bg-violet-50 text-violet-700 border border-violet-200 hover:bg-violet-100 cursor-pointer"
-                                    title="Modifier ce membre"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  {m.id !== currentUser.id && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleRemoveMember(m.id, m.full_name, ws.id)}
-                                        className="px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 text-[10px] font-bold cursor-pointer"
-                                        title="Retirer de cet espace"
-                                      >
-                                        Retirer
-                                      </button>
-                                      {m.role !== 'super_admin' && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleDeleteAccount(m.id, m.full_name)}
-                                          className="p-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer"
-                                          title="Supprimer définitivement ce compte utilisateur"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      )}
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-
-                  {(adminOverview?.unassignedUsers || []).length > 0 && (
-                    <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2">
-                      <h4 className="font-bold text-xs text-amber-900">
-                        Comptes détachés / sans espace ({adminOverview?.unassignedUsers.length})
-                      </h4>
-                      <div className="space-y-1.5">
-                        {adminOverview?.unassignedUsers.map((u) => (
-                          <div key={u.id} className="text-[11px] text-amber-950 flex items-center justify-between gap-2">
-                            <span>
-                              <strong>{u.full_name}</strong> ({u.email}) — <span className="font-mono text-amber-700">{u.role}</span>
-                            </span>
-                            {u.id !== currentUser.id && u.role !== 'super_admin' && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteAccount(u.id, u.full_name)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 font-bold text-[10px] cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>Supprimer compte</span>
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* SUB-TAB 3: PAIEMENTS SASPAY */}
-              {superSubTab === 'payments' && (
-                <div className="space-y-3">
-                  <input
-                    type="text"
-                    value={adminSearch}
-                    onChange={(e) => setAdminSearch(e.target.value)}
-                    placeholder="Filtrer les paiements par payeur, email, workspace ou référence..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
-                  />
-
-                  <div className="overflow-x-auto rounded-2xl border border-slate-200">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
-                        <tr>
-                          <th className="px-4 py-3">Référence</th>
-                          <th className="px-4 py-3">Payeur</th>
-                          <th className="px-4 py-3">Workspace</th>
-                          <th className="px-4 py-3">Formule</th>
-                          <th className="px-4 py-3">Opérateur</th>
-                          <th className="px-4 py-3">Montant</th>
-                          <th className="px-4 py-3">Statut</th>
-                          <th className="px-4 py-3">Date</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 bg-white">
-                        {(() => {
-                          const q = adminSearch.trim().toLowerCase();
-                          const filteredPayments = (adminOverview?.payments || []).filter((tx) => {
-                            if (!q) return true;
-                            return (
-                              String(tx.transaction_ref || '').toLowerCase().includes(q) ||
-                              String(tx.workspace_name || '').toLowerCase().includes(q) ||
-                              String(tx.payer_name || '').toLowerCase().includes(q) ||
-                              String(tx.payer_email || '').toLowerCase().includes(q) ||
-                              String(tx.payer_phone || '').toLowerCase().includes(q)
-                            );
-                          });
-
-                          if (filteredPayments.length === 0) {
-                            return (
-                              <tr>
-                                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
-                                  Aucune transaction enregistrée.
-                                </td>
-                              </tr>
-                            );
-                          }
-
-                          return filteredPayments.map((tx) => {
-                            const isPaid = isSuccessfulPaymentStatus(tx.status);
-                            return (
-                              <tr key={tx.id} className="hover:bg-slate-50/60">
-                                <td className="px-4 py-3 font-mono text-[11px] text-slate-700">{tx.transaction_ref}</td>
-                                <td className="px-4 py-3">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="font-bold text-slate-900">
-                                      {tx.payer_name || 'Client Workspace'}
-                                    </span>
-                                    {tx.payer_source === 'workspace_owner' && (
-                                      <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-                                        Titulaire
-                                      </span>
-                                    )}
-                                  </div>
-                                  {(tx.payer_email || tx.payer_phone) && (
-                                    <p className="text-[10px] text-slate-500">
-                                      {[tx.payer_email, tx.payer_phone].filter(Boolean).join(' • ')}
-                                    </p>
-                                  )}
-                                </td>
-                                <td className="px-4 py-3 font-semibold text-slate-900">{tx.workspace_name}</td>
-                                <td className="px-4 py-3 uppercase font-bold text-violet-700">{tx.plan}</td>
-                                <td className="px-4 py-3 uppercase text-slate-600">{tx.provider}</td>
-                                <td className="px-4 py-3 font-bold text-slate-900">
-                                  {tx.amount.toLocaleString('fr-FR')} {tx.currency}
-                                </td>
-                                <td className="px-4 py-3">
-                                  <span
-                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                      isPaid
-                                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                        : String(tx.status).toUpperCase() === 'PENDING'
-                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                          : 'bg-rose-50 text-rose-700 border-rose-200'
-                                    }`}
-                                  >
-                                    {isPaid ? 'SUCCESS' : tx.status}
-                                  </span>
-                                </td>
-                                <td className="px-4 py-3 text-[11px] text-slate-500">
-                                  {tx.created_at ? new Date(tx.created_at).toLocaleDateString('fr-FR') : '-'}
-                                </td>
-                              </tr>
-                            );
-                          });
-                        })()}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
-              {/* SUB-TAB 4: RÉSEAUX CONNECTÉS */}
-              {superSubTab === 'accounts' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {(adminOverview?.socialAccounts || []).length === 0 ? (
-                    <div className="col-span-full py-8 text-center text-xs text-slate-400">
-                      Aucun réseau social connecté sur la plateforme.
-                    </div>
-                  ) : (
-                    (adminOverview?.socialAccounts || []).map((acc) => (
-                      <div key={acc.id} className="p-4 rounded-2xl bg-white border border-slate-200 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 border border-violet-200">
-                            {acc.platform}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${acc.is_connected ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
-                              }`}
-                          >
-                            {acc.status || 'active'}
-                          </span>
-                        </div>
-                        <p className="font-bold text-xs text-slate-900 truncate">{acc.account_name}</p>
-                        <p className="text-[11px] text-slate-500 truncate">{acc.username}</p>
-                        <p className="text-[10px] text-slate-400">Workspace : {acc.workspace_name}</p>
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-
-              {/* SUB-TAB 5: SÉCURITÉ, ANTI-ABUS & IDENTIFICATION MACHINES (STRICT SUPER-ADMIN) */}
-              {superSubTab === 'security_telemetry' && (
-                <div className="space-y-5" data-testid="superadmin-telemetry-panel">
-                  {adminTelemetry?.migrationPending && (
-                    <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                      <span>
-                        Migration SQL requise : appliquez{' '}
-                        <code className="font-mono font-bold">
-                          supabase/migrations/20261214_trials_entitlements_and_device_telemetry.sql
-                        </code>{' '}
-                        dans Supabase pour activer la journalisation forensique persistante.
-                      </span>
-                    </div>
-                  )}
-
-                  {/* KPIs Anti-Abus */}
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200">
-                      <p className="text-[10px] font-bold uppercase text-slate-500">Machines Uniques</p>
-                      <p className="text-lg font-black text-slate-900">
-                        {adminTelemetry?.stats.uniqueDevices || 0}
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
-                      <p className="text-[10px] font-bold uppercase text-amber-800">Alertes Risque</p>
-                      <p className="text-lg font-black text-amber-900">
-                        {adminTelemetry?.stats.flaggedEvents || 0}
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200">
-                      <p className="text-[10px] font-bold uppercase text-rose-700">Essais Bloqués</p>
-                      <p className="text-lg font-black text-rose-800">
-                        {adminTelemetry?.stats.blockedTrialAbuses || 0}
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-violet-50 border border-violet-200">
-                      <p className="text-[10px] font-bold uppercase text-violet-700">Essais 7j Actifs</p>
-                      <p className="text-lg font-black text-violet-900">
-                        {adminTelemetry?.stats.activeTrials || 0}
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-2xl bg-indigo-50 border border-indigo-200">
-                      <p className="text-[10px] font-bold uppercase text-indigo-700">Expirés -&gt; Free</p>
-                      <p className="text-lg font-black text-indigo-900">
-                        {adminTelemetry?.stats.expiredWorkspaces || 0}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Filter Bar */}
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="text"
-                      value={telemetrySearch}
-                      onChange={(e) => setTelemetrySearch(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') fetchAdminTelemetry(telemetrySearch, telemetryRiskOnly);
-                      }}
-                      placeholder="Rechercher par email, IP, ville, OS, navigateur ou hash empreinte..."
-                      className="flex-1 px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 focus:outline-none focus:border-violet-500"
-                    />
-                    <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={telemetryRiskOnly}
-                        onChange={(e) => {
-                          setTelemetryRiskOnly(e.target.checked);
-                          fetchAdminTelemetry(telemetrySearch, e.target.checked);
-                        }}
-                      />
-                      <span>Alertes uniquement</span>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => fetchAdminTelemetry(telemetrySearch, telemetryRiskOnly)}
-                      className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold cursor-pointer"
-                    >
-                      Filtrer
-                    </button>
-                  </div>
-
-                  {/* Forensic Device & User Identification Table */}
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-                      <Laptop className="w-3.5 h-3.5 text-purple-600" />
-                      <span>Identification Utilisateurs &amp; Machines (Accès Super-Admin uniquement)</span>
-                    </h4>
-                    <div className="overflow-x-auto rounded-2xl border border-slate-200">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
-                          <tr>
-                            <th className="px-3 py-2.5">Utilisateur</th>
-                            <th className="px-3 py-2.5">Événement</th>
-                            <th className="px-3 py-2.5">IP &amp; Géo</th>
-                            <th className="px-3 py-2.5">Machine / Navigateur</th>
-                            <th className="px-3 py-2.5">Empreinte Hash</th>
-                            <th className="px-3 py-2.5">Risque</th>
-                            <th className="px-3 py-2.5">Date</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 bg-white">
-                          {(adminTelemetry?.telemetryEvents || []).length === 0 ? (
-                            <tr>
-                              <td colSpan={7} className="px-4 py-6 text-center text-slate-400">
-                                Aucun événement machine enregistré pour le moment.
-                              </td>
-                            </tr>
-                          ) : (
-                            (adminTelemetry?.telemetryEvents || []).map((ev) => (
-                              <tr key={ev.id} className="hover:bg-slate-50/70">
-                                <td className="px-3 py-2.5">
-                                  <p className="font-bold text-slate-900">{ev.user_email || 'Inconnu'}</p>
-                                  {ev.workspace_name && (
-                                    <p className="text-[10px] text-slate-500">{ev.workspace_name}</p>
-                                  )}
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 border border-violet-200">
-                                    {ev.event_type}
-                                  </span>
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  <p className="font-mono text-[11px] text-slate-800">{ev.ip_address}</p>
-                                  <p className="text-[10px] text-slate-500">
-                                    {[ev.geo_city, ev.geo_country].filter(Boolean).join(', ') || 'Géo non fournie'}
-                                  </p>
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  <p className="font-semibold text-slate-800">
-                                    {ev.os_name || '?'} • {ev.browser_name || '?'} ({ev.device_type || 'desktop'})
-                                  </p>
-                                  <p className="text-[10px] text-slate-500">
-                                    {[ev.screen_resolution, ev.timezone, ev.hardware_concurrency ? `${ev.hardware_concurrency} CPU` : '']
-                                      .filter(Boolean)
-                                      .join(' • ') || 'Signaux navigateur'}
-                                  </p>
-                                </td>
-                                <td className="px-3 py-2.5 font-mono text-[10px] text-slate-600">
-                                  {String(ev.device_fingerprint_hash || '').slice(0, 14)}…
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  <span
-                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                      ev.risk_score >= 60
-                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                        : ev.risk_score >= 25
-                                          ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    }`}
-                                  >
-                                    {ev.risk_score}/100
-                                  </span>
-                                  {Array.isArray(ev.risk_flags) && ev.risk_flags.length > 0 && (
-                                    <p className="text-[9px] text-rose-600 mt-0.5">
-                                      {ev.risk_flags.join(', ')}
-                                    </p>
-                                  )}
-                                </td>
-                                <td className="px-3 py-2.5 text-[10px] text-slate-500 whitespace-nowrap">
-                                  {new Date(ev.created_at).toLocaleString('fr-FR')}
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  {/* Persistent Trial Consumption Ledger (Survives account deletion) */}
-                  <div className="space-y-2 pt-2">
-                    <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>Registre Anti-Abus des Essais 7 Jours (Persiste après suppression de compte)</span>
-                    </h4>
-                    <div className="overflow-x-auto rounded-2xl border border-slate-200">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-500 font-bold">
-                          <tr>
-                            <th className="px-3 py-2.5">E-mail (Masqué)</th>
-                            <th className="px-3 py-2.5">Hash Machine</th>
-                            <th className="px-3 py-2.5">Début / Fin Essai</th>
-                            <th className="px-3 py-2.5">Statut</th>
-                            <th className="px-3 py-2.5">Action Test / Support</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 bg-white">
-                          {(adminTelemetry?.trialLedger || []).length === 0 ? (
-                            <tr>
-                              <td colSpan={5} className="px-4 py-6 text-center text-slate-400">
-                                Aucun essai consommé enregistré.
-                              </td>
-                            </tr>
-                          ) : (
-                            (adminTelemetry?.trialLedger || []).map((entry) => (
-                              <tr key={entry.id}>
-                                <td className="px-3 py-2.5 font-semibold text-slate-900">
-                                  {entry.email_masked}
-                                  <p className="font-mono text-[9px] text-slate-400">
-                                    {entry.email_hash.slice(0, 12)}…
-                                  </p>
-                                </td>
-                                <td className="px-3 py-2.5 font-mono text-[10px] text-slate-600">
-                                  {entry.device_fingerprint_hash
-                                    ? `${entry.device_fingerprint_hash.slice(0, 14)}…`
-                                    : '-'}
-                                </td>
-                                <td className="px-3 py-2.5 text-[10px] text-slate-600">
-                                  {new Date(entry.trial_started_at).toLocaleDateString('fr-FR')} →{' '}
-                                  {new Date(entry.trial_ends_at).toLocaleDateString('fr-FR')}
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  <span
-                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                                      entry.revoked_by_super_admin
-                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                        : 'bg-slate-100 text-slate-700 border-slate-200'
-                                    }`}
-                                  >
-                                    {entry.revoked_by_super_admin ? 'Réinitialisé (Test)' : 'Consommé'}
-                                  </span>
-                                </td>
-                                <td className="px-3 py-2.5">
-                                  {!entry.revoked_by_super_admin && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleResetTrialEligibility(entry)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-[#7C3AED] border border-violet-200 text-[10px] font-bold cursor-pointer"
-                                    >
-                                      <RotateCcw className="w-3 h-3" />
-                                      <span>Réinitialiser essai (Test)</span>
-                                    </button>
-                                  )}
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      )}
-
       {/* EDIT TEAM MEMBER MODAL */}
       {editingMember && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
@@ -3671,7 +2409,6 @@ export default function SettingsPage() {
                   onChange={(e) => setEditMemberRole(e.target.value as any)}
                   className="w-full p-2.5 rounded-xl border border-slate-800 bg-slate-950 text-white text-xs focus:outline-none focus:border-violet-500"
                 >
-                  {userRole === 'super_admin' && <option value="super_admin">Super-Admin</option>}
                   <option value="admin">Admin</option>
                   <option value="manager">Manager</option>
                   <option value="editor">Éditeur</option>

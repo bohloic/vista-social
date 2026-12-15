@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
-import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { checkRateLimit } from '@/lib/security/rate-limit';
 import {
   clearMaintenanceCache,
   getMaintenanceStatus,
   setMaintenanceStatus,
 } from '@/lib/maintenance';
+import { recordSuperAdminAudit } from '@/lib/device-telemetry';
+import { handleVaultError, requireVaultSession } from '@/lib/super-admin/vault-auth';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -25,27 +26,21 @@ const maintenanceSchema = z
 
 export async function GET(req: NextRequest) {
   try {
-    const user = await requireUser(req);
-    if (user.role !== 'super_admin') {
-      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé au Super-Admin.');
-    }
-
+    await requireVaultSession(req);
     const status = await getMaintenanceStatus(true);
-    return NextResponse.json({ success: true, maintenance: status });
+    return NextResponse.json(
+      { success: true, maintenance: status },
+      { headers: { 'Cache-Control': 'no-store, private' } }
+    );
   } catch (err) {
-    return handleApiError(err);
+    return handleVaultError(err);
   }
 }
 
 export async function PUT(req: NextRequest) {
   try {
-    const user = await requireUser(req);
-    if (user.role !== 'super_admin') {
-      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé au Super-Admin.');
-    }
-
-    const ip = getClientIp(req);
-    const rl = checkRateLimit(`admin_maintenance:${user.id}:${ip}`, {
+    const ctx = await requireVaultSession(req, { requireStepUp: true });
+    const rl = checkRateLimit(`sa_vault_maintenance:${ctx.sessionId}:${ctx.ipAddress}`, {
       maxTokens: 20,
       refillRate: 2,
     });
@@ -70,7 +65,16 @@ export async function PUT(req: NextRequest) {
       enabled: parsed.data.enabled,
       message: parsed.data.message,
       estimatedReturn: parsed.data.estimatedReturn || '',
-      updatedBy: user.email || user.id,
+      updatedBy: ctx.ownerEmail,
+    });
+
+    await recordSuperAdminAudit({
+      supabase: ctx.supabase,
+      adminUserId: ctx.ownerUserId || ctx.sessionId,
+      adminEmail: ctx.ownerEmail,
+      adminIp: ctx.ipAddress,
+      action: saved.enabled ? 'maintenance_enabled' : 'maintenance_disabled',
+      details: { message: saved.message, estimatedReturn: saved.estimatedReturn },
     });
 
     return NextResponse.json({
@@ -81,7 +85,6 @@ export async function PUT(req: NextRequest) {
         : 'Mode maintenance désactivé : plateforme de nouveau accessible.',
     });
   } catch (err) {
-    return handleApiError(err);
+    return handleVaultError(err);
   }
 }
-

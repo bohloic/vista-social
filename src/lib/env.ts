@@ -18,6 +18,11 @@ const serverEnvSchema = clientEnvSchema.extend({
   APP_URL: z.string().url().optional(),
   GEMINI_API_KEY: z.string().min(1).optional(),
   COMPOSIO_API_KEY: z.string().min(1).optional(),
+  SUPER_ADMIN_ROUTE_SLUG: z.string().min(10).max(64).optional(),
+  SUPER_ADMIN_SESSION_SECRET: z.string().min(32).optional(),
+  SUPER_ADMIN_OWNER_EMAIL: z.string().email().optional(),
+  SUPER_ADMIN_BOOTSTRAP_TOKEN: z.string().min(16).optional(),
+  SUPER_ADMIN_ALLOWED_IPS: z.string().optional(),
 });
 
 /**
@@ -33,6 +38,9 @@ function assertNoSecretLeaks(): void {
     'SASPAY_API_KEY',
     'OAUTH_ENCRYPTION',
     'SESSION_SECRET',
+    'SUPER_ADMIN',
+    'VAULT_SECRET',
+    'BOOTSTRAP_TOKEN',
   ];
 
   for (const key of Object.keys(process.env)) {

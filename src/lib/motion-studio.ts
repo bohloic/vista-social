@@ -278,7 +278,7 @@ export function buildDeterministicMotionBlueprint(
     imageMotion: options?.imageMotion || theme.defaultImageMotion,
     sceneMotif: theme.sceneMotif,
     aspectRatio,
-    durationSec: options?.durationSec || 5,
+    durationSec: options?.durationSec || 12,
     keywords,
     backgroundImageUrl: options?.backgroundImageUrl ?? null,
     providerUsed: options?.providerUsed || 'motion_design',
@@ -1275,7 +1275,7 @@ export async function recordMotionVideoWebm(
     videoBitsPerSecond: 2_500_000,
   });
 
-  const durationMs = Math.max(3, Math.min(10, blueprint.durationSec || 5)) * 1000;
+  const durationMs = Math.max(4, Math.min(30, blueprint.durationSec || 12)) * 1000;
 
   return new Promise((resolve) => {
     recorder.ondataavailable = (e) => {

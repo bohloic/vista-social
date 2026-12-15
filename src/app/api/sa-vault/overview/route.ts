@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
-import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { ApiError } from '@/lib/security/guards';
+import { checkRateLimit } from '@/lib/security/rate-limit';
 import { getMaintenanceStatus } from '@/lib/maintenance';
 import { isSuccessfulPaymentStatus, resolvePaymentPayer } from '@/lib/payment-payer';
 import { computeEffectiveEntitlements, TRIAL_DURATION_DAYS } from '@/lib/entitlements';
 import { recordSuperAdminAudit } from '@/lib/device-telemetry';
+import { handleVaultError, requireVaultSession } from '@/lib/super-admin/vault-auth';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -21,15 +21,12 @@ interface OverviewMember {
   created_at?: string;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(req: NextRequest) {
   try {
-    const user = await requireUser(req);
-    if (user.role !== 'super_admin') {
-      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé au Super-Admin.');
-    }
-
-    const ip = getClientIp(req);
-    const rl = checkRateLimit(`admin_overview:${user.id}:${ip}`, {
+    const ctx = await requireVaultSession(req);
+    const rl = checkRateLimit(`sa_vault_overview:${ctx.sessionId}:${ctx.ipAddress}`, {
       maxTokens: 30,
       refillRate: 2,
     });
@@ -40,41 +37,39 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const supabase = getAdminSupabase();
-    if (!supabase) {
-      throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
-    }
-
+    const supabase = ctx.supabase;
     const [wsFullRes, membersRes, profilesRes, txRes, subsRes, socialRes, postsRes, maintenance] =
       await Promise.all([
         supabase
           .from('workspaces')
-          .select('id, name, slug, plan, owner_user_id, trial_plan, trial_status, trial_started_at, trial_ends_at, downgraded_at, created_at')
+          .select(
+            'id, name, slug, plan, owner_user_id, trial_plan, trial_status, trial_started_at, trial_ends_at, downgraded_at, is_suspended, suspended_at, suspended_reason, created_at'
+          )
           .order('created_at', { ascending: false }),
         supabase
           .from('workspace_members')
           .select('id, workspace_id, user_id, role, created_at')
           .order('created_at', { ascending: true }),
-        // Strictly exclude sensitive credential fields (password_hash, salt)
         supabase
           .from('user_profiles')
           .select('id, full_name, email, role, workspace_id, is_lifetime_free, created_at')
           .order('created_at', { ascending: false }),
         supabase
           .from('mobile_money_transactions')
-          .select('id, workspace_id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, metadata, created_at, verified_at')
+          .select(
+            'id, workspace_id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, metadata, created_at, verified_at'
+          )
           .order('created_at', { ascending: false })
-          .limit(50),
+          .limit(80),
         supabase
           .from('subscriptions')
           .select('id, workspace_id, plan, status, currency, amount, billing_cycle, expires_at, created_at')
           .order('created_at', { ascending: false }),
-        // Strictly exclude access_token / refresh_token / secret metadata
         supabase
           .from('social_accounts')
           .select('id, workspace_id, platform, account_name, username, status, is_connected, followers_count, updated_at')
           .order('updated_at', { ascending: false })
-          .limit(50),
+          .limit(80),
         supabase.from('posts').select('id, workspace_id'),
         getMaintenanceStatus(true),
       ]);
@@ -86,23 +81,14 @@ export async function GET(req: NextRequest) {
         .select('id, name, slug, plan, created_at')
         .order('created_at', { ascending: false });
     }
-
     if (wsRes.error) {
-      throw new ApiError(500, 'ADMIN_OVERVIEW_ERROR', wsRes.error.message);
+      throw new ApiError(500, 'VAULT_OVERVIEW_ERROR', wsRes.error.message);
     }
 
     const workspacesRaw = wsRes.data || [];
     const membershipsRaw = membersRes.data || [];
     const profilesRaw = profilesRes.data || [];
-    let transactionsRaw = (txRes.data || []) as Array<Record<string, any>>;
-    if (txRes.error) {
-      const fallbackTxRes = await supabase
-        .from('mobile_money_transactions')
-        .select('id, workspace_id, user_id, phone_number, provider, currency, amount, plan, status, transaction_ref, created_at, verified_at')
-        .order('created_at', { ascending: false })
-        .limit(50);
-      transactionsRaw = (fallbackTxRes.data || []) as Array<Record<string, any>>;
-    }
+    const transactionsRaw = (txRes.data || []) as Array<Record<string, any>>;
     const subscriptionsRaw = subsRes.data || [];
     const socialAccountsRaw = socialRes.data || [];
     const postsRaw = postsRes.data || [];
@@ -213,6 +199,9 @@ export async function GET(req: NextRequest) {
         trial_ends_at: ws.trial_ends_at || null,
         trialDaysRemaining: ents.trialDaysRemaining,
         isExpired: ents.isExpired,
+        is_suspended: Boolean(ws.is_suspended),
+        suspended_at: ws.suspended_at || null,
+        suspended_reason: ws.suspended_reason || '',
         created_at: ws.created_at,
         adminsCount,
         membersCount: members.length,
@@ -308,52 +297,50 @@ export async function GET(req: NextRequest) {
     }, 0);
 
     const activePaidWorkspaces = workspaces.filter(
-      (ws) => ws.accessTier === 'paid' || ws.accessTier === 'lifetime_free'
+      (ws) => !ws.is_suspended && (ws.accessTier === 'paid' || ws.accessTier === 'lifetime_free')
     ).length;
     const activeTrialWorkspaces = workspaces.filter(
-      (ws) => ws.accessTier === 'trial'
+      (ws) => !ws.is_suspended && ws.accessTier === 'trial'
     ).length;
     const expiredWorkspaces = workspaces.filter((ws) => ws.isExpired).length;
+    const suspendedWorkspaces = workspaces.filter((ws) => ws.is_suspended).length;
 
-    return NextResponse.json({
-      success: true,
-      summary: {
-        totalWorkspaces: workspaces.length,
-        totalUsers: profilesRaw.length,
-        totalAdmins: profilesRaw.filter((p) => p.role === 'admin').length,
-        totalClients: profilesRaw.filter((p) => p.role === 'client').length,
-        totalSuperAdmins: profilesRaw.filter((p) => p.role === 'super_admin').length,
-        totalSocialAccounts: socialAccountsRaw.length,
-        totalPosts: postsRaw.length,
-        activePaidWorkspaces,
-        activeTrialWorkspaces,
-        expiredWorkspaces,
-        totalRevenueXof,
-        successfulPaymentsCount: successfulPayments.length,
-        pendingPaymentsCount: pendingPayments.length,
+    return NextResponse.json(
+      {
+        success: true,
+        summary: {
+          totalWorkspaces: workspaces.length,
+          totalUsers: profilesRaw.length,
+          totalAdmins: profilesRaw.filter((p) => p.role === 'admin').length,
+          totalClients: profilesRaw.filter((p) => p.role === 'client').length,
+          totalSuperAdmins: profilesRaw.filter((p) => p.role === 'super_admin').length,
+          totalSocialAccounts: socialAccountsRaw.length,
+          totalPosts: postsRaw.length,
+          activePaidWorkspaces,
+          activeTrialWorkspaces,
+          expiredWorkspaces,
+          suspendedWorkspaces,
+          totalRevenueXof,
+          successfulPaymentsCount: successfulPayments.length,
+          pendingPaymentsCount: pendingPayments.length,
+        },
+        workspaces,
+        unassignedUsers,
+        payments,
+        socialAccounts,
+        maintenance,
       },
-      workspaces,
-      unassignedUsers,
-      payments,
-      socialAccounts,
-      maintenance,
-    });
+      { headers: { 'Cache-Control': 'no-store, private' } }
+    );
   } catch (err) {
-    return handleApiError(err);
+    return handleVaultError(err);
   }
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function DELETE(req: NextRequest) {
   try {
-    const user = await requireUser(req);
-    if (user.role !== 'super_admin') {
-      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé au Super-Admin.');
-    }
-
-    const ip = getClientIp(req);
-    const rl = checkRateLimit(`admin_delete:${user.id}:${ip}`, {
+    const ctx = await requireVaultSession(req, { requireStepUp: true });
+    const rl = checkRateLimit(`sa_vault_delete:${ctx.sessionId}:${ctx.ipAddress}`, {
       maxTokens: 15,
       refillRate: 1,
     });
@@ -364,11 +351,7 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    const supabase = getAdminSupabase();
-    if (!supabase) {
-      throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
-    }
-
+    const supabase = ctx.supabase;
     const { searchParams } = new URL(req.url);
     const targetWorkspaceId = (searchParams.get('workspaceId') || '').trim();
     const targetUserId = (searchParams.get('userId') || '').trim();
@@ -378,18 +361,12 @@ export async function DELETE(req: NextRequest) {
       if (!UUID_REGEX.test(targetWorkspaceId)) {
         throw new ApiError(422, 'INVALID_WORKSPACE_ID', 'Identifiant workspace UUID invalide.');
       }
-      const ownWorkspaceId = user.workspaceId || user.workspace_id;
-      if (ownWorkspaceId && targetWorkspaceId === ownWorkspaceId) {
-        throw new ApiError(400, 'SELF_LOCKOUT', 'Impossible de supprimer votre propre espace de travail actif.');
-      }
 
-      // Detach users whose primary workspace_id pointed here
       await supabase
         .from('user_profiles')
         .update({ workspace_id: null })
         .eq('workspace_id', targetWorkspaceId);
 
-      // Clean up workspace-scoped tables cleanly (ignore optional missing tables)
       for (const tbl of [
         'workspace_members',
         'posts',
@@ -403,7 +380,7 @@ export async function DELETE(req: NextRequest) {
         try {
           await supabase.from(tbl).delete().eq('workspace_id', targetWorkspaceId);
         } catch {
-          // continue cleanup across remaining tables
+          // continue cleanup
         }
       }
 
@@ -411,7 +388,7 @@ export async function DELETE(req: NextRequest) {
         .from('workspaces')
         .delete()
         .eq('id', targetWorkspaceId)
-        .select('id')
+        .select('id, name')
         .maybeSingle();
 
       if (wsErr) {
@@ -420,6 +397,16 @@ export async function DELETE(req: NextRequest) {
       if (!deletedWs) {
         throw new ApiError(404, 'WORKSPACE_NOT_FOUND', 'Espace de travail introuvable.');
       }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: ctx.ownerUserId || ctx.sessionId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'vault_delete_workspace',
+        targetId: deletedWs.id,
+        details: { name: deletedWs.name },
+      });
 
       return NextResponse.json({
         success: true,
@@ -432,18 +419,18 @@ export async function DELETE(req: NextRequest) {
       if (!UUID_REGEX.test(targetUserId)) {
         throw new ApiError(422, 'INVALID_USER_ID', 'Identifiant utilisateur UUID invalide.');
       }
-      if (targetUserId === user.id) {
-        throw new ApiError(400, 'SELF_LOCKOUT', 'Impossible de supprimer votre propre compte Super-Admin.');
+      if (ctx.ownerUserId && targetUserId === ctx.ownerUserId) {
+        throw new ApiError(400, 'SELF_LOCKOUT', 'Impossible de supprimer le profil propriétaire.');
       }
 
       const { data: targetProfile } = await supabase
         .from('user_profiles')
-        .select('id, role')
+        .select('id, role, email')
         .eq('id', targetUserId)
         .maybeSingle();
 
-      if (targetProfile?.role === 'super_admin') {
-        throw new ApiError(403, 'FORBIDDEN', 'Impossible de supprimer un compte Super-Admin.');
+      if (targetProfile?.role === 'super_admin' || targetProfile?.email?.toLowerCase() === ctx.ownerEmail) {
+        throw new ApiError(403, 'FORBIDDEN', 'Impossible de supprimer le compte Super-Admin.');
       }
 
       await supabase.from('workspace_members').delete().eq('user_id', targetUserId);
@@ -452,8 +439,18 @@ export async function DELETE(req: NextRequest) {
       try {
         await supabase.auth.admin.deleteUser(targetUserId);
       } catch {
-        // Non-fatal if user was created outside Supabase Auth
+        // non-fatal
       }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: ctx.ownerUserId || ctx.sessionId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'vault_delete_user',
+        targetId: targetUserId,
+        details: { email: targetProfile?.email || '' },
+      });
 
       return NextResponse.json({
         success: true,
@@ -464,11 +461,11 @@ export async function DELETE(req: NextRequest) {
 
     throw new ApiError(400, 'BAD_REQUEST', 'Paramètre workspaceId ou userId&deleteAccount=1 requis.');
   } catch (err) {
-    return handleApiError(err);
+    return handleVaultError(err);
   }
 }
 
-const patchAdminSchema = z.discriminatedUnion('action', [
+const patchVaultSchema = z.discriminatedUnion('action', [
   z
     .object({
       action: z.literal('update_workspace_plan'),
@@ -503,17 +500,41 @@ const patchAdminSchema = z.discriminatedUnion('action', [
       workspaceId: z.string().regex(UUID_REGEX, 'Identifiant workspace UUID invalide'),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal('suspend_workspace'),
+      workspaceId: z.string().regex(UUID_REGEX, 'Identifiant workspace UUID invalide'),
+      suspended: z.boolean(),
+      reason: z.string().trim().max(300).optional().default(''),
+    })
+    .strict(),
+]);
+
+const STEP_UP_REQUIRED_ACTIONS = new Set([
+  'toggle_lifetime_free',
+  'expire_workspace',
+  'suspend_workspace',
 ]);
 
 export async function PATCH(req: NextRequest) {
   try {
-    const user = await requireUser(req);
-    if (user.role !== 'super_admin') {
-      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé au Super-Admin.');
+    const body = await req.json();
+    const parsed = patchVaultSchema.safeParse(body);
+    if (!parsed.success) {
+      // Still verify session before returning validation error
+      await requireVaultSession(req);
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Requête Super-Admin invalide' },
+        { status: 422 }
+      );
     }
 
-    const ip = getClientIp(req);
-    const rl = checkRateLimit(`admin_patch:${user.id}:${ip}`, {
+    const payload = parsed.data;
+    const ctx = await requireVaultSession(req, {
+      requireStepUp: STEP_UP_REQUIRED_ACTIONS.has(payload.action),
+    });
+
+    const rl = checkRateLimit(`sa_vault_patch:${ctx.sessionId}:${ctx.ipAddress}`, {
       maxTokens: 25,
       refillRate: 2,
     });
@@ -524,21 +545,8 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
-    const supabase = getAdminSupabase();
-    if (!supabase) {
-      throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
-    }
-
-    const body = await req.json();
-    const parsed = patchAdminSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || 'Requête Super-Admin invalide' },
-        { status: 422 }
-      );
-    }
-
-    const payload = parsed.data;
+    const supabase = ctx.supabase;
+    const adminId = ctx.ownerUserId || ctx.sessionId;
 
     if (payload.action === 'update_workspace_plan') {
       const { workspaceId, plan } = payload;
@@ -580,7 +588,6 @@ export async function PATCH(req: NextRequest) {
         });
       }
 
-      // Upgrade 'client' members in this workspace to 'admin' when activating a paid plan
       if (plan !== 'free') {
         await supabase
           .from('workspace_members')
@@ -595,6 +602,16 @@ export async function PATCH(req: NextRequest) {
           .eq('role', 'client');
       }
 
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'update_workspace_plan',
+        targetId: workspaceId,
+        details: { plan },
+      });
+
       return NextResponse.json({
         success: true,
         workspaceId,
@@ -605,9 +622,6 @@ export async function PATCH(req: NextRequest) {
 
     if (payload.action === 'toggle_lifetime_free') {
       const { userId: targetUserId, isLifetimeFree } = payload;
-      if (targetUserId === user.id && !isLifetimeFree) {
-        throw new ApiError(400, 'SELF_LOCKOUT', 'Impossible de retirer votre propre statut Lifetime Free.');
-      }
       const { error: profErr } = await supabase
         .from('user_profiles')
         .update({ is_lifetime_free: isLifetimeFree })
@@ -615,6 +629,16 @@ export async function PATCH(req: NextRequest) {
       if (profErr) {
         throw new ApiError(500, 'TOGGLE_LIFETIME_FAILED', profErr.message);
       }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'toggle_lifetime_free',
+        targetId: targetUserId,
+        details: { isLifetimeFree },
+      });
 
       return NextResponse.json({
         success: true,
@@ -635,6 +659,16 @@ export async function PATCH(req: NextRequest) {
       if (wsErr) {
         throw new ApiError(500, 'UPDATE_WORKSPACE_NAME_FAILED', wsErr.message);
       }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'update_workspace_name',
+        targetId: workspaceId,
+        details: { name },
+      });
 
       return NextResponse.json({
         success: true,
@@ -665,11 +699,11 @@ export async function PATCH(req: NextRequest) {
       try {
         await supabase.from('subscription_events').insert({
           workspace_id: workspaceId,
-          user_id: user.id,
+          user_id: ctx.ownerUserId,
           event_type: 'superadmin_trial_granted',
           from_plan: 'free',
           to_plan: 'trial_pro',
-          metadata: { days, trialEndsAt: trialEndsIso, grantedBy: user.email },
+          metadata: { days, trialEndsAt: trialEndsIso, grantedBy: ctx.ownerEmail },
         });
       } catch {
         // non-blocking
@@ -677,9 +711,9 @@ export async function PATCH(req: NextRequest) {
 
       await recordSuperAdminAudit({
         supabase,
-        adminUserId: user.id,
-        adminEmail: user.email,
-        adminIp: ip,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
         action: 'grant_trial',
         targetId: workspaceId,
         details: { days, trialEndsAt: trialEndsIso },
@@ -735,11 +769,11 @@ export async function PATCH(req: NextRequest) {
       try {
         await supabase.from('subscription_events').insert({
           workspace_id: workspaceId,
-          user_id: user.id,
+          user_id: ctx.ownerUserId,
           event_type: 'superadmin_forced_expiration',
           from_plan: 'paid_or_trial',
           to_plan: 'free',
-          metadata: { forcedBy: user.email },
+          metadata: { forcedBy: ctx.ownerEmail },
         });
       } catch {
         // non-blocking
@@ -747,9 +781,9 @@ export async function PATCH(req: NextRequest) {
 
       await recordSuperAdminAudit({
         supabase,
-        adminUserId: user.id,
-        adminEmail: user.email,
-        adminIp: ip,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
         action: 'expire_workspace',
         targetId: workspaceId,
         details: { downgradedUsers: toDowngrade.length },
@@ -762,8 +796,44 @@ export async function PATCH(req: NextRequest) {
       });
     }
 
+    if (payload.action === 'suspend_workspace') {
+      const { workspaceId, suspended, reason } = payload;
+      const nowIso = new Date().toISOString();
+      const { error: wsErr } = await supabase
+        .from('workspaces')
+        .update({
+          is_suspended: suspended,
+          suspended_at: suspended ? nowIso : null,
+          suspended_reason: suspended ? reason || 'Suspendu par le Super-Admin' : '',
+        })
+        .eq('id', workspaceId);
+
+      if (wsErr) {
+        throw new ApiError(500, 'SUSPEND_WORKSPACE_FAILED', wsErr.message);
+      }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: suspended ? 'workspace_suspended' : 'workspace_reactivated',
+        targetId: workspaceId,
+        details: { suspended, reason },
+      });
+
+      return NextResponse.json({
+        success: true,
+        workspaceId,
+        suspended,
+        message: suspended
+          ? 'Workspace gelé : tous les accès API/UI de ses membres sont bloqués.'
+          : 'Workspace réactivé avec succès.',
+      });
+    }
+
     throw new ApiError(400, 'BAD_REQUEST', 'Action non supportée.');
   } catch (err) {
-    return handleApiError(err);
+    return handleVaultError(err);
   }
 }

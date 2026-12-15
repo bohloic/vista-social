@@ -1,9 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import Link from 'next/link';
 import Image from 'next/image';
-import { Wrench, RefreshCw, Clock, ShieldCheck } from 'lucide-react';
+import { Wrench, RefreshCw, Clock } from 'lucide-react';
 
 export default function MaintenancePage() {
   const [message, setMessage] = useState(
@@ -74,14 +73,6 @@ export default function MaintenancePage() {
             <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
             <span>{checking ? 'Vérification...' : 'Réessayer maintenant'}</span>
           </button>
-
-          <Link
-            href="/login"
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
-          >
-            <ShieldCheck className="w-3.5 h-3.5 text-violet-600" />
-            <span>Accès Super-Admin</span>
-          </Link>
         </div>
       </div>
     </div>

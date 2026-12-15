@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getAdminSupabase } from '@/lib/supabase';
-import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
-import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { ApiError } from '@/lib/security/guards';
+import { checkRateLimit } from '@/lib/security/rate-limit';
 import { recordSuperAdminAudit } from '@/lib/device-telemetry';
 import { sweepExpiredSubscriptionsAndTrials, TRIAL_DURATION_DAYS } from '@/lib/entitlements';
+import { handleVaultError, requireVaultSession } from '@/lib/super-admin/vault-auth';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -30,13 +30,8 @@ const telemetryPostSchema = z.discriminatedUnion('action', [
 
 export async function GET(req: NextRequest) {
   try {
-    const user = await requireUser(req);
-    if (user.role !== 'super_admin') {
-      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé exclusivement au Super-Admin.');
-    }
-
-    const ip = getClientIp(req);
-    const rl = checkRateLimit(`admin_telemetry_get:${user.id}:${ip}`, {
+    const ctx = await requireVaultSession(req);
+    const rl = checkRateLimit(`sa_vault_telemetry_get:${ctx.sessionId}:${ctx.ipAddress}`, {
       maxTokens: 30,
       refillRate: 2,
     });
@@ -47,23 +42,10 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const supabase = getAdminSupabase();
-    if (!supabase) {
-      throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
-    }
-
+    const supabase = ctx.supabase;
     const { searchParams } = new URL(req.url);
     const q = (searchParams.get('q') || '').trim().toLowerCase();
     const riskOnly = searchParams.get('riskOnly') === '1';
-
-    await recordSuperAdminAudit({
-      supabase,
-      adminUserId: user.id,
-      adminEmail: user.email,
-      adminIp: ip,
-      action: 'view_device_telemetry',
-      details: { q: q || null, riskOnly },
-    });
 
     const [telemetryRes, ledgerRes, subEventsRes, auditRes, wsRes] = await Promise.all([
       supabase
@@ -89,7 +71,7 @@ export async function GET(req: NextRequest) {
         .from('super_admin_audit_logs')
         .select('id, admin_user_id, admin_email, admin_ip, action, target_id, details, created_at')
         .order('created_at', { ascending: false })
-        .limit(50),
+        .limit(60),
       supabase
         .from('workspaces')
         .select('id, name, plan, trial_status, trial_ends_at')
@@ -153,42 +135,54 @@ export async function GET(req: NextRequest) {
           new Date(w.trial_ends_at).getTime() <= now)
     ).length;
 
-    return NextResponse.json({
-      success: true,
-      migrationPending,
-      stats: {
-        totalTelemetryEvents: rawTelemetry.length,
-        uniqueDevices,
-        flaggedEvents,
-        blockedTrialAbuses,
-        activeTrials,
-        expiredWorkspaces,
+    return NextResponse.json(
+      {
+        success: true,
+        migrationPending,
+        stats: {
+          totalTelemetryEvents: rawTelemetry.length,
+          uniqueDevices,
+          flaggedEvents,
+          blockedTrialAbuses,
+          activeTrials,
+          expiredWorkspaces,
+        },
+        telemetryEvents: filteredTelemetry.map((ev) => ({
+          ...ev,
+          workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Workspace' : null,
+        })),
+        trialLedger: filteredLedger,
+        subscriptionEvents: rawSubEvents.map((ev) => ({
+          ...ev,
+          workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Workspace' : 'Workspace',
+        })),
+        auditLogs: rawAudit,
       },
-      telemetryEvents: filteredTelemetry.map((ev) => ({
-        ...ev,
-        workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Workspace' : null,
-      })),
-      trialLedger: filteredLedger,
-      subscriptionEvents: rawSubEvents.map((ev) => ({
-        ...ev,
-        workspace_name: ev.workspace_id ? wsNameMap.get(ev.workspace_id) || 'Workspace' : 'Workspace',
-      })),
-      auditLogs: rawAudit,
-    });
+      { headers: { 'Cache-Control': 'no-store, private' } }
+    );
   } catch (err) {
-    return handleApiError(err);
+    return handleVaultError(err);
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const user = await requireUser(req);
-    if (user.role !== 'super_admin') {
-      throw new ApiError(403, 'FORBIDDEN', 'Accès réservé exclusivement au Super-Admin.');
+    const body = await req.json();
+    const parsed = telemetryPostSchema.safeParse(body);
+    if (!parsed.success) {
+      await requireVaultSession(req);
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Payload invalide' },
+        { status: 422 }
+      );
     }
 
-    const ip = getClientIp(req);
-    const rl = checkRateLimit(`admin_telemetry_post:${user.id}:${ip}`, {
+    const payload = parsed.data;
+    const ctx = await requireVaultSession(req, {
+      requireStepUp: payload.action === 'reset_trial_eligibility',
+    });
+
+    const rl = checkRateLimit(`sa_vault_telemetry_post:${ctx.sessionId}:${ctx.ipAddress}`, {
       maxTokens: 20,
       refillRate: 2,
     });
@@ -199,29 +193,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabase = getAdminSupabase();
-    if (!supabase) {
-      throw new ApiError(503, 'DATABASE_UNAVAILABLE', 'Base de données indisponible.');
-    }
-
-    const body = await req.json();
-    const parsed = telemetryPostSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || 'Payload invalide' },
-        { status: 422 }
-      );
-    }
-
-    const payload = parsed.data;
+    const supabase = ctx.supabase;
+    const adminId = ctx.ownerUserId || ctx.sessionId;
 
     if (payload.action === 'sync_expirations') {
       const result = await sweepExpiredSubscriptionsAndTrials(supabase);
       await recordSuperAdminAudit({
         supabase,
-        adminUserId: user.id,
-        adminEmail: user.email,
-        adminIp: ip,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
         action: 'sync_expirations',
         details: result,
       });
@@ -242,7 +223,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const noteText = `Réinitialisé par Super-Admin (${user.email}) le ${new Date().toISOString()}`;
+      const noteText = `Réinitialisé via Coffre Super-Admin (${ctx.ownerEmail}) le ${new Date().toISOString()}`;
 
       if (emailHash) {
         await supabase
@@ -281,9 +262,9 @@ export async function POST(req: NextRequest) {
 
       await recordSuperAdminAudit({
         supabase,
-        adminUserId: user.id,
-        adminEmail: user.email,
-        adminIp: ip,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
         action: 'reset_trial_eligibility',
         targetId: workspaceId || emailHash || deviceFingerprintHash || '',
         details: { emailHash, deviceFingerprintHash, workspaceId, grantFreshTrial },
@@ -297,6 +278,6 @@ export async function POST(req: NextRequest) {
 
     throw new ApiError(400, 'BAD_REQUEST', 'Action non supportée.');
   } catch (err) {
-    return handleApiError(err);
+    return handleVaultError(err);
   }
 }

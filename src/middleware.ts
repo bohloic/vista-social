@@ -3,6 +3,128 @@ import type { NextRequest } from 'next/server';
 import { getMaintenanceStatus } from '@/lib/maintenance';
 
 const AUTH_SECRET = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const VAULT_COOKIE_NAME = 'pulsesocial_sa_vault';
+const VAULT_INTERNAL_GATE_HEADER = 'x-sa-internal-gate';
+const VAULT_CLIENT_GATE_HEADER = 'x-sa-gate';
+const RESERVED_VAULT_SLUGS = new Set([
+  'admin',
+  'super-admin',
+  'superadmin',
+  'dashboard',
+  'login',
+  'settings',
+  'api',
+  'sa-vault-portal',
+  'vault',
+  'console',
+  'panel',
+  'root',
+  'setup',
+  'maintenance',
+  'billing',
+]);
+
+function getEdgeVaultSlug(): string | null {
+  const raw = (process.env.SUPER_ADMIN_ROUTE_SLUG || '').trim().replace(/^\/+|\/+$/g, '');
+  if (!/^[a-zA-Z0-9_-]{10,64}$/.test(raw)) return null;
+  if (RESERVED_VAULT_SLUGS.has(raw.toLowerCase())) return null;
+  return raw;
+}
+
+function getEdgeClientIp(request: NextRequest): string {
+  const xff = request.headers.get('x-forwarded-for') || '';
+  const xRealIp = request.headers.get('x-real-ip') || '';
+  const cfIp = request.headers.get('cf-connecting-ip') || '';
+  return (xff.split(',')[0]?.trim() || xRealIp || cfIp || '127.0.0.1').slice(0, 64);
+}
+
+function isEdgeIpAllowedForVault(clientIp: string): boolean {
+  const raw = (process.env.SUPER_ADMIN_ALLOWED_IPS || '').trim();
+  if (!raw) return true;
+  const allowlist = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (allowlist.length === 0) return true;
+  for (const allowed of allowlist) {
+    if (allowed === '*') continue;
+    if (allowed.endsWith('*') || allowed.endsWith('.')) {
+      const prefix = allowed.replace(/\*+$/, '');
+      if (prefix && clientIp.startsWith(prefix)) return true;
+    } else if (clientIp === allowed) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function getEdgeVaultSecret(): Promise<string> {
+  const explicit = (process.env.SUPER_ADMIN_SESSION_SECRET || '').trim();
+  if (explicit.length >= 32) return explicit;
+  const baseSessionSecret = (process.env.SESSION_SECRET || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!baseSessionSecret && !serviceKey) return '';
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`sa-vault-v1-isolated:${baseSessionSecret}:${serviceKey}`)
+  );
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function signEdgeHmacHex(data: string, secret: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(data));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function verifyEdgeVaultCookie(
+  cookieValue: string | undefined,
+  vaultSecret: string
+): Promise<boolean> {
+  if (!cookieValue || !vaultSecret) return false;
+  try {
+    const b64 = cookieValue.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (b64.length % 4)) % 4;
+    const decodedRaw = decodeBase64Utf8(b64 + '='.repeat(padLen));
+    const parsedOuter = JSON.parse(decodedRaw) as { data?: string; signature?: string };
+    if (!parsedOuter?.data || !parsedOuter?.signature) return false;
+    const sigValid = await verifyHmacSha256(parsedOuter.data, parsedOuter.signature, vaultSecret);
+    if (!sigValid) return false;
+    const payload = JSON.parse(parsedOuter.data) as { sid?: string; exp?: number };
+    if (!payload?.sid || typeof payload.exp !== 'number' || payload.exp <= Date.now()) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stealthNotFoundResponse(isApi = false): NextResponse {
+  const res = isApi
+    ? NextResponse.json({ error: 'Not Found' }, { status: 404 })
+    : new NextResponse('Not Found', { status: 404 });
+  res.headers.set('Cache-Control', 'no-store, private');
+  res.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  return res;
+}
 
 /**
  * Origin validation for strict API CORS compliance [Action 6]
@@ -105,7 +227,7 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const origin = request.headers.get('origin');
 
-  // [CVE-2025-29927 Defense-in-Depth]: Block external requests attempting to spoof x-middleware-subrequest
+  // [CVE-2025-29927 Defense-in-Depth]: Block external requests attempting to spoof x-middleware-subrequest or x-sa-internal-gate
   if (request.headers.has('x-middleware-subrequest')) {
     return NextResponse.json(
       { error: 'Requête interdite (en-tête interne réservé)', code: 'FORBIDDEN_SUBREQUEST_HEADER' },
@@ -121,7 +243,7 @@ export async function middleware(request: NextRequest) {
         headers: {
           'Access-Control-Allow-Origin': origin,
           'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PATCH, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With',
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Requested-With, X-SA-Gate',
           'Access-Control-Allow-Credentials': 'true',
           'Access-Control-Max-Age': '86400',
           'Vary': 'Origin',
@@ -145,6 +267,66 @@ export async function middleware(request: NextRequest) {
     /\.(svg|png|jpg|jpeg|gif|webp|ico|css|js|woff|woff2|ttf)$/.test(pathname)
   ) {
     return NextResponse.next();
+  }
+
+  // 1b. Zero-Trust Super-Admin Vault Stealth Routing & Isolation
+  if (pathname === '/sa-vault-portal' || pathname.startsWith('/sa-vault-portal/')) {
+    return stealthNotFoundResponse(false);
+  }
+  if (pathname === '/api/admin' || pathname.startsWith('/api/admin/')) {
+    return stealthNotFoundResponse(true);
+  }
+
+  const vaultSlug = getEdgeVaultSlug();
+  const clientIp = getEdgeClientIp(request);
+
+  if (pathname.startsWith('/api/sa-vault/')) {
+    if (!vaultSlug || !isEdgeIpAllowedForVault(clientIp)) {
+      return stealthNotFoundResponse(true);
+    }
+    const vaultSecret = await getEdgeVaultSecret();
+    const headerGate = (request.headers.get(VAULT_CLIENT_GATE_HEADER) || '').trim();
+    const hasValidGateHeader = Boolean(headerGate) && constantTimeStringEqual(headerGate, vaultSlug);
+    const hasValidVaultCookie = await verifyEdgeVaultCookie(
+      request.cookies.get(VAULT_COOKIE_NAME)?.value,
+      vaultSecret
+    );
+    if (!hasValidGateHeader && !hasValidVaultCookie) {
+      return stealthNotFoundResponse(true);
+    }
+    const apiHeaders = new Headers(request.headers);
+    apiHeaders.delete(VAULT_INTERNAL_GATE_HEADER);
+    const apiRes = NextResponse.next({ request: { headers: apiHeaders } });
+    apiRes.headers.set('Cache-Control', 'no-store, private, max-age=0');
+    apiRes.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    apiRes.headers.set('Referrer-Policy', 'no-referrer');
+    apiRes.headers.set('X-Frame-Options', 'DENY');
+    return applyCorsHeaders(apiRes, origin);
+  }
+
+  if (vaultSlug && (pathname === `/${vaultSlug}` || pathname.startsWith(`/${vaultSlug}/`))) {
+    if (!isEdgeIpAllowedForVault(clientIp)) {
+      return stealthNotFoundResponse(false);
+    }
+    const vaultSecret = await getEdgeVaultSecret();
+    if (!vaultSecret) {
+      return stealthNotFoundResponse(false);
+    }
+    const ts = String(Date.now());
+    const sig = await signEdgeHmacHex(`internal-gate:${vaultSlug}:${ts}`, vaultSecret);
+    const rewriteHeaders = new Headers(request.headers);
+    rewriteHeaders.set(VAULT_INTERNAL_GATE_HEADER, `${ts}.${sig}`);
+
+    const subPath = pathname.slice(vaultSlug.length + 1);
+    const rewriteUrl = request.nextUrl.clone();
+    rewriteUrl.pathname = subPath ? `/sa-vault-portal${subPath}` : '/sa-vault-portal';
+
+    const vaultRes = NextResponse.rewrite(rewriteUrl, { request: { headers: rewriteHeaders } });
+    vaultRes.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    vaultRes.headers.set('Cache-Control', 'no-store, private, max-age=0');
+    vaultRes.headers.set('Referrer-Policy', 'no-referrer');
+    vaultRes.headers.set('X-Frame-Options', 'DENY');
+    return vaultRes;
   }
 
   // 2. Cryptographic session verification
@@ -283,7 +465,9 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  const res = NextResponse.next();
+  const cleanHeaders = new Headers(request.headers);
+  cleanHeaders.delete(VAULT_INTERNAL_GATE_HEADER);
+  const res = NextResponse.next({ request: { headers: cleanHeaders } });
   if (maintenance.enabled && sessionRole === 'super_admin') {
     res.headers.set('X-Pulse-Maintenance', 'active');
   }

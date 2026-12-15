@@ -19,7 +19,7 @@ const inviteSchema = z
   .object({
     fullName: z.string().trim().min(2, 'Nom requis (min. 2 caractères)').max(100),
     email: z.string().email('Email valide requis').max(255),
-    role: z.enum(['super_admin', 'admin', 'manager', 'editor', 'client']).default('editor'),
+    role: z.enum(['admin', 'manager', 'editor', 'client']).default('editor'),
     workspaceId: z.string().optional(),
     workspace_id: z.string().optional(),
   })
@@ -28,7 +28,7 @@ const inviteSchema = z
 const updateRoleSchema = z
   .object({
     userId: z.string().uuid('User ID UUID valide requis'),
-    role: z.enum(['super_admin', 'admin', 'manager', 'editor', 'client']).optional(),
+    role: z.enum(['admin', 'manager', 'editor', 'client']).optional(),
     fullName: z.string().trim().min(2, 'Nom requis (min. 2 caractères)').max(100).optional(),
     workspaceId: z.string().optional(),
     workspace_id: z.string().optional(),
@@ -207,10 +207,7 @@ export async function POST(req: NextRequest) {
       currentUserRole: user.role,
     });
 
-    // Non-super_admin cannot grant super_admin role; non-paid Trial owner cannot grant admin role
-    if (role === 'super_admin' && user.role !== 'super_admin') {
-      throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut attribuer le rôle Super Admin', 403);
-    }
+    // Never allow assigning super_admin through workspace team endpoints
     if (role === 'admin' && user.role !== 'super_admin' && user.role !== 'admin') {
       throw new ApiError(403, 'FORBIDDEN', 'Le rôle Admin PME nécessite un abonnement actif.');
     }
@@ -298,6 +295,9 @@ export async function POST(req: NextRequest) {
       }
       targetUserId = newUser.id;
     } else {
+      if (existingUser?.role === 'super_admin') {
+        throw new ApiError(403, 'FORBIDDEN', 'Impossible de modifier le compte propriétaire Super-Admin via la gestion d’équipe.');
+      }
       // Update existing profile's role & workspace if needed
       await supabase
         .from('user_profiles')
@@ -396,11 +396,18 @@ export async function PATCH(req: NextRequest) {
       currentUserRole: user.role,
     });
 
-    if (role === 'super_admin' && user.role !== 'super_admin') {
-      throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut nommer un autre Super Admin', 403);
-    }
     if (role === 'admin' && user.role !== 'super_admin' && user.role !== 'admin') {
       throw new ApiError(403, 'FORBIDDEN', 'Le rôle Admin PME nécessite un abonnement actif.');
+    }
+
+    const { data: targetProfile } = await supabase
+      .from('user_profiles')
+      .select('role')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (targetProfile?.role === 'super_admin') {
+      throw new ApiError(403, 'FORBIDDEN', 'Impossible de modifier le rôle du Super-Admin depuis l’outil SaaS.');
     }
 
     let updatedMember: Record<string, unknown> | null = null;
@@ -486,8 +493,8 @@ export async function DELETE(req: NextRequest) {
       .eq('id', targetUserId)
       .maybeSingle();
 
-    if (targetProfile?.role === 'super_admin' && user.role !== 'super_admin') {
-      throw new ApiError('FORBIDDEN', 'Seul un Super Admin peut retirer un Super Admin', 403);
+    if (targetProfile?.role === 'super_admin') {
+      throw new ApiError('FORBIDDEN', 'Impossible de retirer le compte propriétaire Super-Admin.', 403);
     }
 
     const { error } = await supabase

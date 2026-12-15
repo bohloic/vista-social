@@ -9,7 +9,7 @@
  * 5. Immediate cache purge of all previous versions on activate.
  */
 
-const STATIC_CACHE_NAME = 'pulsesocial-v5.1-prod';
+const STATIC_CACHE_NAME = 'pulsesocial-v5.2-prod';
 const OFFLINE_URL = '/offline.html';
 
 // Only immutable offline fallback assets are pre-cached. NEVER pre-cache '/' or HTML pages!
@@ -91,7 +91,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          // Return fresh network response directly; NEVER cache HTML pages with user session
+          // Return fresh network response directly; NEVER cache HTML pages with user session or noindex vault pages
           return response;
         })
         .catch(() => caches.match(OFFLINE_URL))

@@ -49,8 +49,36 @@ export type RequireUserResult = {
 export async function requireUser(req: NextRequest): Promise<RequireUserResult> {
   const adminSupabase = getAdminSupabase();
 
-  function buildUserResult(userData: AuthenticatedUser): RequireUserResult {
+  async function buildUserResult(userData: AuthenticatedUser): Promise<RequireUserResult> {
     const wsId = userData.workspace_id || userData.workspaceId;
+    const reqPath = req.nextUrl?.pathname || '';
+    const isExemptAuthPath =
+      reqPath === '/api/auth/logout' ||
+      reqPath === '/api/auth/me';
+
+    if (adminSupabase && wsId && !isExemptAuthPath && userData.role !== 'super_admin') {
+      try {
+        const { data: wsStatus } = await adminSupabase
+          .from('workspaces')
+          .select('is_suspended, suspended_reason')
+          .eq('id', wsId)
+          .maybeSingle();
+
+        if (wsStatus?.is_suspended) {
+          throw new ApiError(
+            403,
+            'WORKSPACE_SUSPENDED',
+            wsStatus.suspended_reason
+              ? `Workspace suspendu : ${wsStatus.suspended_reason}`
+              : 'Ce workspace est actuellement suspendu par l’administrateur de la plateforme.'
+          );
+        }
+      } catch (err) {
+        if (err instanceof ApiError) throw err;
+        // Graceful fallback if is_suspended column is not yet migrated
+      }
+    }
+
     const userCopy: AuthenticatedUser = {
       ...userData,
       workspaceId: wsId,
@@ -91,7 +119,7 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
         }
       }
 
-      return buildUserResult({
+      return await buildUserResult({
         id: userId,
         email: verified.email,
         role,
@@ -131,7 +159,7 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
         }
       }
 
-      return buildUserResult({
+      return await buildUserResult({
         id: userId,
         email: verified.email,
         role,
@@ -164,7 +192,7 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
           // ignore
         }
 
-        return buildUserResult({
+        return await buildUserResult({
           id: authData.user.id,
           email: authData.user.email || '',
           role,
@@ -201,7 +229,7 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
                 .eq('id', authData.user.id)
                 .maybeSingle();
 
-              return buildUserResult({
+              return await buildUserResult({
                 id: authData.user.id,
                 email: authData.user.email || '',
                 role: (profile?.role as WorkspaceRole) || 'client',
@@ -269,7 +297,7 @@ export async function requireWorkspaceRole(
     throw new ApiError(403, 'WORKSPACE_ACCESS_DENIED', 'Accès au workspace refusé');
   }
 
-  // 1. Check workspace_members table and user_profiles table
+  // 1. Check workspace_members table, user_profiles table, and workspace suspension status
   const [{ data: membership, error: memberErr }, { data: profile }] = await Promise.all([
     supabase
       .from('workspace_members')
@@ -283,6 +311,25 @@ export async function requireWorkspaceRole(
       .eq('id', userId)
       .maybeSingle(),
   ]);
+
+  try {
+    const { data: wsSuspension } = await supabase
+      .from('workspaces')
+      .select('is_suspended, suspended_reason')
+      .eq('id', workspaceId)
+      .maybeSingle();
+    if (wsSuspension?.is_suspended && profile?.role !== 'super_admin') {
+      throw new ApiError(
+        403,
+        'WORKSPACE_SUSPENDED',
+        wsSuspension.suspended_reason
+          ? `Workspace suspendu : ${wsSuspension.suspended_reason}`
+          : 'Ce workspace est actuellement suspendu par l’administrateur de la plateforme.'
+      );
+    }
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+  }
 
   if (profile?.role === 'super_admin') {
     return 'super_admin';

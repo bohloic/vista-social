@@ -136,7 +136,7 @@ async function callGeminiDirect(payload: Record<string, unknown>): Promise<{
   return { text: null, status: lastStatus, error: lastError };
 }
 
-async function callGeminiAPI(payload: Record<string, unknown>): Promise<string | null> {
+export async function callGeminiAPI(payload: Record<string, unknown>): Promise<string | null> {
   const direct = await callGeminiDirect(payload);
   if (direct.text) return direct.text;
 

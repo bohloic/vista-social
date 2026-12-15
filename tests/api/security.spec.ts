@@ -330,8 +330,8 @@ test('17. [SW-01] Service Worker sw.js never caches /api/*, RSC or requests with
   assert.ok(swContent.includes("STATIC_CACHE_NAME"), 'SW must have static cache');
   assert.ok(swContent.includes("OFFLINE_URL"), 'SW must provide offline fallback');
   assert.ok(
-    swContent.includes("pulsesocial-v5.1-prod"),
-    'SW must have updated v5.1 production cache name'
+    swContent.includes("pulsesocial-v5.2-prod"),
+    'SW must have updated v5.2 production cache name'
   );
   assert.ok(
     swContent.includes('Promise.allSettled'),
@@ -388,7 +388,7 @@ test('20. [RBAC-5-ROLES] permissions.ts enforces strict route and capability mat
   // super_admin and admin have full route access
   assert.equal(canAccessRoute('super_admin', '/billing'), true);
   assert.equal(canAccessRoute('admin', '/billing'), true);
-  assert.equal(getRoleCapabilities('super_admin').canPromoteSuperAdmin, true);
+  assert.equal(getRoleCapabilities('super_admin').canPromoteSuperAdmin, false);
   assert.equal(getRoleCapabilities('admin').canPromoteSuperAdmin, false);
 
   // manager can view /billing read-only, cannot manage team or manual tokens
@@ -684,10 +684,10 @@ test('33. [RESEND-TRANSACTIONAL-EMAILS] Resend client enforces Idempotency-Key, 
   assert.ok(envExample.includes('RESEND_API_KEY=') && envExample.includes('EMAIL_FROM='), '.env.example must document RESEND_API_KEY and EMAIL_FROM');
 });
 
-test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admin overview enforces role, Pulse Pages supports DELETE, Voice panel monitors audio & Google direct callback validates CSRF', async () => {
+test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admin Vault overview enforces vault session, Pulse Pages supports DELETE, Voice panel monitors audio & Google direct callback validates CSRF', async () => {
   const fs = await import('node:fs');
   const teamRoute = fs.readFileSync('src/app/api/team/members/route.ts', 'utf-8');
-  const adminOverviewRoute = fs.readFileSync('src/app/api/admin/overview/route.ts', 'utf-8');
+  const vaultOverviewRoute = fs.readFileSync('src/app/api/sa-vault/overview/route.ts', 'utf-8');
   const pulsePagesRoute = fs.readFileSync('src/app/api/pulse-pages/route.ts', 'utf-8');
   const googleCbRoute = fs.readFileSync('src/app/api/auth/google/callback/route.ts', 'utf-8');
   const copilotPanel = fs.readFileSync('src/components/PulseAICopilotPanel.tsx', 'utf-8');
@@ -695,12 +695,12 @@ test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admi
   // 1. Team DELETE detaches user_profiles.workspace_id so removed members do not reappear
   assert.ok(teamRoute.includes('workspace_id: null') && teamRoute.includes('fullName'), 'Team API must support fullName PATCH and workspace_id detachment on DELETE');
 
-  // 2. Super-Admin overview strict BFLA guard + zero credential leakage
-  assert.ok(adminOverviewRoute.includes("user.role !== 'super_admin'") && adminOverviewRoute.includes('403'), 'Admin overview API must block non-super_admin with 403');
+  // 2. Super-Admin Vault overview strict Zero-Trust guard + zero credential leakage
+  assert.ok(vaultOverviewRoute.includes('requireVaultSession(req)'), 'Vault overview API must enforce requireVaultSession');
   assert.ok(
-    adminOverviewRoute.includes(".select('id, full_name, email, role, workspace_id, is_lifetime_free, created_at')") &&
-    !adminOverviewRoute.includes(".select('*')"),
-    'Admin overview API must strictly allowlist non-sensitive profile columns'
+    vaultOverviewRoute.includes(".select('id, full_name, email, role, workspace_id, is_lifetime_free, created_at')") &&
+    !vaultOverviewRoute.includes(".select('*')"),
+    'Vault overview API must strictly allowlist non-sensitive profile columns'
   );
 
   // 3. Pulse Pages DELETE handler with workspace scoping
@@ -719,12 +719,12 @@ test('34. [CRUD-SUPERADMIN-VOICE-OAUTH] Team delete detaches profile, Super-Admi
   );
 });
 
-test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free plan + client role (admin ONLY on paid SasPay), Dialogue Vocal replaces Tester micro, Super-Admin supports DELETE & Dashboard uses live DB stats', async () => {
+test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free plan + client role (admin ONLY on paid SasPay), Dialogue Vocal replaces Tester micro, Vault supports DELETE & Dashboard uses live DB stats', async () => {
   const fs = await import('node:fs');
   const verifyEmailSrc = fs.readFileSync('src/app/api/auth/verify-email/route.ts', 'utf-8');
   const oauthUserSrc = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
   const plansSrc = fs.readFileSync('src/lib/plans.ts', 'utf-8');
-  const adminOverviewSrc = fs.readFileSync('src/app/api/admin/overview/route.ts', 'utf-8');
+  const vaultOverviewSrc = fs.readFileSync('src/app/api/sa-vault/overview/route.ts', 'utf-8');
   const authMeSrc = fs.readFileSync('src/app/api/auth/me/route.ts', 'utf-8');
   const copilotPanelSrc = fs.readFileSync('src/components/PulseAICopilotPanel.tsx', 'utf-8');
   const copilotRouteSrc = fs.readFileSync('src/app/api/ai/copilot/route.ts', 'utf-8');
@@ -742,8 +742,8 @@ test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free 
   );
   assert.ok(plansSrc.includes(".eq('role', 'client')") && plansSrc.includes("role: 'admin'"), 'Paid subscription must auto-promote client to admin');
 
-  // 2. Super-Admin DELETE endpoint & no cross-tenant auto-attach in /api/auth/me
-  assert.ok(adminOverviewSrc.includes('export async function DELETE') && adminOverviewSrc.includes('deletedWorkspaceId'), 'Admin overview API must allow Super-Admin to delete workspaces & user accounts');
+  // 2. Super-Admin Vault DELETE endpoint (with Step-Up) & no cross-tenant auto-attach in /api/auth/me
+  assert.ok(vaultOverviewSrc.includes('export async function DELETE') && vaultOverviewSrc.includes('deletedWorkspaceId') && vaultOverviewSrc.includes('requireStepUp: true'), 'Vault overview API must allow Super-Admin with Step-Up to delete workspaces & user accounts');
   assert.equal(authMeSrc.includes("from('workspaces').select('id, name, slug, plan').limit(1)"), false, '/api/auth/me must never auto-attach detached users to arbitrary workspaces');
 
   // 3. Voice Dialogue replaces Tester micro
@@ -756,12 +756,12 @@ test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free 
   assert.equal(settingsSrc.includes('bg-slate-900/60 border border-slate-800 gap-3'), false, 'Team member cards must use high-contrast light cards');
 });
 
-test('36. [SUPERADMIN-MAINTENANCE-QR-PROFILE-SIDEBAR-INBOX] Real ISO QR, Maintenance gate, Full Super-Admin PATCH, Editable Profile, Composio Enrichment & Collapsible Sidebar without Header', async () => {
+test('36. [SUPERADMIN-MAINTENANCE-QR-PROFILE-SIDEBAR-INBOX] Real ISO QR, Maintenance gate, Full Vault PATCH, Editable Profile, Composio Enrichment & Collapsible Sidebar without Header', async () => {
   const fs = await import('node:fs');
   const totpSrc = fs.readFileSync('src/lib/totp.ts', 'utf-8');
-  const adminMaintSrc = fs.readFileSync('src/app/api/admin/maintenance/route.ts', 'utf-8');
+  const vaultMaintSrc = fs.readFileSync('src/app/api/sa-vault/maintenance/route.ts', 'utf-8');
   const middlewareSrc = fs.readFileSync('src/middleware.ts', 'utf-8');
-  const adminOverviewSrc = fs.readFileSync('src/app/api/admin/overview/route.ts', 'utf-8');
+  const vaultOverviewSrc = fs.readFileSync('src/app/api/sa-vault/overview/route.ts', 'utf-8');
   const profileSrc = fs.readFileSync('src/app/api/auth/profile/route.ts', 'utf-8');
   const composioSrc = fs.readFileSync('src/lib/composio.ts', 'utf-8');
   const sidebarSrc = fs.readFileSync('src/components/Sidebar.tsx', 'utf-8');
@@ -772,14 +772,14 @@ test('36. [SUPERADMIN-MAINTENANCE-QR-PROFILE-SIDEBAR-INBOX] Real ISO QR, Mainten
   assert.ok(totpSrc.includes('QRCode.create') && totpSrc.includes('crispEdges'), 'totp.ts must generate real ISO/IEC 18004 QR modules via qrcode');
   assert.ok(settingsSrc.includes('settings-mfa-copy-secret'), 'Settings MFA panel must provide Copy Secret button');
 
-  // 2. Site maintenance enforcement & Super-Admin PATCH supervision
-  assert.ok(adminMaintSrc.includes("user.role !== 'super_admin'") && adminMaintSrc.includes('.strict()'), 'Maintenance admin route must enforce super_admin and strict Zod');
+  // 2. Site maintenance enforcement & Super-Admin Vault PATCH supervision
+  assert.ok(vaultMaintSrc.includes('requireVaultSession(req, { requireStepUp: true })') && vaultMaintSrc.includes('.strict()'), 'Maintenance vault route must enforce requireVaultSession with Step-Up and strict Zod');
   assert.ok(middlewareSrc.includes('getMaintenanceStatus') && middlewareSrc.includes("'/maintenance'"), 'Middleware must enforce global site maintenance mode');
   assert.ok(
-    adminOverviewSrc.includes('export async function PATCH') &&
-      adminOverviewSrc.includes('update_workspace_plan') &&
-      adminOverviewSrc.includes(".select('id, workspace_id, platform, account_name, username, status, is_connected, followers_count, updated_at')"),
-    'Admin overview PATCH must manage plans and strictly allowlist non-sensitive social account columns'
+    vaultOverviewSrc.includes('export async function PATCH') &&
+      vaultOverviewSrc.includes('update_workspace_plan') &&
+      vaultOverviewSrc.includes(".select('id, workspace_id, platform, account_name, username, status, is_connected, followers_count, updated_at')"),
+    'Vault overview PATCH must manage plans and strictly allowlist non-sensitive social account columns'
   );
 
   // 3. Complete profile API & Composio real enrichment
@@ -861,7 +861,7 @@ test('38. [TRIAL-7D-STRICT-ENTITLEMENTS-TELEMETRY] Dynamic Sidebar badge, 402 AP
   const fs = await import('node:fs');
   const sidebarSrc = fs.readFileSync('src/components/Sidebar.tsx', 'utf-8');
   const workspacesSrc = fs.readFileSync('src/app/api/workspaces/route.ts', 'utf-8');
-  const telemetryRouteSrc = fs.readFileSync('src/app/api/admin/telemetry/route.ts', 'utf-8');
+  const telemetryRouteSrc = fs.readFileSync('src/app/api/sa-vault/telemetry/route.ts', 'utf-8');
   const migrationSrc = fs.readFileSync('supabase/migrations/20261214_trials_entitlements_and_device_telemetry.sql', 'utf-8');
 
   // 1. Sidebar removes hardcoded PRO badge and uses dynamic sidebar-plan-badge
@@ -892,10 +892,10 @@ test('38. [TRIAL-7D-STRICT-ENTITLEMENTS-TELEMETRY] Dynamic Sidebar badge, 402 AP
     }
   }
 
-  // 4. Super-Admin-only telemetry API BFLA guard & SQL FORCE RLS
+  // 4. Super-Admin Vault telemetry API guard & SQL FORCE RLS
   assert.ok(
-    telemetryRouteSrc.includes("user.role !== 'super_admin'") && telemetryRouteSrc.includes('403'),
-    '/api/admin/telemetry must block non-super_admin callers with 403'
+    telemetryRouteSrc.includes('requireVaultSession(req)') && telemetryRouteSrc.includes('handleVaultError'),
+    '/api/sa-vault/telemetry must enforce Zero-Trust Vault session and stealth 404 error mapping'
   );
   assert.ok(
     migrationSrc.includes('ALTER TABLE public.user_device_telemetry FORCE ROW LEVEL SECURITY') &&
@@ -904,6 +904,49 @@ test('38. [TRIAL-7D-STRICT-ENTITLEMENTS-TELEMETRY] Dynamic Sidebar badge, 402 AP
       migrationSrc.includes('public.is_super_admin()'),
     'Telemetry, trial ledger, and audit logs must enforce FORCE ROW LEVEL SECURITY restricted to public.is_super_admin()'
   );
+});
+
+test('39. [ZERO-TRUST-SUPER-ADMIN-VAULT] Stealth 404 routing, legacy /api/admin removal, team super_admin elevation block & SQL vault FORCE RLS', async () => {
+  const fs = await import('node:fs');
+  const middlewareSrc = fs.readFileSync('src/middleware.ts', 'utf-8');
+  const vaultLayoutSrc = fs.readFileSync('src/app/sa-vault-portal/layout.tsx', 'utf-8');
+  const vaultPageSrc = fs.readFileSync('src/app/sa-vault-portal/page.tsx', 'utf-8');
+  const settingsSrc = fs.readFileSync('src/app/settings/page.tsx', 'utf-8');
+  const maintPageSrc = fs.readFileSync('src/app/maintenance/page.tsx', 'utf-8');
+  const teamRouteSrc = fs.readFileSync('src/app/api/team/members/route.ts', 'utf-8');
+  const vaultMigrationSrc = fs.readFileSync('supabase/migrations/20261215_super_admin_vault.sql', 'utf-8');
+
+  // 1. Legacy /api/admin/* removed and blocked at Edge
+  assert.equal(fs.existsSync('src/app/api/admin/overview/route.ts'), false, 'Legacy /api/admin/overview must be deleted');
+  assert.equal(fs.existsSync('src/app/api/admin/maintenance/route.ts'), false, 'Legacy /api/admin/maintenance must be deleted');
+  assert.equal(fs.existsSync('src/app/api/admin/telemetry/route.ts'), false, 'Legacy /api/admin/telemetry must be deleted');
+  assert.ok(middlewareSrc.includes("pathname.startsWith('/api/admin/')") && middlewareSrc.includes('stealthNotFoundResponse(true)'), 'Middleware must return 404 for /api/admin/*');
+  assert.ok(middlewareSrc.includes("pathname.startsWith('/sa-vault-portal/')") && middlewareSrc.includes('stealthNotFoundResponse(false)'), 'Middleware must return 404 for direct /sa-vault-portal access');
+
+  // 2. Vault server components verify internal HMAC gate and send notFound() otherwise
+  assert.ok(vaultLayoutSrc.includes('verifyInternalGateHeader') && vaultLayoutSrc.includes('notFound()'), 'sa-vault-portal layout must enforce verifyInternalGateHeader');
+  assert.ok(vaultPageSrc.includes('verifyInternalGateHeader') && vaultPageSrc.includes('notFound()'), 'sa-vault-portal page must enforce verifyInternalGateHeader');
+
+  // 3. SaaS settings & maintenance pages stripped of Super-Admin controls & public links
+  assert.equal(/\/api\/admin\/|tab-supervision|adminOverview/.test(settingsSrc), false, 'SaaS /settings must contain zero Super-Admin supervision UI');
+  assert.equal(maintPageSrc.includes('Accès Super-Admin'), false, 'Public /maintenance page must not expose Super-Admin link');
+
+  // 4. Team route blocks super_admin role completely
+  assert.equal(teamRouteSrc.includes("z.enum(['super_admin'"), false, '/api/team/members must forbid super_admin in invite/update schemas');
+
+  // 5. All 5 vault SQL tables enforce FORCE ROW LEVEL SECURITY
+  for (const tbl of [
+    'super_admin_vault_config',
+    'super_admin_webauthn_credentials',
+    'super_admin_sessions',
+    'super_admin_trusted_devices',
+    'super_admin_challenges',
+  ]) {
+    assert.ok(
+      vaultMigrationSrc.includes(`ALTER TABLE public.${tbl} FORCE ROW LEVEL SECURITY`),
+      `${tbl} must enforce FORCE ROW LEVEL SECURITY`
+    );
+  }
 });
 
 

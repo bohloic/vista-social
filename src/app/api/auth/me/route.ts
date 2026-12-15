@@ -139,6 +139,21 @@ export async function GET(req: NextRequest) {
 
         const wsObj = Array.isArray(workspace) ? workspace[0] : workspace;
         const workspacePlan = entitlements.effectivePlan;
+        let workspaceSuspended = false;
+        let suspendedReason = '';
+        if (wsId && liveRole !== 'super_admin') {
+          try {
+            const { data: wsSusp } = await supabase
+              .from('workspaces')
+              .select('is_suspended, suspended_reason')
+              .eq('id', wsId)
+              .maybeSingle();
+            workspaceSuspended = Boolean(wsSusp?.is_suspended);
+            suspendedReason = wsSusp?.suspended_reason || '';
+          } catch {
+            // column not yet migrated
+          }
+        }
 
         const res = NextResponse.json({
           authenticated: true,
@@ -149,6 +164,8 @@ export async function GET(req: NextRequest) {
             avatarUrl: profile.avatar_url || '',
             role: liveRole,
             isLifetimeFree: liveLifetimeFree,
+            workspaceSuspended,
+            suspendedReason,
             workspace: wsObj
               ? { ...wsObj, plan: workspacePlan }
               : { id: wsId, name: 'Pulse Social Studio', plan: workspacePlan },

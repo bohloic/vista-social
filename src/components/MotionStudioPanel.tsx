@@ -65,7 +65,7 @@ export function MotionStudioPanel({
   >('vibrant');
   const [motionPreset, setMotionPreset] = useState<MotionPresetId>('kinetic_typography');
   const [imageMotion, setImageMotion] = useState<ImageMotionId>('ken_burns_zoom');
-  const [durationSec, setDurationSec] = useState<number>(5);
+  const [durationSec, setDurationSec] = useState<number>(12);
 
   const [blueprint, setBlueprint] = useState<MotionBlueprint | null>(null);
   const [bgImageEl, setBgImageEl] = useState<HTMLImageElement | null>(null);
@@ -527,9 +527,13 @@ export function MotionStudioPanel({
               }}
               className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-white/10 bg-slate-900 text-slate-100"
             >
-              <option value={4}>4 secondes (Punchy)</option>
-              <option value={5}>5 secondes (Standard)</option>
-              <option value={8}>8 secondes (Storytelling)</option>
+              <option value={5}>5 secondes (Teaser)</option>
+              <option value={8}>8 secondes (Story)</option>
+              <option value={12}>12 secondes (Reel court)</option>
+              <option value={15}>15 secondes (Standard Reel/TikTok)</option>
+              <option value={20}>20 secondes (Pub Social)</option>
+              <option value={25}>25 secondes (Storytelling)</option>
+              <option value={30}>30 secondes (Spot Complet)</option>
             </select>
           </div>
 

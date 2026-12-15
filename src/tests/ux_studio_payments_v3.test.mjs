@@ -22,6 +22,12 @@ import {
   IMAGE_MOTION_LABELS,
   validateCloudflareAccountId,
 } from '../lib/motion-studio.ts';
+import {
+  buildDeterministicFlowStoryboard,
+  computeFlowScenePlan,
+  validateAllowedVideoProxyUrl,
+  validateProviderStatusUrl,
+} from '../lib/flow-video-studio.ts';
 import { getLocalFlyerFallback } from '../lib/flyer-studio.ts';
 import { PLAN_CATALOG } from '../lib/plans.ts';
 import { createWorkspaceSchema, switchWorkspaceSchema } from '../lib/workspace-validation.ts';
@@ -272,4 +278,79 @@ test('7. Composio deduplication prevents UUID churn & reconcilePostTargets heals
   assert.deepEqual(legacyHealed.targetAccounts, ['a381072b-a6b3-4997-bdae-9000d852119a']);
   assert.deepEqual(legacyHealed.targetPlatforms, ['linkedin']);
   assert.equal(legacyHealed.resolvedSnapshots[0].account_name, 'Emmanuel Kouassi');
+});
+
+test('8. Flow Studio IA (12s-30s), HuggingFace 410 fix, anti-SSRF video proxy/poll & API security guards', () => {
+  // 1) HuggingFace FLUX 410 endpoint retired & replaced with live fal-ai/wavespeed routers + 30s duration
+  const mediaRouteSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/app/api/ai/generate-media/route.ts'),
+    'utf8'
+  );
+  assert.equal(
+    mediaRouteSrc.includes('router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell'),
+    false,
+    'Deprecated 410 endpoint must not remain in generate-media/route.ts'
+  );
+  assert.ok(mediaRouteSrc.includes('router.huggingface.co/fal-ai/fal-ai/flux/schnell'));
+  assert.ok(mediaRouteSrc.includes('.max(30)'));
+
+  // 2) Flow scene plan splits 12s..30s cleanly into 3-6 balanced shots
+  for (const dur of [12, 15, 20, 25, 30]) {
+    const plan = computeFlowScenePlan(dur);
+    assert.ok(plan.length >= 3 && plan.length <= 6);
+    assert.equal(
+      plan.reduce((a, b) => a + b, 0),
+      dur,
+      `Sum of scene durations must equal ${dur}s`
+    );
+  }
+  assert.equal(computeFlowScenePlan(4).reduce((a, b) => a + b, 0), 12);
+  assert.equal(computeFlowScenePlan(90).reduce((a, b) => a + b, 0), 30);
+
+  // 3) Deterministic storyboard builder produces coherent multi-scene action prompts
+  const sb = buildDeterministicFlowStoryboard(
+    'Un entrepreneur marche dans son bureau et présente une montre connectée',
+    20,
+    '9:16',
+    'cinematic',
+    'data:image/jpeg;base64,/9j/4AAQ'
+  );
+  assert.equal(sb.scenes.length, 4);
+  assert.equal(sb.totalDurationSec, 20);
+  assert.equal(sb.scenes[0].startImageUrl, 'data:image/jpeg;base64,/9j/4AAQ');
+  assert.ok(sb.characterBible.length > 10);
+
+  // 4) Strict anti-SSRF allowlist on video proxy & polling URLs
+  assert.equal(validateAllowedVideoProxyUrl('https://v3b.fal.media/files/b/video.mp4').valid, true);
+  assert.equal(validateAllowedVideoProxyUrl('https://replicate.delivery/pbxt/abc/out.mp4').valid, true);
+  assert.equal(
+    validateAllowedVideoProxyUrl('https://generativelanguage.googleapis.com/download/v1beta/files/x?alt=media').valid,
+    true
+  );
+  assert.equal(validateAllowedVideoProxyUrl('http://v3b.fal.media/files/b/video.mp4').valid, false);
+  assert.equal(validateAllowedVideoProxyUrl('https://127.0.0.1/video.mp4').valid, false);
+  assert.equal(validateAllowedVideoProxyUrl('https://169.254.169.254/latest/meta-data').valid, false);
+  assert.equal(validateAllowedVideoProxyUrl('https://evil.example.com/payload.mp4').valid, false);
+
+  assert.equal(validateProviderStatusUrl('fal', 'https://queue.fal.run/requests/req_123/status').valid, true);
+  assert.equal(validateProviderStatusUrl('fal', 'https://evil.com/status').valid, false);
+  assert.equal(validateProviderStatusUrl('replicate', 'https://api.replicate.com/v1/predictions/abc123').valid, true);
+  assert.equal(validateProviderStatusUrl('replicate', 'https://api.replicate.com/v1/models/x').valid, false);
+  assert.equal(validateProviderStatusUrl('veo', 'models/veo-2.0-generate-001/operations/op_123').valid, true);
+  assert.equal(validateProviderStatusUrl('veo', '../../etc/passwd').valid, false);
+
+  // 5) API routes enforce requireUser, checkRateLimit & strict Zod schemas
+  const sbRouteSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/app/api/ai/video-storyboard/route.ts'),
+    'utf8'
+  );
+  const vidRouteSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/app/api/ai/generate-video/route.ts'),
+    'utf8'
+  );
+  for (const src of [sbRouteSrc, vidRouteSrc]) {
+    assert.ok(src.includes('requireUser('));
+    assert.ok(src.includes('checkRateLimit('));
+    assert.ok(src.includes('.strict()'));
+  }
 });
