@@ -210,21 +210,24 @@ export async function sendPasswordResetEmail(params: {
   fullName?: string;
   resetCode: string;
   origin: string;
+  resetUrl?: string;
   idempotencyKey?: string;
 }): Promise<SendResendEmailResult> {
   const cleanCode = params.resetCode.trim();
   const safeCode = escapeHtml(cleanCode);
   const safeGreeting = params.fullName ? `Bonjour ${escapeHtml(params.fullName)},` : 'Bonjour,';
-  const resetUrl = `${params.origin.replace(/\/$/, '')}/login?reset=1`;
+  const resetUrl =
+    params.resetUrl ||
+    `${params.origin.replace(/\/$/, '')}/login?reset=1&email=${encodeURIComponent(params.to)}`;
   const safeResetUrl = escapeHtml(resetUrl);
 
   const html = wrapPulseEmailHtml(
     'Réinitialisation de mot de passe',
     `<p style="margin:0 0 12px;">${safeGreeting}</p>
-     <p style="margin:0 0 12px;">Vous avez demandé à réinitialiser votre mot de passe PulseSocial. Saisissez le code à 6 chiffres ci-dessous sur l'écran de connexion :</p>
+     <p style="margin:0 0 12px;">Vous avez demandé à réinitialiser votre mot de passe PulseSocial. Cliquez sur le bouton ci-dessous puis saisissez ce code à 6 chiffres pour vérifier votre identité avant de choisir un nouveau mot de passe :</p>
      <div style="margin:20px 0;padding:16px;border-radius:12px;background:#f1f5f9;text-align:center;font-size:30px;font-weight:800;letter-spacing:8px;font-family:monospace;color:#0f172a;">${safeCode}</div>
      <p style="margin:0 0 16px;">
-       <a href="${safeResetUrl}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#4f46e5;color:#ffffff;font-weight:600;text-decoration:none;">Choisir un nouveau mot de passe</a>
+       <a href="${safeResetUrl}" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#4f46e5;color:#ffffff;font-weight:600;text-decoration:none;">Vérifier mon code &amp; réinitialiser</a>
      </p>
      <p style="margin:0;font-size:12px;color:#64748b;">Ce code expire dans 10 minutes. Si vous n'avez pas demandé ce changement, ignorez cet e-mail.</p>`
   );

@@ -11,18 +11,67 @@ export const dynamic = 'force-dynamic';
 
 const requestResetSchema = z
   .object({
-    action: z.enum(['request', 'confirm']),
+    action: z.enum(['request', 'verify', 'confirm']),
     email: z.string().email('Format email invalide').max(255),
-    token: z.string().min(4).max(256).optional(),
+    token: z.string().trim().min(4).max(32).optional(),
+    challengeToken: z.string().min(10).max(2048).optional(),
     newPassword: z.string().min(8, 'Le mot de passe doit comporter au moins 8 caractères').max(128).optional(),
   })
   .strict();
 
+function verifyResetChallenge(
+  req: NextRequest,
+  cleanEmail: string,
+  token?: string,
+  fallbackChallengeToken?: string
+):
+  | { ok: true; challenge: Record<string, any>; rawToken: string }
+  | { ok: false; status: number; error: string } {
+  const cleanToken = (token || '').trim();
+  if (!cleanToken) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Code de vérification à 6 chiffres requis.',
+    };
+  }
+
+  const cookieToken = req.cookies.get('pulsesocial_reset_challenge')?.value;
+  const rawToken = cookieToken || fallbackChallengeToken || '';
+  const challenge = rawToken ? verifySignedSession(rawToken) : null;
+
+  if (
+    !challenge ||
+    challenge.purpose !== 'password_reset' ||
+    challenge.email !== cleanEmail ||
+    typeof challenge.codeHash !== 'string'
+  ) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Session de réinitialisation invalide ou expirée. Veuillez demander un nouveau code.',
+    };
+  }
+
+  const providedHash = crypto.createHash('sha256').update(`${cleanEmail}:${cleanToken}`).digest('hex');
+  const expectedBuf = Buffer.from(challenge.codeHash, 'hex');
+  const actualBuf = Buffer.from(providedHash, 'hex');
+
+  if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Code de vérification invalide. Vérifiez les 6 chiffres reçus par e-mail.',
+    };
+  }
+
+  return { ok: true, challenge, rawToken };
+}
+
 export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req);
-    // Rate limit reset requests: 5 requests / min per IP
-    const rateLimit = checkRateLimit(`auth_reset:${ip}`, { maxTokens: 5, refillRate: 1 });
+    const rateLimit = checkRateLimit(`auth_reset:${ip}`, { maxTokens: 10, refillRate: 1 });
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Trop de requêtes. Veuillez patienter.', retryAfter: rateLimit.retryAfter },
@@ -40,7 +89,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { action, email, token, newPassword } = parsed.data;
+    const { action, email, token, challengeToken, newPassword } = parsed.data;
     const cleanEmail = email.toLowerCase().trim();
     const supabase = getAdminSupabase();
 
@@ -51,7 +100,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Step 1: Request Password Reset
+    // Step 1: Request Password Reset (sends 6-digit OTP code + link to Step 2)
     if (action === 'request') {
       const { data: user } = await supabase
         .from('user_profiles')
@@ -60,48 +109,49 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (!user) {
-        // Return generic success message to prevent user enumeration
         return NextResponse.json({
           success: true,
-          message: `Si un compte correspond à ${cleanEmail}, un code de vérification a été envoyé par e-mail.`,
+          message: `Si un compte correspond à ${cleanEmail}, un code de vérification à 6 chiffres a été envoyé par e-mail.`,
         });
       }
 
-      // Generate a cryptographically secure 6-digit OTP code
       const resetCode = crypto.randomInt(100000, 999999).toString();
       const codeHash = crypto.createHash('sha256').update(`${cleanEmail}:${resetCode}`).digest('hex');
 
-      // Send reset code via Resend (primary) or Supabase Auth (fallback)
+      // [STRIX-02 Fix]: Store signed HMAC challenge in HttpOnly cookie & signed link param (never expose resetCode in JSON!)
+      const challengeCookie = createSignedSession({
+        purpose: 'password_reset',
+        userId: user.id,
+        email: cleanEmail,
+        codeHash,
+        exp: Date.now() + 10 * 60 * 1000,
+      });
+
+      const origin = resolveAppOrigin(req);
+      const resetUrl = `${origin}/login?reset=1&email=${encodeURIComponent(cleanEmail)}&rt=${encodeURIComponent(challengeCookie)}`;
+
       if (isResendConfigured()) {
         await sendPasswordResetEmail({
           to: cleanEmail,
           fullName: user.full_name || undefined,
           resetCode,
-          origin: resolveAppOrigin(req),
+          origin,
+          resetUrl,
           idempotencyKey: `pwd-reset-${codeHash.slice(0, 24)}`,
         });
       } else {
         try {
           await supabase.auth.resetPasswordForEmail(cleanEmail, {
-            redirectTo: `${resolveAppOrigin(req)}/login?reset=1`,
+            redirectTo: resetUrl,
           });
         } catch {
           // Continue with challenge cookie
         }
       }
 
-      // [STRIX-02 Fix]: Store signed HMAC challenge in an HttpOnly cookie (never expose resetCode in JSON response!)
-      const challengeCookie = createSignedSession({
-        purpose: 'password_reset',
-        userId: user.id,
-        email: cleanEmail,
-        codeHash,
-        exp: Date.now() + 10 * 60 * 1000, // 10 minutes validity
-      });
-
       const res = NextResponse.json({
         success: true,
-        message: `Si un compte correspond à ${cleanEmail}, un code de réinitialisation a été envoyé à votre adresse e-mail.`,
+        message: `Si un compte correspond à ${cleanEmail}, un code de réinitialisation à 6 chiffres a été envoyé à votre adresse e-mail.`,
       });
 
       res.cookies.set('pulsesocial_reset_challenge', challengeCookie, {
@@ -115,53 +165,49 @@ export async function POST(req: NextRequest) {
       return res;
     }
 
-    // Step 2: Confirm Password Reset
+    // Step 2: Verify 6-digit OTP code BEFORE allowing user to enter a new password
+    if (action === 'verify') {
+      const check = verifyResetChallenge(req, cleanEmail, token, challengeToken);
+      if (!check.ok) {
+        return NextResponse.json({ success: false, error: check.error }, { status: check.status });
+      }
+
+      const res = NextResponse.json({
+        success: true,
+        verified: true,
+        message: 'Code vérifié avec succès. Définissez maintenant votre nouveau mot de passe.',
+      });
+
+      // Ensure cookie is set for step 3 when verified from email link (?rt=...)
+      res.cookies.set('pulsesocial_reset_challenge', check.rawToken, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/api/auth/reset-password',
+        maxAge: 10 * 60,
+      });
+
+      return res;
+    }
+
+    // Step 3: Confirm Password Reset (re-verifies code cryptographically + revokes active sessions)
     if (action === 'confirm') {
       if (!newPassword || newPassword.length < 8) {
         return NextResponse.json(
-          { success: false, error: 'Le nouveau mot de passe doit comporter au moins 8 caractères' },
+          { success: false, error: 'Le nouveau mot de passe doit comporter au moins 8 caractères.' },
           { status: 422 }
         );
       }
 
-      // [STRIX-02 Fix]: Require and cryptographically verify the reset token/code before allowing password change!
-      if (!token) {
-        return NextResponse.json(
-          { success: false, error: 'Code de vérification requis pour réinitialiser le mot de passe.' },
-          { status: 401 }
-        );
-      }
-
-      const challengeToken = req.cookies.get('pulsesocial_reset_challenge')?.value;
-      const challenge = challengeToken ? verifySignedSession(challengeToken) : null;
-
-      if (
-        !challenge ||
-        challenge.purpose !== 'password_reset' ||
-        challenge.email !== cleanEmail ||
-        typeof challenge.codeHash !== 'string'
-      ) {
-        return NextResponse.json(
-          { success: false, error: 'Session de réinitialisation invalide ou expirée. Veuillez refaire une demande.' },
-          { status: 401 }
-        );
-      }
-
-      const providedHash = crypto.createHash('sha256').update(`${cleanEmail}:${token.trim()}`).digest('hex');
-      const expectedBuf = Buffer.from(challenge.codeHash, 'hex');
-      const actualBuf = Buffer.from(providedHash, 'hex');
-
-      if (expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-        return NextResponse.json(
-          { success: false, error: 'Code de vérification invalide.' },
-          { status: 401 }
-        );
+      const check = verifyResetChallenge(req, cleanEmail, token, challengeToken);
+      if (!check.ok) {
+        return NextResponse.json({ success: false, error: check.error }, { status: check.status });
       }
 
       const { data: user, error: findError } = await supabase
         .from('user_profiles')
         .select('id, email')
-        .eq('id', challenge.userId)
+        .eq('id', check.challenge.userId)
         .eq('email', cleanEmail)
         .maybeSingle();
 
@@ -172,23 +218,44 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // Hash the new password securely
       const { hash, salt } = hashPassword(newPassword);
+      const nowIso = new Date().toISOString();
 
-      const { error: updateError } = await supabase
+      let { error: updateError } = await supabase
         .from('user_profiles')
         .update({
           password_hash: hash,
           salt,
-          updated_at: new Date().toISOString(),
+          updated_at: nowIso,
+          session_revoked_at: nowIso,
         })
         .eq('id', user.id);
+
+      if (
+        updateError &&
+        (updateError.code === '42703' || /session_revoked_at/i.test(updateError.message || ''))
+      ) {
+        ({ error: updateError } = await supabase
+          .from('user_profiles')
+          .update({
+            password_hash: hash,
+            salt,
+            updated_at: nowIso,
+          })
+          .eq('id', user.id));
+      }
 
       if (updateError) {
         return NextResponse.json(
           { success: false, error: 'Impossible de mettre à jour le mot de passe.' },
           { status: 500 }
         );
+      }
+
+      try {
+        await supabase.auth.admin.updateUserById(user.id, { password: newPassword });
+      } catch {
+        // non-blocking if user exists only in user_profiles
       }
 
       const res = NextResponse.json({

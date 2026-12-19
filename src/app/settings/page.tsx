@@ -205,6 +205,16 @@ export default function SettingsPage() {
 
   // Team management state
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [teamQuota, setTeamQuota] = useState<{
+    current: number;
+    limit: number | null;
+    remaining: number | null;
+    plan: string;
+    planName: string;
+    badgeLabel?: string;
+    isTrialActive?: boolean;
+    canInvite: boolean;
+  } | null>(null);
   const [teamLoading, setTeamLoading] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [inviteWorkspaceId, setInviteWorkspaceId] = useState<string | null>(null);
@@ -314,6 +324,7 @@ export default function SettingsPage() {
       if (res.ok) {
         const data = await res.json();
         if (data.members) setTeamMembers(data.members);
+        if (data.quota) setTeamQuota(data.quota);
       }
     } catch (err) {
       console.warn('Failed to fetch team members');
@@ -986,7 +997,15 @@ export default function SettingsPage() {
         setInviteEmail('');
         fetchTeamMembers();
       } else {
-        alert(data.error || 'Erreur lors de l\'invitation');
+        if (res.status === 402 || data.code === 'PLAN_LIMIT_REACHED') {
+          alert(
+            data.error ||
+              'Limite de membres atteinte pour votre forfait actuel. Passez à une formule supérieure dans Abonnements (/billing).'
+          );
+          fetchTeamMembers();
+        } else {
+          alert(data.error || "Erreur lors de l'invitation");
+        }
       }
     } catch (err) {
       alert('Erreur réseau lors de l\'envoi de l\'invitation');
@@ -1497,7 +1516,7 @@ export default function SettingsPage() {
             )}
           </div>
 
-          <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
             <div>
               <h3 className="font-bold text-sm text-slate-900 flex items-center gap-2">
                 <Users className="w-4 h-4 text-violet-600" />
@@ -1510,12 +1529,66 @@ export default function SettingsPage() {
             <button
               type="button"
               onClick={() => setInviteModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500 transition-colors cursor-pointer shadow-md shadow-violet-600/20"
+              disabled={Boolean(teamQuota && !teamQuota.canInvite)}
+              title={
+                teamQuota && !teamQuota.canInvite
+                  ? 'Limite de membres atteinte pour votre forfait actuel'
+                  : 'Inviter un collaborateur'
+              }
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 text-white text-xs font-bold hover:bg-violet-500 transition-colors cursor-pointer shadow-md shadow-violet-600/20 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Inviter un collaborateur</span>
             </button>
           </div>
+
+          {teamQuota && (
+            <div
+              className={`p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                teamQuota.limit !== null && teamQuota.current >= teamQuota.limit
+                  ? 'bg-amber-50 border-amber-200'
+                  : 'bg-violet-50/70 border-violet-200'
+              }`}
+            >
+              <div className="space-y-1.5 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-white border border-violet-200 text-violet-700">
+                    {teamQuota.isTrialActive
+                      ? 'Essai Pro 7j'
+                      : `Forfait ${teamQuota.planName}`}
+                  </span>
+                  <span className="text-xs font-bold text-slate-900">
+                    {teamQuota.limit === null
+                      ? `${teamQuota.current} membre(s) • Sièges illimités`
+                      : `${teamQuota.current} / ${teamQuota.limit} membre(s) utilisés`}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Toute l&apos;équipe bénéficie automatiquement des fonctionnalités incluses dans votre forfait actif.
+                </p>
+                {teamQuota.limit !== null && (
+                  <div className="w-full max-w-xs h-1.5 rounded-full bg-white overflow-hidden border border-slate-200">
+                    <div
+                      className={`h-full transition-all ${
+                        teamQuota.current >= teamQuota.limit ? 'bg-amber-500' : 'bg-violet-600'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, Math.round((teamQuota.current / Math.max(1, teamQuota.limit)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+              {teamQuota.limit !== null && teamQuota.current >= teamQuota.limit && (
+                <a
+                  href="/billing"
+                  className="inline-flex items-center justify-center px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold whitespace-nowrap transition-colors"
+                >
+                  Passer au forfait supérieur
+                </a>
+              )}
+            </div>
+          )}
 
           {teamLoading ? (
             <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">

@@ -3,8 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, requireWorkspaceRole, requireWorkspaceRoleOrOwner, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
-import { checkWorkspaceQuota } from '@/lib/plans';
-import { requireFeatureEntitlement } from '@/lib/entitlements';
+import { checkWorkspaceQuota, normalizePlanId, PLAN_CATALOG } from '@/lib/plans';
+import { requireFeatureEntitlement, syncWorkspaceSubscriptionLifecycle } from '@/lib/entitlements';
 import { resolveAppOrigin } from '@/lib/composio';
 import { isResendConfigured, sendTeamInviteEmail } from '@/lib/resend';
 import { z } from 'zod';
@@ -151,7 +151,32 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ members: Array.from(byUserId.values()) });
+    const membersList = Array.from(byUserId.values());
+    const entitlements = await syncWorkspaceSubscriptionLifecycle({
+      supabase,
+      workspaceId: targetWsId,
+      userId: user.id,
+      role: user.role,
+      isLifetimeFree: user.isLifetimeFree,
+    });
+    const planId = normalizePlanId(entitlements.effectivePlan);
+    const limit = entitlements.limits.teamMembers;
+    const current = membersList.length;
+    const remaining = limit === null ? null : Math.max(0, limit - current);
+
+    return NextResponse.json({
+      members: membersList,
+      quota: {
+        current,
+        limit,
+        remaining,
+        plan: planId,
+        planName: PLAN_CATALOG[planId].name,
+        badgeLabel: entitlements.badgeLabel,
+        isTrialActive: entitlements.isTrialActive,
+        canInvite: entitlements.features.team_management && (limit === null || current < limit),
+      },
+    });
   } catch (err) {
     return handleApiError(err);
   }
@@ -212,33 +237,52 @@ export async function POST(req: NextRequest) {
       throw new ApiError(403, 'FORBIDDEN', 'Le rôle Admin PME nécessite un abonnement actif.');
     }
 
-    const quota = await checkWorkspaceQuota({
-      supabase,
-      workspaceId: targetWsId,
-      resource: 'team_members',
-      isLifetimeFree: user.isLifetimeFree,
-      role: user.role,
-      userId: user.id,
-    });
-    if (!quota.allowed) {
-      return NextResponse.json(
-        {
-          success: false,
-          code: 'PLAN_LIMIT_REACHED',
-          error: quota.message,
-          upgradeUrl: quota.upgradeUrl,
-        },
-        { status: 402 }
-      );
-    }
-
     // Check if user already exists in user_profiles
     const cleanEmail = email.toLowerCase().trim();
     const { data: existingUser } = await supabase
       .from('user_profiles')
-      .select('id, full_name, email, role')
+      .select('id, full_name, email, role, workspace_id')
       .eq('email', cleanEmail)
       .maybeSingle();
+
+    let alreadyInWorkspace = false;
+    if (existingUser?.id) {
+      if (existingUser.workspace_id === targetWsId) {
+        alreadyInWorkspace = true;
+      } else {
+        const { data: existingMember } = await supabase
+          .from('workspace_members')
+          .select('id')
+          .eq('workspace_id', targetWsId)
+          .eq('user_id', existingUser.id)
+          .maybeSingle();
+        alreadyInWorkspace = Boolean(existingMember?.id);
+      }
+    }
+
+    if (!alreadyInWorkspace) {
+      const quota = await checkWorkspaceQuota({
+        supabase,
+        workspaceId: targetWsId,
+        resource: 'team_members',
+        isLifetimeFree: user.isLifetimeFree,
+        role: user.role,
+        userId: user.id,
+      });
+      if (!quota.allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'PLAN_LIMIT_REACHED',
+            error: quota.message,
+            current: quota.current,
+            limit: quota.limit,
+            upgradeUrl: quota.upgradeUrl,
+          },
+          { status: 402 }
+        );
+      }
+    }
 
     let targetUserId = existingUser?.id;
 
@@ -298,11 +342,26 @@ export async function POST(req: NextRequest) {
       if (existingUser?.role === 'super_admin') {
         throw new ApiError(403, 'FORBIDDEN', 'Impossible de modifier le compte propriétaire Super-Admin via la gestion d’équipe.');
       }
-      // Update existing profile's role & workspace if needed
-      await supabase
+      // Update existing profile's role & attach workspace if unassigned so member inherits plan benefits immediately
+      const existingUpdates: Record<string, unknown> = {
+        role,
+        full_name: fullName,
+        session_revoked_at: new Date().toISOString(),
+      };
+      if (!existingUser?.workspace_id) {
+        existingUpdates.workspace_id = targetWsId;
+      }
+      const { error: updProfErr } = await supabase
         .from('user_profiles')
-        .update({ role, full_name: fullName })
+        .update(existingUpdates)
         .eq('id', targetUserId);
+      if (
+        updProfErr &&
+        (updProfErr.code === '42703' || /session_revoked_at/i.test(updProfErr.message || ''))
+      ) {
+        delete existingUpdates.session_revoked_at;
+        await supabase.from('user_profiles').update(existingUpdates).eq('id', targetUserId);
+      }
     }
 
     // Upsert into workspace_members

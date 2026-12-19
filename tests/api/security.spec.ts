@@ -740,7 +740,7 @@ test('35. [ROLE-UPGRADE-VOICE-DIALOGUE-SUPERADMIN-DELETE] Self-signup gets free 
     oauthUserSrc.includes("isAdmin ? 'super_admin' : 'client'") && oauthUserSrc.includes("isAdmin ? 'agency' : 'free'"),
     'OAuth registration must assign free plan + client role by default (never admin)'
   );
-  assert.ok(plansSrc.includes(".eq('role', 'client')") && plansSrc.includes("role: 'admin'"), 'Paid subscription must auto-promote client to admin');
+  assert.ok(plansSrc.includes('promoteTargets') && plansSrc.includes('owner_user_id') && plansSrc.includes("role: 'admin'"), 'Paid subscription must auto-promote payer/owner client to admin (without elevating invited read-only clients)');
 
   // 2. Super-Admin Vault DELETE endpoint (with Step-Up) & no cross-tenant auto-attach in /api/auth/me
   assert.ok(vaultOverviewSrc.includes('export async function DELETE') && vaultOverviewSrc.includes('deletedWorkspaceId') && vaultOverviewSrc.includes('requireStepUp: true'), 'Vault overview API must allow Super-Admin with Step-Up to delete workspaces & user accounts');

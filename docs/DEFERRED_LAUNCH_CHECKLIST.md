@@ -12,6 +12,14 @@ Cette liste regroupe les améliorations volontairement différées pour le lance
   4. Envoi de **campagnes Marketing / Broadcasts** sur le segment `PulseSocial Utilisateurs` (gratuit jusqu'à **1 000 contacts/mois** sur Resend Free dès domaine vérifié).
   5. Configuration optionnelle du **SMTP Supabase Auth** (`smtp.resend.com`, port `465`) si vous souhaitez aussi utiliser les e-mails natifs de Supabase.
 
+### Écran Google OAuth (« PulseSocial » au lieu de `vista-social-app.vercel.app`)
+- **Pourquoi l'URL s'affiche actuellement :** sur `accounts.google.com`, Google ignore les balises HTML du site et affiche le nom configuré dans **Google Cloud Console → Google Auth Platform → Branding**. Tant que l'application est en mode test ou sur un domaine partagé `*.vercel.app` non vérifié dans Google Search Console, Google affiche l'URL `vista-social-app.vercel.app` par sécurité.
+- **Configuration à effectuer (hors code) :**
+  1. Ouvrir **Google Cloud Console** → **Google Auth Platform** → **Branding** → définir **Nom de l'application** = `PulseSocial`, importer le logo, et renseigner l'e-mail d'assistance.
+  2. Renseigner **Page d'accueil**, **Politique de confidentialité** (`/confidentialite`) et **Conditions d'utilisation** (`/cgu`).
+  3. Ajouter votre domaine personnalisé (une fois acheté) dans **Domaines autorisés** et valider sa propriété dans **Google Search Console**.
+  4. Passer l'écran de consentement en **En production** (et soumettre la validation de marque Google si nécessaire).
+
 ## 2. Passage de SasPay en mode Live (`sk_live_...`)
 - **Situation actuelle :** Clé Sandbox `sk_test_...` (`https://sandbox-api.saspay.me/api/v1`). Aucun coût fixe mensuel (commissions à la transaction uniquement).
 - **Action au lancement commercial :** Remplacer `SASPAY_API_KEY` et `SASPAY_WEBHOOK_SECRET` dans Vercel Production par les clés Live issues de `app.saspay.me`.

@@ -54,9 +54,11 @@ export default function LoginPage() {
   const [forgotPasswordOpen, setForgotPasswordOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetCode, setResetCode] = useState('');
+  const [resetChallengeToken, setResetChallengeToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
-  const [resetStep, setResetStep] = useState<'request' | 'confirm'>('request');
+  const [resetStep, setResetStep] = useState<'request' | 'verify' | 'confirm'>('request');
   const [resetLoading, setResetLoading] = useState(false);
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
@@ -86,9 +88,42 @@ export default function LoginPage() {
       const rawHash = window.location.hash ? window.location.hash.slice(1) : '';
       const hashParams = new URLSearchParams(rawHash);
       const hashAccessToken = hashParams.get('access_token');
+      const hashType = hashParams.get('type');
       const hashError = hashParams.get('error_description') || hashParams.get('error');
+      const isResetLink = sp.get('reset') === '1';
 
-      if (hashAccessToken) {
+      if (hashType === 'recovery') {
+        setForgotPasswordOpen(true);
+        setResetStep('request');
+        setResetCode('');
+        setResetChallengeToken('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setResetError(null);
+        setResetSuccess(
+          'Pour votre sécurité, saisissez votre adresse e-mail afin de recevoir un code de vérification à 6 chiffres.'
+        );
+        window.history.replaceState({}, '', '/login');
+      } else if (isResetLink) {
+        const emailFromLink = sp.get('email') || savedEmail || '';
+        const rtFromLink = sp.get('rt') || '';
+        setForgotPasswordOpen(true);
+        setResetEmail(emailFromLink);
+        setResetChallengeToken(rtFromLink);
+        setResetCode('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setResetError(null);
+        setResetStep(emailFromLink ? 'verify' : 'request');
+        setResetSuccess(
+          emailFromLink
+            ? 'Saisissez le code à 6 chiffres reçu dans votre e-mail pour vérifier votre identité.'
+            : 'Renseignez votre adresse e-mail pour recevoir votre code à 6 chiffres.'
+        );
+        window.history.replaceState({}, '', '/login');
+      }
+
+      if (hashAccessToken && hashType !== 'recovery') {
         setOauthLoading('google');
         fetch('/api/auth/callback', {
           method: 'POST',
@@ -164,7 +199,7 @@ export default function LoginPage() {
       }
 
       // Purge any stale unauthenticated state in localStorage & client cookies (preserve active PKCE verifiers)
-      if (!hashAccessToken) {
+      if (!hashAccessToken || hashType === 'recovery') {
         fetch('/api/auth/me', { cache: 'no-store' })
           .then((res) => (res.ok ? res.json() : { authenticated: false }))
           .then((data) => {
@@ -434,11 +469,53 @@ export default function LoginPage() {
           setResetError(data.error || 'Impossible de réinitialiser le mot de passe.');
           return;
         }
-        setResetSuccess(data.message || 'Code envoyé.');
+        setResetCode('');
+        setResetChallengeToken('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setResetSuccess(
+          data.message || 'Code à 6 chiffres envoyé. Saisissez-le ci-dessous pour vérifier votre identité.'
+        );
+        setResetStep('verify');
+      } else if (resetStep === 'verify') {
+        const cleanCode = resetCode.trim().replace(/\s+/g, '');
+        if (!/^\d{6}$/.test(cleanCode)) {
+          setResetError('Veuillez saisir le code à 6 chiffres reçu par e-mail.');
+          return;
+        }
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'verify',
+            email: resetEmail.trim(),
+            token: cleanCode,
+            ...(resetChallengeToken ? { challengeToken: resetChallengeToken } : {}),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success || !data.verified) {
+          setResetError(data.error || 'Code de vérification invalide ou expiré.');
+          return;
+        }
+        setResetCode(cleanCode);
+        setResetSuccess(
+          data.message || 'Code vérifié avec succès ! Choisissez maintenant votre nouveau mot de passe.'
+        );
         setResetStep('confirm');
       } else {
-        if (!newPassword || newPassword.length < 6) {
-          setResetError('Le nouveau mot de passe doit comporter au moins 6 caractères.');
+        const cleanCode = resetCode.trim().replace(/\s+/g, '');
+        if (!/^\d{6}$/.test(cleanCode)) {
+          setResetError('Veuillez d’abord valider le code de vérification à 6 chiffres.');
+          setResetStep('verify');
+          return;
+        }
+        if (!newPassword || newPassword.length < 8) {
+          setResetError('Le nouveau mot de passe doit comporter au moins 8 caractères.');
+          return;
+        }
+        if (newPassword !== confirmNewPassword) {
+          setResetError('Les deux mots de passe ne correspondent pas.');
           return;
         }
         const res = await fetch('/api/auth/reset-password', {
@@ -447,8 +524,9 @@ export default function LoginPage() {
           body: JSON.stringify({
             action: 'confirm',
             email: resetEmail.trim(),
-            token: resetCode.trim(),
+            token: cleanCode,
             newPassword,
+            ...(resetChallengeToken ? { challengeToken: resetChallengeToken } : {}),
           }),
         });
         const data = await res.json();
@@ -456,10 +534,15 @@ export default function LoginPage() {
           setResetError(data.error || 'Erreur lors de la mise à jour du mot de passe.');
           return;
         }
+        setEmail(resetEmail.trim());
         setResetSuccess('Mot de passe mis à jour avec succès ! Vous pouvez vous connecter.');
         setTimeout(() => {
           setForgotPasswordOpen(false);
           setResetStep('request');
+          setResetCode('');
+          setResetChallengeToken('');
+          setNewPassword('');
+          setConfirmNewPassword('');
         }, 1500);
       }
     } catch {
@@ -720,6 +803,10 @@ export default function LoginPage() {
                   onClick={() => {
                     setForgotPasswordOpen(true);
                     setResetEmail(email);
+                    setResetCode('');
+                    setResetChallengeToken('');
+                    setNewPassword('');
+                    setConfirmNewPassword('');
                     setResetStep('request');
                     setResetError(null);
                     setResetSuccess(null);
@@ -891,7 +978,41 @@ export default function LoginPage() {
               </button>
             </div>
 
-            {resetSuccess && resetStep === 'confirm' && (
+            <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
+              <span
+                className={`px-2.5 py-1 rounded-full border ${
+                  resetStep === 'request'
+                    ? 'bg-violet-600 text-white border-violet-600'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                }`}
+              >
+                1. E-mail
+              </span>
+              <span className="flex-1 h-px bg-slate-200" />
+              <span
+                className={`px-2.5 py-1 rounded-full border ${
+                  resetStep === 'verify'
+                    ? 'bg-violet-600 text-white border-violet-600'
+                    : resetStep === 'confirm'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-slate-50 text-slate-400 border-slate-200'
+                }`}
+              >
+                2. Code 6 chiffres
+              </span>
+              <span className="flex-1 h-px bg-slate-200" />
+              <span
+                className={`px-2.5 py-1 rounded-full border ${
+                  resetStep === 'confirm'
+                    ? 'bg-violet-600 text-white border-violet-600'
+                    : 'bg-slate-50 text-slate-400 border-slate-200'
+                }`}
+              >
+                3. Nouveau mot de passe
+              </span>
+            </div>
+
+            {resetSuccess && (
               <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
                 <span>{resetSuccess}</span>
@@ -916,32 +1037,81 @@ export default function LoginPage() {
                   placeholder="contact@monentreprise.ci"
                   value={resetEmail}
                   onChange={(e) => setResetEmail(e.target.value)}
-                  disabled={resetStep === 'confirm'}
+                  disabled={resetStep !== 'request'}
                   className="w-full px-4 py-2.5 text-xs rounded-full border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:border-[#8b5cf6] focus:bg-white shadow-inner disabled:opacity-60"
                 />
               </div>
 
-              {resetStep === 'confirm' && (
-                <div>
-                  <label htmlFor="reset-new-password" className="text-xs font-bold text-slate-700 block mb-1">
-                    Nouveau mot de passe
+              {resetStep === 'verify' && (
+                <div className="space-y-2">
+                  <label htmlFor="reset-code" className="text-xs font-bold text-slate-700 block mb-1">
+                    Code de vérification à 6 chiffres
                   </label>
-                  <div className="relative">
-                    <input
-                      id="reset-new-password"
-                      type={showNewPassword ? 'text' : 'password'}
-                      placeholder="Minimum 6 caractères"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      className="w-full px-4 py-2.5 pr-10 text-xs rounded-full border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:border-[#8b5cf6] focus:bg-white shadow-inner"
-                    />
+                  <input
+                    id="reset-code"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="••••••"
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    className="w-full px-4 py-3 text-center text-lg font-mono font-bold tracking-[0.5em] rounded-2xl border border-violet-300 bg-violet-50/40 text-slate-900 focus:outline-none focus:border-[#8b5cf6] focus:bg-white shadow-inner"
+                  />
+                  <div className="flex items-center justify-between text-[11px] px-1">
+                    <span className="text-slate-500">Valable 10 minutes</span>
                     <button
                       type="button"
-                      onClick={() => setShowNewPassword(!showNewPassword)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                      onClick={() => {
+                        setResetStep('request');
+                        setResetCode('');
+                        setResetError(null);
+                        setResetSuccess(null);
+                      }}
+                      className="text-violet-600 hover:underline font-semibold cursor-pointer"
                     >
-                      {showNewPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      Renvoyer un nouveau code
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {resetStep === 'confirm' && (
+                <div className="space-y-3">
+                  <div>
+                    <label htmlFor="reset-new-password" className="text-xs font-bold text-slate-700 block mb-1">
+                      Nouveau mot de passe
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="reset-new-password"
+                        type={showNewPassword ? 'text' : 'password'}
+                        placeholder="Minimum 8 caractères"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        className="w-full px-4 py-2.5 pr-10 text-xs rounded-full border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:border-[#8b5cf6] focus:bg-white shadow-inner"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword(!showNewPassword)}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                      >
+                        {showNewPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="reset-confirm-password" className="text-xs font-bold text-slate-700 block mb-1">
+                      Confirmer le nouveau mot de passe
+                    </label>
+                    <input
+                      id="reset-confirm-password"
+                      type={showNewPassword ? 'text' : 'password'}
+                      placeholder="Répétez le mot de passe"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      className="w-full px-4 py-2.5 text-xs rounded-full border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:border-[#8b5cf6] focus:bg-white shadow-inner"
+                    />
                   </div>
                 </div>
               )}
@@ -961,7 +1131,11 @@ export default function LoginPage() {
                 >
                   {resetLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
                   <span>
-                    {resetStep === 'request' ? 'Vérifier mon compte' : 'Enregistrer le nouveau mot de passe'}
+                    {resetStep === 'request'
+                      ? 'Envoyer le code'
+                      : resetStep === 'verify'
+                      ? 'Vérifier le code'
+                      : 'Enregistrer le nouveau mot de passe'}
                   </span>
                 </button>
               </div>

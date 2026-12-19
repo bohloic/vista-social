@@ -251,6 +251,7 @@ export class EntitlementError extends Error {
 export interface ComputeEntitlementsInput {
   workspacePlan?: string | null;
   ownerUserId?: string | null;
+  ownerIsLifetimeFree?: boolean;
   userId?: string | null;
   role?: string | null;
   isLifetimeFree?: boolean;
@@ -420,6 +421,28 @@ export function computeEffectiveEntitlements(
     };
   }
 
+  // Team members invited into a workspace owned by a Super-Admin or Lifetime Free account inherit full Agency plan features (never super_admin role)
+  if (input.ownerIsLifetimeFree) {
+    return {
+      effectivePlan: 'agency',
+      basePlan: 'agency',
+      accessTier: 'paid',
+      badgeLabel: 'AGENCE',
+      isTrialActive: false,
+      trialStatus: effectiveTrialStatus,
+      trialEndsAt: input.trialEndsAt || null,
+      trialDaysRemaining: 0,
+      subscriptionStatus: input.subscriptionStatus || 'active',
+      subscriptionExpiresAt: input.subscriptionExpiresAt || null,
+      subscriptionDaysRemaining: 0,
+      isExpired: false,
+      features: { ...PLAN_FEATURE_ACCESS.agency },
+      limits: { ...PLAN_LIMITS_MAP.agency },
+      isWorkspaceOwner,
+      canMutateOwnWorkspace,
+    };
+  }
+
   if (isTrialActive) {
     return {
       effectivePlan: 'pro',
@@ -584,8 +607,16 @@ export function buildAccountStatusNotice(
       badge: `Forfait ${planLabel}`,
       title: `Abonnement ${planLabel} actif${daysText}`,
       description: isSharedWorkspace
-        ? `Vous bénéficiez des fonctionnalités du forfait ${planLabel} de l'espace partagé « ${wsName} ».`
-        : `Votre formule ${planLabel} est active. Vous pouvez gérer ou renouveler votre abonnement à tout moment.`,
+        ? `Vous bénéficiez automatiquement des fonctionnalités du forfait ${planLabel} de l’espace partagé « ${wsName} »${
+            entitlements.limits.teamMembers !== null
+              ? ` (équipe limitée à ${entitlements.limits.teamMembers} membres).`
+              : ' (membres illimités).'
+          }`
+        : `Votre formule ${planLabel} est active.${
+            entitlements.limits.teamMembers !== null
+              ? ` Toute votre équipe (jusqu’à ${entitlements.limits.teamMembers} membres) profite des avantages du forfait.`
+              : ' Toute votre équipe (membres illimités) profite des avantages du forfait.'
+          }`,
       ctaLabel: entitlements.subscriptionDaysRemaining > 0 && entitlements.subscriptionDaysRemaining <= 7
         ? 'Renouveler'
         : 'Gérer mon forfait',
@@ -605,8 +636,13 @@ export function buildAccountStatusNotice(
       kind: 'trial_active',
       badge: `Essai Pro — J-${d}`,
       title: `Essai Pro gratuit actif : ${d} jour(s) restant(s)`,
-      description:
-        'Testez librement l’IA, l’Inbox Unifiée, le CRM et le Studio (sans carte bancaire). À la fin des 7 jours, votre espace repasse automatiquement au Plan Gratuit sans prélèvement.',
+      description: isSharedWorkspace
+        ? `Vous bénéficiez de l’essai Pro partagé sur l’espace « ${wsName} »${
+            entitlements.limits.teamMembers !== null
+              ? ` (équipe limitée à ${entitlements.limits.teamMembers} membres).`
+              : '.'
+          } À la fin des 7 jours, l’espace repasse automatiquement au Plan Gratuit.`
+        : 'Testez librement l’IA, l’Inbox Unifiée, le CRM et le Studio (sans carte bancaire). À la fin des 7 jours, votre espace repasse automatiquement au Plan Gratuit sans prélèvement.',
       ctaLabel: 'Choisir mon forfait',
       ctaHref: '/billing',
       tone: 'violet',
@@ -775,14 +811,27 @@ export async function syncWorkspaceSubscriptionLifecycle(params: {
   } | null = null;
 
   try {
-    const subRes = await supabase
+    const activeSubRes = await supabase
       .from('subscriptions')
       .select('id, plan, status, expires_at, created_at')
       .eq('workspace_id', workspaceId)
+      .eq('status', 'active')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
-    latestSub = subRes.data || null;
+
+    if (activeSubRes.data) {
+      latestSub = activeSubRes.data;
+    } else {
+      const subRes = await supabase
+        .from('subscriptions')
+        .select('id, plan, status, expires_at, created_at')
+        .eq('workspace_id', workspaceId)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      latestSub = subRes.data || null;
+    }
   } catch {
     latestSub = null;
   }
@@ -910,6 +959,7 @@ export async function syncWorkspaceSubscriptionLifecycle(params: {
   return computeEffectiveEntitlements({
     workspacePlan: ws?.plan || 'free',
     ownerUserId: ws?.owner_user_id || null,
+    ownerIsLifetimeFree: ownerIsExempt,
     userId,
     role,
     isLifetimeFree,

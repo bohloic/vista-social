@@ -50,6 +50,9 @@ export default async function RootLayout({
     <html lang="fr" className={`${fredoka.variable} ${plusJakartaSans.variable}`} suppressHydrationWarning>
       <head>
         <title>PulseSocial - Plateforme Intelligente de Community Management &amp; Monétisation</title>
+        <meta name="application-name" content="PulseSocial" />
+        <meta property="og:site_name" content="PulseSocial" />
+        <meta property="og:title" content="PulseSocial" />
         <meta
           name="description"
           content="PulseSocial : Planificateur multi-réseaux, Boîte de réception unifiée, Assistant IA Gemini 2.0, Pulse Pages et Abonnements Mobile Money."

@@ -78,7 +78,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       '60 publications / mois & Calendrier mensuel',
       'Génération IA & Studio Motion (50 crédits/mois)',
       'Boîte de réception unifiée (DMs & Commentaires)',
-      '2 Pulse Pages & équipe jusqu’à 3 membres',
+      '2 Pulse Pages & jusqu’à 3 membres d’équipe (avantages Starter partagés)',
     ],
     popular: false,
   },
@@ -105,6 +105,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       'Réponses intelligentes IA Gemini 3.5 Flash Lite illimitées',
       'Social Listening & Veille de réputation de marque',
       'Hub complet de gestion des avis clients',
+      'Jusqu’à 10 membres d’équipe (avantages Pro partagés)',
       'Pulse Pages illimitées avec thèmes avancés',
       'Export de rapports d’audience & Analytics PDF',
     ],
@@ -128,7 +129,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       monthlyAiCredits: null,
     },
     features: [
-      'Comptes sociaux, posts & équipe illimités',
+      'Comptes sociaux, posts & membres d’équipe illimités (avantages Agence partagés)',
       'Gestion multi-espaces de travail & Rôles d’équipe',
       'Workflow d’approbation client avant publication',
       'IA Gemini 3.5 Flash Lite personnalisée au ton de marque',
@@ -199,6 +200,38 @@ const RESOURCE_META: Record<
   },
 };
 
+export async function countUniqueWorkspaceMembers(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  supabase: any,
+  workspaceId: string,
+  excludeUserId?: string
+): Promise<number> {
+  if (!supabase || !workspaceId) return 0;
+
+  const [membersRes, profilesRes] = await Promise.all([
+    supabase
+      .from('workspace_members')
+      .select('user_id')
+      .eq('workspace_id', workspaceId),
+    supabase
+      .from('user_profiles')
+      .select('id')
+      .eq('workspace_id', workspaceId),
+  ]);
+
+  const uniqueIds = new Set<string>();
+  for (const row of membersRes?.data || []) {
+    if (row?.user_id) uniqueIds.add(String(row.user_id));
+  }
+  for (const row of profilesRes?.data || []) {
+    if (row?.id) uniqueIds.add(String(row.id));
+  }
+  if (excludeUserId) {
+    uniqueIds.delete(String(excludeUserId));
+  }
+  return uniqueIds.size;
+}
+
 export async function getWorkspaceUsageAndPlan(params: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: any;
@@ -235,7 +268,7 @@ export async function getWorkspaceUsageAndPlan(params: {
   monthStart.setUTCDate(1);
   monthStart.setUTCHours(0, 0, 0, 0);
 
-  const [socialRes, pagesRes, membersRes, postsRes, aiUsed] = await Promise.all([
+  const [socialRes, pagesRes, memberCount, postsRes, aiUsed] = await Promise.all([
     supabase
       .from('social_accounts')
       .select('id', { count: 'exact', head: true })
@@ -244,10 +277,7 @@ export async function getWorkspaceUsageAndPlan(params: {
       .from('pulse_pages')
       .select('id', { count: 'exact', head: true })
       .eq('workspace_id', workspaceId),
-    supabase
-      .from('workspace_members')
-      .select('id', { count: 'exact', head: true })
-      .eq('workspace_id', workspaceId),
+    countUniqueWorkspaceMembers(supabase, workspaceId),
     supabase
       .from('posts')
       .select('id', { count: 'exact', head: true })
@@ -264,7 +294,7 @@ export async function getWorkspaceUsageAndPlan(params: {
     usage: {
       socialAccounts: { current: socialRes.count || 0, limit: effectiveLimits.socialAccounts },
       pulsePages: { current: pagesRes.count || 0, limit: effectiveLimits.pulsePages },
-      teamMembers: { current: membersRes.count || 0, limit: effectiveLimits.teamMembers },
+      teamMembers: { current: memberCount, limit: effectiveLimits.teamMembers },
       monthlyPosts: { current: postsRes.count || 0, limit: effectiveLimits.monthlyPosts },
       monthlyAiCredits: { current: aiUsed, limit: effectiveLimits.monthlyAiCredits },
     },
@@ -279,6 +309,7 @@ export async function checkWorkspaceQuota(params: {
   isLifetimeFree?: boolean;
   role?: string;
   userId?: string;
+  excludeUserId?: string;
 }): Promise<{
   allowed: boolean;
   current?: number;
@@ -288,7 +319,7 @@ export async function checkWorkspaceQuota(params: {
   upgradeUrl: string;
 }> {
   const upgradeUrl = '/billing';
-  const { supabase, workspaceId, resource, isLifetimeFree, role, userId } = params;
+  const { supabase, workspaceId, resource, isLifetimeFree, role, userId, excludeUserId } = params;
 
   if (isLifetimeFree || role === 'super_admin' || !supabase || !workspaceId) {
     return { allowed: true, upgradeUrl };
@@ -312,20 +343,25 @@ export async function checkWorkspaceQuota(params: {
       return { allowed: true, plan, limit: null, upgradeUrl };
     }
 
-    let query = supabase
-      .from(meta.table)
-      .select('id', { count: 'exact', head: true })
-      .eq('workspace_id', workspaceId);
+    let current = 0;
+    if (resource === 'team_members') {
+      current = await countUniqueWorkspaceMembers(supabase, workspaceId, excludeUserId);
+    } else {
+      let query = supabase
+        .from(meta.table)
+        .select('id', { count: 'exact', head: true })
+        .eq('workspace_id', workspaceId);
 
-    if (meta.monthly) {
-      const monthStart = new Date();
-      monthStart.setUTCDate(1);
-      monthStart.setUTCHours(0, 0, 0, 0);
-      query = query.gte('created_at', monthStart.toISOString());
+      if (meta.monthly) {
+        const monthStart = new Date();
+        monthStart.setUTCDate(1);
+        monthStart.setUTCHours(0, 0, 0, 0);
+        query = query.gte('created_at', monthStart.toISOString());
+      }
+
+      const { count } = await query;
+      current = count || 0;
     }
-
-    const { count } = await query;
-    const current = count || 0;
 
     if (current >= limit) {
       const tierLabel = entitlements.isTrialActive
@@ -491,38 +527,40 @@ export async function recordSubscriptionPayment(params: {
     // non-blocking
   }
 
-  // Automatic Privilege Elevation: promote workspace owner / paying client -> admin upon paid subscription (never touch super_admin)
+  // Automatic Privilege Elevation: promote ONLY the paying user / workspace owner -> admin (never promote invited read-only clients)
   let upgradedRole: 'admin' | undefined;
   try {
-    if (payerUserId) {
-      const { data: payerProfile } = await supabase
+    const promoteTargets = new Set<string>();
+    if (payerUserId) promoteTargets.add(payerUserId);
+
+    const { data: wsOwnerRow } = await supabase
+      .from('workspaces')
+      .select('owner_user_id')
+      .eq('id', workspaceId)
+      .maybeSingle();
+    if (wsOwnerRow?.owner_user_id) {
+      promoteTargets.add(String(wsOwnerRow.owner_user_id));
+    }
+
+    for (const targetId of promoteTargets) {
+      const { data: targetProfile } = await supabase
         .from('user_profiles')
         .select('id, role')
-        .eq('id', payerUserId)
+        .eq('id', targetId)
         .maybeSingle();
 
-      if (payerProfile && payerProfile.role !== 'super_admin' && payerProfile.role !== 'admin') {
-        await supabase.from('user_profiles').update({ role: 'admin' }).eq('id', payerUserId);
+      if (targetProfile && targetProfile.role !== 'super_admin' && targetProfile.role !== 'admin') {
+        await supabase.from('user_profiles').update({ role: 'admin' }).eq('id', targetId);
         await supabase
           .from('workspace_members')
           .update({ role: 'admin' })
           .eq('workspace_id', workspaceId)
-          .eq('user_id', payerUserId);
-        upgradedRole = 'admin';
+          .eq('user_id', targetId);
+        if (targetId === payerUserId) {
+          upgradedRole = 'admin';
+        }
       }
     }
-
-    // Also ensure any 'client' whose primary workspace was upgraded (e.g. via webhook callback) becomes 'admin'
-    await supabase
-      .from('user_profiles')
-      .update({ role: 'admin' })
-      .eq('workspace_id', workspaceId)
-      .eq('role', 'client');
-    await supabase
-      .from('workspace_members')
-      .update({ role: 'admin' })
-      .eq('workspace_id', workspaceId)
-      .eq('role', 'client');
   } catch {
     // non-blocking
   }
