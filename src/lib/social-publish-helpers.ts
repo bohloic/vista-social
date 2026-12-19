@@ -286,3 +286,109 @@ export function verifyCronBearerToken(
   }
   return diff === 0;
 }
+
+export interface PlatformMediaCapability {
+  textOnly: boolean;
+  singleImage: boolean;
+  multiImage: boolean;
+  maxImages: number;
+  video: boolean;
+}
+
+export const PLATFORM_MEDIA_CAPABILITIES: Record<string, PlatformMediaCapability> = {
+  linkedin: { textOnly: true, singleImage: true, multiImage: true, maxImages: 9, video: true },
+  facebook: { textOnly: true, singleImage: true, multiImage: true, maxImages: 10, video: true },
+  instagram: { textOnly: false, singleImage: true, multiImage: true, maxImages: 10, video: true },
+  twitter: { textOnly: true, singleImage: true, multiImage: true, maxImages: 4, video: true },
+  tiktok: { textOnly: false, singleImage: true, multiImage: true, maxImages: 35, video: true },
+  pinterest: { textOnly: false, singleImage: true, multiImage: true, maxImages: 5, video: true },
+  youtube: { textOnly: false, singleImage: false, multiImage: false, maxImages: 0, video: true },
+  threads: { textOnly: true, singleImage: true, multiImage: true, maxImages: 20, video: true },
+  whatsapp: { textOnly: true, singleImage: true, multiImage: true, maxImages: 10, video: true },
+};
+
+/**
+ * Validates whether the attached media counts satisfy a social network's official API requirements.
+ */
+export function validatePlatformMediaCompatibility(
+  platform: string,
+  counts: { images: number; videos: number }
+): { ok: boolean; error?: string } {
+  const key = String(platform || '').toLowerCase().trim();
+  const cap = PLATFORM_MEDIA_CAPABILITIES[key];
+  if (!cap) {
+    return { ok: false, error: `Réseau social non pris en charge : ${platform}.` };
+  }
+
+  const images = Math.max(0, Math.floor(counts.images || 0));
+  const videos = Math.max(0, Math.floor(counts.videos || 0));
+
+  if (key === 'youtube' && videos === 0) {
+    return { ok: false, error: 'YouTube exige une vidéo MP4/WebM/MOV pour publier.' };
+  }
+
+  if (!cap.textOnly && images === 0 && videos === 0) {
+    return {
+      ok: false,
+      error: `${key.charAt(0).toUpperCase() + key.slice(1)} exige au moins une image ou une vidéo pour publier.`,
+    };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Picks the broadest allowed TikTok privacy level from creator_info/query options.
+ * Defaults safely to SELF_ONLY (required by TikTok for unaudited/sandbox apps).
+ */
+export function selectTikTokPrivacyLevel(options?: string[]): string {
+  const normalized = new Set((options || []).map((o) => String(o || '').toUpperCase().trim()));
+  const priority = [
+    'PUBLIC_TO_EVERYONE',
+    'FOLLOWER_OF_CREATOR',
+    'MUTUAL_FOLLOW_FRIENDS',
+    'SELF_ONLY',
+  ];
+  for (const level of priority) {
+    if (normalized.has(level)) return level;
+  }
+  return 'SELF_ONLY';
+}
+
+/**
+ * Builds YouTube Data API v3 snippet metadata (title <= 100 chars, description <= 5000 chars).
+ * Automatically appends #Shorts when postType === 'short'.
+ */
+export function buildYouTubeMetadata(
+  content: string,
+  postType?: string
+): { title: string; description: string } {
+  const raw = String(content || '').trim();
+  const isShort = String(postType || '').toLowerCase().trim() === 'short';
+  const firstLine =
+    raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) || 'Nouvelle vidéo PulseSocial';
+
+  let title = firstLine.replace(/\s+/g, ' ');
+  if (isShort && !/#shorts\b/i.test(title)) {
+    const suffix = ' #Shorts';
+    title =
+      title.length + suffix.length <= 100
+        ? `${title}${suffix}`
+        : `${title.slice(0, 100 - suffix.length - 1).trim()}…${suffix}`;
+  } else if (title.length > 100) {
+    title = `${title.slice(0, 99).trim()}…`;
+  }
+
+  let description = raw;
+  if (isShort && !/#shorts\b/i.test(description)) {
+    description = description ? `${description}\n\n#Shorts` : '#Shorts';
+  }
+  if (description.length > 5000) {
+    description = description.slice(0, 5000);
+  }
+
+  return { title, description };
+}

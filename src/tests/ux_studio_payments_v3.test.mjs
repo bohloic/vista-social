@@ -18,6 +18,10 @@ import {
   getLinkedInApiVersions,
   isPostDueForPublishing,
   verifyCronBearerToken,
+  PLATFORM_MEDIA_CAPABILITIES,
+  validatePlatformMediaCompatibility,
+  selectTikTokPrivacyLevel,
+  buildYouTubeMetadata,
 } from '../lib/social-publish-helpers.ts';
 import { deduplicateComposioAccounts, inspectComposioProxyOutcome } from '../lib/composio.ts';
 import { normalizeImageBufferForSocial } from '../lib/media-normalize.ts';
@@ -367,6 +371,60 @@ test('8. LinkedIn Image Transcoding (WebP->JPEG), Composio Proxy Errors & Cron S
   assert.equal(verifyCronBearerToken(secret, secret), false);
   assert.equal(verifyCronBearerToken('Bearer short', 'short'), false);
   assert.equal(verifyCronBearerToken(null, secret), false);
+});
+
+test('9. All 9 Social Networks Media Matrix, Validators & Publisher Wiring', () => {
+  const expectedPlatforms = [
+    'linkedin',
+    'facebook',
+    'instagram',
+    'twitter',
+    'tiktok',
+    'pinterest',
+    'youtube',
+    'threads',
+    'whatsapp',
+  ];
+
+  // 1) All 9 platforms registered with full video capability
+  for (const plat of expectedPlatforms) {
+    assert.ok(PLATFORM_MEDIA_CAPABILITIES[plat], `Missing capability entry for ${plat}`);
+    assert.equal(PLATFORM_MEDIA_CAPABILITIES[plat].video, true, `${plat} must support video`);
+  }
+
+  // 2) Platform-native media rules enforced strictly
+  assert.equal(validatePlatformMediaCompatibility('instagram', { images: 0, videos: 0 }).ok, false);
+  assert.equal(validatePlatformMediaCompatibility('instagram', { images: 2, videos: 0 }).ok, true);
+  assert.equal(validatePlatformMediaCompatibility('instagram', { images: 0, videos: 1 }).ok, true);
+  assert.equal(validatePlatformMediaCompatibility('tiktok', { images: 0, videos: 0 }).ok, false);
+  assert.equal(validatePlatformMediaCompatibility('pinterest', { images: 0, videos: 0 }).ok, false);
+  assert.equal(validatePlatformMediaCompatibility('youtube', { images: 1, videos: 0 }).ok, false);
+  assert.equal(validatePlatformMediaCompatibility('youtube', { images: 0, videos: 1 }).ok, true);
+  assert.equal(validatePlatformMediaCompatibility('linkedin', { images: 0, videos: 0 }).ok, true);
+  assert.equal(validatePlatformMediaCompatibility('twitter', { images: 0, videos: 0 }).ok, true);
+  assert.equal(validatePlatformMediaCompatibility('threads', { images: 0, videos: 0 }).ok, true);
+  assert.equal(validatePlatformMediaCompatibility('whatsapp', { images: 0, videos: 0 }).ok, true);
+  assert.equal(validatePlatformMediaCompatibility('unknown_net', { images: 1, videos: 0 }).ok, false);
+
+  // 3) TikTok privacy level priority + safe SELF_ONLY fallback
+  assert.equal(selectTikTokPrivacyLevel(['SELF_ONLY', 'PUBLIC_TO_EVERYONE']), 'PUBLIC_TO_EVERYONE');
+  assert.equal(selectTikTokPrivacyLevel(['MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR']), 'FOLLOWER_OF_CREATOR');
+  assert.equal(selectTikTokPrivacyLevel([]), 'SELF_ONLY');
+
+  // 4) YouTube metadata formatting (<= 100 char title, #Shorts appended when postType === 'short')
+  const ytShort = buildYouTubeMetadata('Astuce productivité IA\nDécouvrez comment gagner 2h par jour', 'short');
+  assert.ok(ytShort.title.includes('#Shorts'));
+  assert.ok(ytShort.title.length <= 100);
+  assert.ok(ytShort.description.includes('#Shorts'));
+
+  const ytLong = buildYouTubeMetadata('A'.repeat(180), 'post');
+  assert.equal(ytLong.title.length, 100);
+
+  // 5) Static wiring check: social-publisher.ts routes all 9 platforms cleanly
+  const pubSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/social-publisher.ts'), 'utf8');
+  for (const plat of expectedPlatforms) {
+    assert.ok(pubSrc.includes(`case '${plat}':`), `social-publisher.ts missing case '${plat}'`);
+  }
 });
 
 test('8. Flow Studio IA (12s-30s), HuggingFace 410 fix, anti-SSRF video proxy/poll & API security guards', () => {

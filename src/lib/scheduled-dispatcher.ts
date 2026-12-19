@@ -86,7 +86,7 @@ export async function dispatchDueScheduledPosts(params: {
   let dueQuery = supabase
     .from('posts')
     .select(
-      'id, workspace_id, content, first_comment, media_urls, status, scheduled_for, channel_customizations'
+      'id, workspace_id, content, post_type, first_comment, media_urls, status, scheduled_for, channel_customizations'
     )
     .in('status', ['scheduled', 'approved'])
     .lte('scheduled_for', nowIso)
@@ -200,6 +200,7 @@ export async function dispatchDueScheduledPosts(params: {
         mediaUrls: Array.isArray(post.media_urls) ? post.media_urls : [],
         targetAccountIds: reconciled.targetAccounts,
         targetPlatforms: reconciled.targetPlatforms,
+        postType: post.post_type,
       });
 
       const finishedAt = new Date().toISOString();

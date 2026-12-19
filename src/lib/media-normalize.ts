@@ -16,7 +16,8 @@ const MAX_DIMENSION_PX = 2048;
  */
 export async function normalizeImageBufferForSocial(
   buffer: Buffer,
-  declaredMime?: string
+  declaredMime?: string,
+  options?: { forceJpeg?: boolean }
 ): Promise<NormalizedSocialImage> {
   if (!buffer || buffer.length === 0) {
     throw new Error('Buffer image vide');
@@ -31,8 +32,9 @@ export async function normalizeImageBufferForSocial(
   }
 
   const normalizedDeclared = String(declaredMime || '').toLowerCase().trim();
+  const forceJpeg = Boolean(options?.forceJpeg);
 
-  // Keep valid native formats untouched if under 8 MB
+  // Keep valid native formats untouched if under 8 MB (unless JPEG is strictly required)
   if (buffer.length <= MAX_PASSTHROUGH_BYTES) {
     if (format === 'jpeg' || format === 'jpg') {
       return {
@@ -42,7 +44,7 @@ export async function normalizeImageBufferForSocial(
         converted: normalizedDeclared !== 'image/jpeg' && normalizedDeclared !== 'image/jpg',
       };
     }
-    if (format === 'png') {
+    if (!forceJpeg && format === 'png') {
       return {
         buffer,
         mimeType: 'image/png',
@@ -50,7 +52,7 @@ export async function normalizeImageBufferForSocial(
         converted: normalizedDeclared !== 'image/png',
       };
     }
-    if (format === 'gif') {
+    if (!forceJpeg && format === 'gif') {
       return {
         buffer,
         mimeType: 'image/gif',

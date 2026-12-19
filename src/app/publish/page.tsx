@@ -351,7 +351,7 @@ const SECTOR_DATA: Record<string, SectorTemplate[]> = {
 };
 
 const VIEW_MODE_OPTIONS = ['calendar', 'list'] as const;
-const PLATFORM_FILTER_OPTIONS = ['all', 'instagram', 'linkedin', 'twitter', 'tiktok', 'facebook', 'pinterest', 'whatsapp'] as const;
+const PLATFORM_FILTER_OPTIONS = ['all', 'instagram', 'linkedin', 'twitter', 'tiktok', 'facebook', 'pinterest', 'youtube', 'threads', 'whatsapp'] as const;
 const STATUS_FILTER_OPTIONS = ['all', 'scheduled', 'approved', 'published', 'draft', 'failed'] as const;
 
 export default function PublishPage() {
@@ -920,7 +920,7 @@ export default function PublishPage() {
           <Filter className="w-3.5 h-3.5 text-[#7C3AED]" />
           <span>Filtrer par réseau :</span>
         </span>
-        {['all', 'linkedin', 'instagram', 'facebook', 'tiktok', 'twitter', 'pinterest', 'whatsapp'].map((plat) => {
+        {['all', 'linkedin', 'instagram', 'facebook', 'tiktok', 'twitter', 'pinterest', 'youtube', 'threads', 'whatsapp'].map((plat) => {
           const count = posts.filter((p) => postMatchesPlatform(p, plat)).length;
           return (
             <button

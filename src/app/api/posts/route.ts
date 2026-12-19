@@ -289,6 +289,7 @@ export async function POST(req: NextRequest) {
         mediaUrls: validated.media_urls,
         targetAccountIds: effectivePostTargets,
         targetPlatforms: reconciled.targetPlatforms,
+        postType: validated.post_type,
       });
     }
 
@@ -401,7 +402,7 @@ export async function PUT(req: NextRequest) {
 
     const { data: existingPost } = await supabase
       .from('posts')
-      .select('id, workspace_id, content, first_comment, media_urls, status, channel_customizations')
+      .select('id, workspace_id, content, post_type, first_comment, media_urls, status, channel_customizations')
       .eq('id', validated.id)
       .maybeSingle();
 
@@ -469,6 +470,7 @@ export async function PUT(req: NextRequest) {
         mediaUrls: otherUpdates.media_urls ?? (existingPost.media_urls || []),
         targetAccountIds: effectiveTargets,
         targetPlatforms: reconciled.targetPlatforms,
+        postType: otherUpdates.post_type ?? (existingPost as any).post_type,
       });
     }
 

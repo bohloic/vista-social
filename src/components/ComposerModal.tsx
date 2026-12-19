@@ -50,6 +50,8 @@ const PUBLISHING_PLATFORMS: Array<{
   { id: 'linkedin', label: 'LinkedIn', badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-500/40' },
   { id: 'twitter', label: 'X', badgeClass: 'bg-slate-600/30 text-slate-200 border-slate-500/40' },
   { id: 'pinterest', label: 'Pinterest', badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
+  { id: 'youtube', label: 'YouTube', badgeClass: 'bg-red-500/20 text-red-300 border-red-500/40' },
+  { id: 'threads', label: 'Threads', badgeClass: 'bg-zinc-600/30 text-zinc-200 border-zinc-500/40' },
   { id: 'whatsapp', label: 'WhatsApp', badgeClass: 'bg-green-500/20 text-green-300 border-green-500/40' },
 ];
 
