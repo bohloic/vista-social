@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { ApiError } from '@/lib/security/guards';
@@ -113,9 +114,22 @@ export async function GET(req: NextRequest) {
     }
 
     const subscriptionByWs = new Map<string, (typeof subscriptionsRaw)[number]>();
+    const nowSubMs = Date.now();
     for (const sub of subscriptionsRaw) {
-      if (sub.workspace_id && !subscriptionByWs.has(sub.workspace_id)) {
+      if (!sub.workspace_id) continue;
+      const isSubCurrentlyActive =
+        sub.status === 'active' &&
+        (!sub.expires_at || new Date(sub.expires_at).getTime() > nowSubMs);
+      const existing = subscriptionByWs.get(sub.workspace_id);
+      if (!existing) {
         subscriptionByWs.set(sub.workspace_id, sub);
+      } else {
+        const existingActive =
+          existing.status === 'active' &&
+          (!existing.expires_at || new Date(existing.expires_at).getTime() > nowSubMs);
+        if (isSubCurrentlyActive && !existingActive) {
+          subscriptionByWs.set(sub.workspace_id, sub);
+        }
       }
     }
 
@@ -337,6 +351,117 @@ export async function GET(req: NextRequest) {
   }
 }
 
+const createWorkspaceSchema = z
+  .object({
+    action: z.literal('create_workspace'),
+    name: z.string().trim().min(2, 'Le nom doit contenir au moins 2 caractères.').max(100),
+    plan: z.enum(['free', 'starter', 'pro', 'agency', 'enterprise']).optional().default('free'),
+  })
+  .strict();
+
+function slugifyWorkspaceName(name: string): string {
+  const base = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `${base || 'espace'}-${suffix}`;
+}
+
+const PLAN_LABELS_FR: Record<string, string> = {
+  free: 'Gratuit',
+  starter: 'Démarrage',
+  pro: 'Pro',
+  agency: 'Agence',
+  enterprise: 'Entreprise',
+};
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const parsed = createWorkspaceSchema.safeParse(body);
+    if (!parsed.success) {
+      await requireVaultSession(req);
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || 'Données de création invalides.' },
+        { status: 422 }
+      );
+    }
+
+    const ctx = await requireVaultSession(req, { requireStepUp: false });
+    const rl = checkRateLimit(`sa_vault_post:${ctx.sessionId}:${ctx.ipAddress}`, {
+      maxTokens: 15,
+      refillRate: 1,
+    });
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { error: 'Trop de requêtes', retryAfter: rl.retryAfter },
+        { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } }
+      );
+    }
+
+    const { name, plan } = parsed.data;
+    const supabase = ctx.supabase;
+    const slug = slugifyWorkspaceName(name);
+    const expiresIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    const { data: createdWs, error: wsErr } = await supabase
+      .from('workspaces')
+      .insert({
+        name,
+        slug,
+        plan,
+        trial_status: plan === 'free' ? 'none' : 'converted',
+        is_suspended: false,
+      })
+      .select('id, name, slug, plan, trial_status, is_suspended, created_at')
+      .single();
+
+    if (wsErr || !createdWs) {
+      throw new ApiError(500, 'WORKSPACE_CREATE_FAILED', wsErr?.message || 'Création de l’espace impossible.');
+    }
+
+    if (plan !== 'free') {
+      const { error: subErr } = await supabase.from('subscriptions').insert({
+        workspace_id: createdWs.id,
+        plan,
+        status: 'active',
+        currency: 'XOF',
+        amount: 0,
+        billing_cycle: 'monthly',
+        expires_at: expiresIso,
+      });
+      if (subErr) {
+        throw new ApiError(500, 'SUBSCRIPTION_CREATE_FAILED', subErr.message);
+      }
+    }
+
+    await recordSuperAdminAudit({
+      supabase,
+      adminUserId: ctx.ownerUserId || ctx.sessionId,
+      adminEmail: ctx.ownerEmail,
+      adminIp: ctx.ipAddress,
+      action: 'vault_create_workspace',
+      targetId: createdWs.id,
+      details: { name, slug, plan },
+    });
+
+    return NextResponse.json(
+      {
+        success: true,
+        workspace: createdWs,
+        message: `Espace de travail « ${createdWs.name} » créé avec succès.`,
+      },
+      { status: 201 }
+    );
+  } catch (err) {
+    return handleVaultError(err);
+  }
+}
+
 export async function DELETE(req: NextRequest) {
   try {
     const ctx = await requireVaultSession(req, { requireStepUp: true });
@@ -367,7 +492,20 @@ export async function DELETE(req: NextRequest) {
         .update({ workspace_id: null })
         .eq('workspace_id', targetWorkspaceId);
 
+      await supabase
+        .from('trial_consumption_ledger')
+        .update({ first_workspace_id: null })
+        .eq('first_workspace_id', targetWorkspaceId);
+
+      await supabase
+        .from('user_device_telemetry')
+        .update({ workspace_id: null })
+        .eq('workspace_id', targetWorkspaceId);
+
       for (const tbl of [
+        'interactions',
+        'ai_usage_logs',
+        'subscription_events',
         'workspace_members',
         'posts',
         'social_accounts',
@@ -433,13 +571,49 @@ export async function DELETE(req: NextRequest) {
         throw new ApiError(403, 'FORBIDDEN', 'Impossible de supprimer le compte Super-Admin.');
       }
 
-      await supabase.from('workspace_members').delete().eq('user_id', targetUserId);
-      await supabase.from('user_profiles').delete().eq('id', targetUserId);
+      for (const ref of [
+        { table: 'workspaces', column: 'owner_user_id' },
+        { table: 'crm_contacts', column: 'owner_id' },
+        { table: 'mobile_money_transactions', column: 'user_id' },
+        { table: 'user_device_telemetry', column: 'user_id' },
+        { table: 'subscription_events', column: 'user_id' },
+        { table: 'ai_usage_logs', column: 'user_id' },
+        { table: 'super_admin_audit_logs', column: 'admin_user_id' },
+      ]) {
+        try {
+          await supabase
+            .from(ref.table)
+            .update({ [ref.column]: null })
+            .eq(ref.column, targetUserId);
+        } catch {
+          // continue cleanup if optional table/column differs
+        }
+      }
 
-      try {
-        await supabase.auth.admin.deleteUser(targetUserId);
-      } catch {
-        // non-fatal
+      const { error: memDelErr } = await supabase
+        .from('workspace_members')
+        .delete()
+        .eq('user_id', targetUserId);
+      if (memDelErr) {
+        throw new ApiError(500, 'USER_MEMBERSHIP_DELETE_FAILED', memDelErr.message);
+      }
+
+      const { data: deletedProfile, error: profDelErr } = await supabase
+        .from('user_profiles')
+        .delete()
+        .eq('id', targetUserId)
+        .select('id')
+        .maybeSingle();
+      if (profDelErr) {
+        throw new ApiError(500, 'USER_DELETE_FAILED', profDelErr.message);
+      }
+      if (!deletedProfile) {
+        throw new ApiError(404, 'USER_NOT_FOUND', 'Compte utilisateur introuvable.');
+      }
+
+      const { error: authDelErr } = await supabase.auth.admin.deleteUser(targetUserId);
+      if (authDelErr && !/not\s*found/i.test(authDelErr.message || '')) {
+        console.warn('[sa-vault] auth.admin.deleteUser warning:', authDelErr.message);
       }
 
       await recordSuperAdminAudit({
@@ -508,12 +682,21 @@ const patchVaultSchema = z.discriminatedUnion('action', [
       reason: z.string().trim().max(300).optional().default(''),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal('update_member_role'),
+      workspaceId: z.string().regex(UUID_REGEX, 'Identifiant workspace UUID invalide'),
+      userId: z.string().regex(UUID_REGEX, 'Identifiant utilisateur UUID invalide'),
+      role: z.enum(['admin', 'manager', 'editor', 'client']),
+    })
+    .strict(),
 ]);
 
 const STEP_UP_REQUIRED_ACTIONS = new Set([
   'toggle_lifetime_free',
   'expire_workspace',
   'suspend_workspace',
+  'update_member_role',
 ]);
 
 export async function PATCH(req: NextRequest) {
@@ -550,45 +733,68 @@ export async function PATCH(req: NextRequest) {
 
     if (payload.action === 'update_workspace_plan') {
       const { workspaceId, plan } = payload;
+      const nowIso = new Date().toISOString();
+      const expiresIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
       const { error: wsErr } = await supabase
         .from('workspaces')
-        .update({ plan })
+        .update({
+          plan,
+          ...(plan === 'free'
+            ? { trial_status: 'expired', downgraded_at: nowIso }
+            : { trial_status: 'converted' }),
+        })
         .eq('id', workspaceId);
       if (wsErr) {
         throw new ApiError(500, 'UPDATE_PLAN_FAILED', wsErr.message);
       }
 
-      const nowIso = new Date().toISOString();
-      const expiresIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const { data: existingSub } = await supabase
+      // Deactivate ALL active subscriptions first so stale duplicate rows cannot override the new plan
+      const { error: deactivateErr } = await supabase
         .from('subscriptions')
-        .select('id')
+        .update({ status: 'inactive', expires_at: nowIso })
         .eq('workspace_id', workspaceId)
-        .limit(1)
-        .maybeSingle();
-
-      if (existingSub?.id) {
-        await supabase
-          .from('subscriptions')
-          .update({
-            plan,
-            status: plan === 'free' ? 'inactive' : 'active',
-            expires_at: plan === 'free' ? nowIso : expiresIso,
-          })
-          .eq('id', existingSub.id);
-      } else if (plan !== 'free') {
-        await supabase.from('subscriptions').insert({
-          workspace_id: workspaceId,
-          plan,
-          status: 'active',
-          currency: 'XOF',
-          amount: 0,
-          billing_cycle: 'monthly',
-          expires_at: expiresIso,
-        });
+        .eq('status', 'active');
+      if (deactivateErr) {
+        throw new ApiError(500, 'SUBSCRIPTION_DEACTIVATE_FAILED', deactivateErr.message);
       }
 
       if (plan !== 'free') {
+        const { data: latestSub } = await supabase
+          .from('subscriptions')
+          .select('id')
+          .eq('workspace_id', workspaceId)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (latestSub?.id) {
+          const { error: updSubErr } = await supabase
+            .from('subscriptions')
+            .update({
+              plan,
+              status: 'active',
+              expires_at: expiresIso,
+            })
+            .eq('id', latestSub.id);
+          if (updSubErr) {
+            throw new ApiError(500, 'SUBSCRIPTION_UPDATE_FAILED', updSubErr.message);
+          }
+        } else {
+          const { error: insSubErr } = await supabase.from('subscriptions').insert({
+            workspace_id: workspaceId,
+            plan,
+            status: 'active',
+            currency: 'XOF',
+            amount: 0,
+            billing_cycle: 'monthly',
+            expires_at: expiresIso,
+          });
+          if (insSubErr) {
+            throw new ApiError(500, 'SUBSCRIPTION_CREATE_FAILED', insSubErr.message);
+          }
+        }
+
         await supabase
           .from('workspace_members')
           .update({ role: 'admin' })
@@ -612,11 +818,12 @@ export async function PATCH(req: NextRequest) {
         details: { plan },
       });
 
+      const planLabel = PLAN_LABELS_FR[plan] || plan.toUpperCase();
       return NextResponse.json({
         success: true,
         workspaceId,
         plan,
-        message: `Plan du workspace mis à jour vers ${plan.toUpperCase()}.`,
+        message: `Forfait de l’espace mis à jour vers « ${planLabel} ».`,
       });
     }
 
@@ -682,6 +889,17 @@ export async function PATCH(req: NextRequest) {
       const { workspaceId, days } = payload;
       const nowIso = new Date().toISOString();
       const trialEndsIso = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+
+      // Deactivate active subscriptions so the 7-day trial is not shadowed by an active paid row
+      const { error: subDeactErr } = await supabase
+        .from('subscriptions')
+        .update({ status: 'inactive', expires_at: nowIso })
+        .eq('workspace_id', workspaceId)
+        .eq('status', 'active');
+      if (subDeactErr) {
+        throw new ApiError(500, 'SUBSCRIPTION_DEACTIVATE_FAILED', subDeactErr.message);
+      }
+
       const { error: wsErr } = await supabase
         .from('workspaces')
         .update({
@@ -729,11 +947,14 @@ export async function PATCH(req: NextRequest) {
     if (payload.action === 'expire_workspace') {
       const { workspaceId } = payload;
       const nowIso = new Date().toISOString();
-      await supabase
+      const { error: subExpErr } = await supabase
         .from('subscriptions')
         .update({ status: 'expired', expires_at: nowIso })
         .eq('workspace_id', workspaceId)
         .eq('status', 'active');
+      if (subExpErr) {
+        throw new ApiError(500, 'SUBSCRIPTION_EXPIRE_FAILED', subExpErr.message);
+      }
 
       const { error: wsErr } = await supabase
         .from('workspaces')
@@ -744,7 +965,7 @@ export async function PATCH(req: NextRequest) {
         })
         .eq('id', workspaceId);
       if (wsErr) {
-        await supabase.from('workspaces').update({ plan: 'free' }).eq('id', workspaceId);
+        throw new ApiError(500, 'EXPIRE_WORKSPACE_FAILED', wsErr.message);
       }
 
       const { data: wsAdmins } = await supabase
@@ -829,6 +1050,70 @@ export async function PATCH(req: NextRequest) {
         message: suspended
           ? 'Espace de travail gelé : tous les accès API/UI de ses membres sont bloqués.'
           : 'Espace de travail réactivé avec succès.',
+      });
+    }
+
+    if (payload.action === 'update_member_role') {
+      const { workspaceId, userId: targetUserId, role } = payload;
+      if (ctx.ownerUserId && targetUserId === ctx.ownerUserId) {
+        throw new ApiError(403, 'FORBIDDEN', 'Impossible de modifier le rôle du propriétaire.');
+      }
+
+      const { data: targetProfile } = await supabase
+        .from('user_profiles')
+        .select('id, role, email')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (!targetProfile) {
+        throw new ApiError(404, 'USER_NOT_FOUND', 'Utilisateur introuvable.');
+      }
+      if (
+        targetProfile.role === 'super_admin' ||
+        targetProfile.email?.toLowerCase() === ctx.ownerEmail
+      ) {
+        throw new ApiError(403, 'FORBIDDEN', 'Impossible de modifier le rôle du Super-Admin.');
+      }
+
+      const { error: wmErr } = await supabase
+        .from('workspace_members')
+        .update({ role })
+        .eq('workspace_id', workspaceId)
+        .eq('user_id', targetUserId);
+      if (wmErr) {
+        throw new ApiError(500, 'UPDATE_MEMBER_ROLE_FAILED', wmErr.message);
+      }
+
+      const { error: profErr } = await supabase
+        .from('user_profiles')
+        .update({ role })
+        .eq('id', targetUserId);
+      if (profErr) {
+        throw new ApiError(500, 'UPDATE_PROFILE_ROLE_FAILED', profErr.message);
+      }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'vault_update_member_role',
+        targetId: targetUserId,
+        details: { workspaceId, role },
+      });
+
+      const roleLabelsFr: Record<string, string> = {
+        admin: 'Administrateur',
+        manager: 'Gestionnaire',
+        editor: 'Éditeur',
+        client: 'Client',
+      };
+      return NextResponse.json({
+        success: true,
+        workspaceId,
+        userId: targetUserId,
+        role,
+        message: `Rôle du membre mis à jour vers « ${roleLabelsFr[role] || role} ».`,
       });
     }
 

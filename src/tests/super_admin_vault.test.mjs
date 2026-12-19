@@ -358,3 +358,91 @@ test('8. Vault UI persists active tab on reload and excludes untranslated Englis
     }
   }
 });
+
+test('9. Vault CRUD uses strict schemas, in-app modals (no window.confirm/prompt), and cleans active subscriptions', () => {
+  const createWorkspaceSchema = z
+    .object({
+      action: z.literal('create_workspace'),
+      name: z.string().trim().min(2).max(100),
+      plan: z.enum(['free', 'starter', 'pro', 'agency', 'enterprise']).optional().default('free'),
+    })
+    .strict();
+
+  assert.equal(
+    createWorkspaceSchema.safeParse({
+      action: 'create_workspace',
+      name: 'Agence Émeraude',
+      plan: 'pro',
+    }).success,
+    true
+  );
+  assert.equal(
+    createWorkspaceSchema.safeParse({
+      action: 'create_workspace',
+      name: 'Agence',
+      is_suspended: true,
+    }).success,
+    false
+  );
+
+  const uuid = '71197180-baef-40aa-9ac9-af9cb3198b95';
+  const updateMemberRoleSchema = z
+    .object({
+      action: z.literal('update_member_role'),
+      workspaceId: z.string().uuid(),
+      userId: z.string().uuid(),
+      role: z.enum(['admin', 'manager', 'editor', 'client']),
+    })
+    .strict();
+
+  assert.equal(
+    updateMemberRoleSchema.safeParse({
+      action: 'update_member_role',
+      workspaceId: uuid,
+      userId: uuid,
+      role: 'manager',
+    }).success,
+    true
+  );
+  assert.equal(
+    updateMemberRoleSchema.safeParse({
+      action: 'update_member_role',
+      workspaceId: uuid,
+      userId: uuid,
+      role: 'super_admin',
+    }).success,
+    false
+  );
+  assert.equal(
+    updateMemberRoleSchema.safeParse({
+      action: 'update_member_role',
+      workspaceId: uuid,
+      userId: uuid,
+      role: 'editor',
+      extra: true,
+    }).success,
+    false
+  );
+
+  const vaultDir = path.join(process.cwd(), 'src', 'components', 'sa-vault');
+  const tsxFiles = fs.readdirSync(vaultDir).filter((f) => f.endsWith('.tsx'));
+  assert.equal(tsxFiles.includes('VaultActionModal.tsx'), true);
+
+  for (const file of tsxFiles) {
+    const content = fs.readFileSync(path.join(vaultDir, file), 'utf8');
+    assert.equal(
+      /\bwindow\.(confirm|prompt)\s*\(|\b(?<!\.)(confirm|prompt)\s*\(/.test(content),
+      false,
+      `${file} ne doit plus utiliser window.confirm/prompt natif`
+    );
+  }
+
+  const overviewRoute = fs.readFileSync(
+    path.join(process.cwd(), 'src', 'app', 'api', 'sa-vault', 'overview', 'route.ts'),
+    'utf8'
+  );
+  assert.match(overviewRoute, /export async function POST\(/);
+  assert.match(overviewRoute, /action:\s*z\.literal\('update_member_role'\)/);
+  assert.match(overviewRoute, /USER_DELETE_FAILED/);
+  assert.match(overviewRoute, /SUBSCRIPTION_DEACTIVATE_FAILED/);
+});

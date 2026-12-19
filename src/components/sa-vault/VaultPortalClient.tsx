@@ -17,7 +17,9 @@ import {
   LogOut,
   Menu,
   PauseCircle,
+  Pencil,
   PlayCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -34,6 +36,15 @@ import { VaultAuthGate, VaultStatusInfo } from './VaultAuthGate';
 import { StepUpModal } from './StepUpModal';
 import { SecuritySnapshot, VaultSecurityPanel } from './VaultSecurityPanel';
 import { InfraSnapshot, VaultInfraPanel } from './VaultInfraPanel';
+import { VaultActionModal, VaultActionModalConfig } from './VaultActionModal';
+
+const PLAN_BADGE_LABELS_FR: Record<string, string> = {
+  free: 'Gratuit',
+  starter: 'Démarrage',
+  pro: 'Pro',
+  agency: 'Agence',
+  enterprise: 'Entreprise',
+};
 
 const VAULT_TABS = [
   'command',
@@ -236,12 +247,27 @@ interface VaultTelemetryData {
 export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
   const [statusLoading, setStatusLoading] = useState(true);
   const [vaultStatus, setVaultStatus] = useState<
-    (VaultStatusInfo & { ownerEmailMasked?: string; sessionExpiresAt?: string | null; stepUpValid?: boolean }) | null
+    | (VaultStatusInfo & {
+        ownerEmailMasked?: string;
+        sessionExpiresAt?: string | null;
+        stepUpValid?: boolean;
+        lastStepUpAt?: string | null;
+      })
+    | null
   >(null);
 
   const [activeTab, setActiveTab] = useState<VaultTab>('command');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    kind: 'success' | 'error' | 'info';
+  } | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [modalConfig, setModalConfig] = useState<VaultActionModalConfig | null>(null);
+  const [createWsOpen, setCreateWsOpen] = useState(false);
+  const [newWsName, setNewWsName] = useState('');
+  const [newWsPlan, setNewWsPlan] = useState<'free' | 'starter' | 'pro' | 'agency' | 'enterprise'>('free');
+  const toastTimerRef = useRef<number | null>(null);
 
   const handleSelectTab = useCallback((nextTab: VaultTab) => {
     setActiveTab(nextTab);
@@ -318,12 +344,45 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
   const [stepUpOpen, setStepUpOpen] = useState(false);
   const stepUpResolverRef = useRef<((verified: boolean) => void) | null>(null);
 
-  const notify = useCallback((msg: string) => {
-    setBannerMsg(msg);
-    setTimeout(() => {
-      setBannerMsg((prev) => (prev === msg ? null : prev));
-    }, 6000);
+  const notify = useCallback((msg: string, explicitKind?: 'success' | 'error' | 'info') => {
+    const kind: 'success' | 'error' | 'info' =
+      explicitKind ||
+      (/^(erreur|impossible|échec)/i.test(msg.trim())
+        ? 'error'
+        : msg.trim().startsWith('✓')
+          ? 'success'
+          : 'info');
+    setToast({ text: msg, kind });
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev?.text === msg ? null : prev));
+    }, 6500);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!vaultStatus?.authenticated) return;
+    const syncStepUpValidity = () => {
+      setVaultStatus((prev) => {
+        if (!prev?.authenticated || !prev.lastStepUpAt) return prev;
+        const ts = new Date(prev.lastStepUpAt).getTime();
+        const isValid = Number.isFinite(ts) && Date.now() - ts <= 5 * 60 * 1000;
+        if (prev.stepUpValid === isValid) return prev;
+        return { ...prev, stepUpValid: isValid };
+      });
+    };
+    const interval = window.setInterval(syncStepUpValidity, 15_000);
+    return () => window.clearInterval(interval);
+  }, [vaultStatus?.authenticated]);
 
   const requestStepUpInteractive = useCallback((): Promise<boolean> => {
     return new Promise((resolve) => {
@@ -349,8 +408,11 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
       });
 
       if (firstRes.status === 404) {
-        // Session expired or revoked -> return to auth gate
-        setVaultStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+        // Only treat stealth 404 (no business error code) as session expired/revoked
+        const errBody = await firstRes.clone().json().catch(() => null);
+        if (!errBody?.code) {
+          setVaultStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+        }
         return firstRes;
       }
 
@@ -359,7 +421,6 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
         if (!verified) {
           return firstRes;
         }
-        setVaultStatus((prev) => (prev ? { ...prev, stepUpValid: true } : prev));
         return await fetch(url, {
           ...init,
           headers,
@@ -513,65 +574,207 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
     }
   };
 
-  const handleOverviewPatch = async (payload: Record<string, unknown>) => {
-    const res = await vaultFetch('/api/sa-vault/overview', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      notify(`✓ ${data.message}`);
-      await loadOverview();
-    } else {
-      notify(`Erreur : ${data?.error || 'Action refusée'}`);
+  const handleOverviewPatch = async (
+    payload: Record<string, unknown>,
+    busyKey?: string
+  ): Promise<boolean> => {
+    if (busyKey) setBusyAction(busyKey);
+    try {
+      const res = await vaultFetch('/api/sa-vault/overview', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        notify(`✓ ${data.message}`, 'success');
+        await loadOverview();
+        return true;
+      }
+      if (res.status === 428) {
+        notify('Confirmation de sécurité annulée. Action non exécutée.', 'info');
+      } else {
+        notify(`Erreur : ${data?.error || 'Action refusée'}`, 'error');
+      }
+      return false;
+    } catch {
+      notify('Erreur réseau lors de la mise à jour.', 'error');
+      return false;
+    } finally {
+      if (busyKey) setBusyAction(null);
     }
   };
 
-  const handleSuspendToggle = async (wsId: string, wsName: string, currentlySuspended: boolean) => {
-    let reason = '';
-    if (!currentlySuspended) {
-      const input = prompt(`Motif de suspension pour « ${wsName} » :`, 'Violation CGU / Impayé');
-      if (input === null) return;
-      reason = input.trim();
-    } else if (!confirm(`Réactiver immédiatement l'espace de travail « ${wsName} » ?`)) {
+  const handleCreateWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newWsName.trim();
+    if (trimmed.length < 2) {
+      notify('Erreur : le nom doit contenir au moins 2 caractères.', 'error');
       return;
     }
-    await handleOverviewPatch({
-      action: 'suspend_workspace',
-      workspaceId: wsId,
-      suspended: !currentlySuspended,
-      reason,
-    });
-  };
-
-  const handleDeleteWorkspace = async (wsId: string, wsName: string) => {
-    if (!confirm(`SUPPRESSION DÉFINITIVE : effacer « ${wsName} » et toutes ses données ?`)) return;
-    const res = await vaultFetch(`/api/sa-vault/overview?workspaceId=${encodeURIComponent(wsId)}`, {
-      method: 'DELETE',
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      notify(`✓ ${data.message}`);
-      await loadOverview();
-    } else {
-      notify(`Erreur : ${data?.error || 'Suppression refusée'}`);
+    setBusyAction('create_ws');
+    try {
+      const res = await vaultFetch('/api/sa-vault/overview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create_workspace',
+          name: trimmed,
+          plan: newWsPlan,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        notify(`✓ ${data.message}`, 'success');
+        setNewWsName('');
+        setNewWsPlan('free');
+        setCreateWsOpen(false);
+        await loadOverview();
+      } else {
+        notify(`Erreur : ${data?.error || 'Création refusée'}`, 'error');
+      }
+    } catch {
+      notify('Erreur réseau lors de la création de l’espace.', 'error');
+    } finally {
+      setBusyAction(null);
     }
   };
 
-  const handleDeleteUser = async (userId: string, name: string) => {
-    if (!confirm(`SUPPRESSION DÉFINITIVE du compte « ${name} » ?`)) return;
-    const res = await vaultFetch(
-      `/api/sa-vault/overview?userId=${encodeURIComponent(userId)}&deleteAccount=1`,
-      { method: 'DELETE' }
-    );
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      notify(`✓ ${data.message}`);
-      await loadOverview();
+  const handleRenameWorkspace = (wsId: string, currentName: string) => {
+    setModalConfig({
+      mode: 'prompt',
+      title: 'Renommer l’espace de travail',
+      description: `Choisissez un nouveau nom pour « ${currentName} ».`,
+      inputLabel: 'Nouveau nom de l’espace',
+      placeholder: 'Ex. : Agence Émeraude',
+      defaultValue: currentName,
+      required: true,
+      confirmLabel: 'Enregistrer',
+      tone: 'primary',
+      onConfirm: async (newName) => {
+        if (newName.length < 2) {
+          throw new Error('Le nom doit contenir au moins 2 caractères.');
+        }
+        await handleOverviewPatch(
+          {
+            action: 'update_workspace_name',
+            workspaceId: wsId,
+            name: newName,
+          },
+          `rename_${wsId}`
+        );
+      },
+    });
+  };
+
+  const handleSuspendToggle = (wsId: string, wsName: string, currentlySuspended: boolean) => {
+    if (!currentlySuspended) {
+      setModalConfig({
+        mode: 'prompt',
+        title: 'Suspendre l’espace de travail',
+        description: `Tous les accès de « ${wsName} » seront bloqués immédiatement jusqu’à réactivation.`,
+        inputLabel: 'Motif de suspension',
+        placeholder: 'Ex. : Violation CGU / Impayé',
+        defaultValue: 'Violation CGU / Impayé',
+        required: false,
+        confirmLabel: 'Suspendre',
+        tone: 'danger',
+        onConfirm: async (reason) => {
+          await handleOverviewPatch(
+            {
+              action: 'suspend_workspace',
+              workspaceId: wsId,
+              suspended: true,
+              reason,
+            },
+            `suspend_${wsId}`
+          );
+        },
+      });
     } else {
-      notify(`Erreur : ${data?.error || 'Suppression refusée'}`);
+      setModalConfig({
+        mode: 'confirm',
+        title: 'Réactiver l’espace de travail',
+        description: `Réactiver immédiatement l’accès pour « ${wsName} » et tous ses membres ?`,
+        confirmLabel: 'Réactiver',
+        tone: 'primary',
+        onConfirm: async () => {
+          await handleOverviewPatch(
+            {
+              action: 'suspend_workspace',
+              workspaceId: wsId,
+              suspended: false,
+              reason: '',
+            },
+            `suspend_${wsId}`
+          );
+        },
+      });
     }
+  };
+
+  const handleDeleteWorkspace = (wsId: string, wsName: string) => {
+    setModalConfig({
+      mode: 'confirm',
+      title: 'Supprimer définitivement l’espace',
+      description: `SUPPRESSION DÉFINITIVE : effacer « ${wsName} » ainsi que toutes ses publications, abonnements, comptes sociaux et données associées ?`,
+      confirmLabel: 'Supprimer définitivement',
+      tone: 'danger',
+      onConfirm: async () => {
+        setBusyAction(`del_ws_${wsId}`);
+        try {
+          const res = await vaultFetch(
+            `/api/sa-vault/overview?workspaceId=${encodeURIComponent(wsId)}`,
+            { method: 'DELETE' }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.success) {
+            notify(`✓ ${data.message}`, 'success');
+            await loadOverview();
+          } else if (res.status === 428) {
+            notify('Confirmation de sécurité annulée. Suppression non exécutée.', 'info');
+          } else {
+            notify(`Erreur : ${data?.error || 'Suppression refusée'}`, 'error');
+          }
+        } catch {
+          notify('Erreur réseau lors de la suppression.', 'error');
+        } finally {
+          setBusyAction(null);
+        }
+      },
+    });
+  };
+
+  const handleDeleteUser = (userId: string, name: string) => {
+    setModalConfig({
+      mode: 'confirm',
+      title: 'Supprimer définitivement le compte',
+      description: `SUPPRESSION DÉFINITIVE du compte utilisateur « ${name} » ? Cette action est irréversible.`,
+      confirmLabel: 'Supprimer le compte',
+      tone: 'danger',
+      onConfirm: async () => {
+        setBusyAction(`del_user_${userId}`);
+        try {
+          const res = await vaultFetch(
+            `/api/sa-vault/overview?userId=${encodeURIComponent(userId)}&deleteAccount=1`,
+            { method: 'DELETE' }
+          );
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data.success) {
+            notify(`✓ ${data.message}`, 'success');
+            await loadOverview();
+          } else if (res.status === 428) {
+            notify('Confirmation de sécurité annulée. Suppression non exécutée.', 'info');
+          } else {
+            notify(`Erreur : ${data?.error || 'Suppression refusée'}`, 'error');
+          }
+        } catch {
+          notify('Erreur réseau lors de la suppression du compte.', 'error');
+        } finally {
+          setBusyAction(null);
+        }
+      },
+    });
   };
 
   const handleSyncExpirations = async () => {
@@ -584,43 +787,53 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        notify(`✓ ${data.message}`);
+        notify(`✓ ${data.message}`, 'success');
         await Promise.all([loadOverview(), loadTelemetry()]);
       } else {
-        notify(`Erreur : ${data?.error || 'Synchronisation impossible'}`);
+        notify(`Erreur : ${data?.error || 'Synchronisation impossible'}`, 'error');
       }
+    } catch {
+      notify('Erreur réseau lors de la synchronisation.', 'error');
     } finally {
       setSyncingExpirations(false);
     }
   };
 
-  const handleResetTrial = async (entry: {
+  const handleResetTrial = (entry: {
     email_hash: string;
     device_fingerprint_hash?: string | null;
     first_workspace_id?: string | null;
     email_masked: string;
   }) => {
-    if (!confirm(`Réinitialiser l'éligibilité d'essai pour ${entry.email_masked} ?`)) return;
-    const res = await vaultFetch('/api/sa-vault/telemetry', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'reset_trial_eligibility',
-        emailHash: entry.email_hash,
-        ...(entry.device_fingerprint_hash
-          ? { deviceFingerprintHash: entry.device_fingerprint_hash }
-          : {}),
-        ...(entry.first_workspace_id ? { workspaceId: entry.first_workspace_id } : {}),
-        grantFreshTrial: true,
-      }),
+    setModalConfig({
+      mode: 'confirm',
+      title: 'Réinitialiser l’éligibilité d’essai',
+      description: `Autoriser un nouvel essai de 7 jours pour ${entry.email_masked} ?`,
+      confirmLabel: 'Réinitialiser l’essai',
+      tone: 'warning',
+      onConfirm: async () => {
+        const res = await vaultFetch('/api/sa-vault/telemetry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'reset_trial_eligibility',
+            emailHash: entry.email_hash,
+            ...(entry.device_fingerprint_hash
+              ? { deviceFingerprintHash: entry.device_fingerprint_hash }
+              : {}),
+            ...(entry.first_workspace_id ? { workspaceId: entry.first_workspace_id } : {}),
+            grantFreshTrial: true,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          notify(`✓ ${data.message}`, 'success');
+          await Promise.all([loadTelemetry(), loadOverview()]);
+        } else {
+          notify(`Erreur : ${data?.error || 'Réinitialisation refusée'}`, 'error');
+        }
+      },
     });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      notify(`✓ ${data.message}`);
-      await Promise.all([loadTelemetry(), loadOverview()]);
-    } else {
-      notify(`Erreur : ${data?.error || 'Réinitialisation refusée'}`);
-    }
   };
 
   const handleSaveMaintenance = async (e: React.FormEvent) => {
@@ -877,15 +1090,6 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {bannerMsg && (
-            <div className="p-3.5 rounded-2xl bg-violet-500/15 border border-violet-500/40 text-xs text-violet-100 font-semibold flex items-center justify-between">
-              <span>{bannerMsg}</span>
-              <button type="button" onClick={() => setBannerMsg(null)} className="text-slate-300 hover:text-white">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
           {/* TAB 1: COMMAND CENTER & KPIs */}
           {activeTab === 'command' && (
             <div className="space-y-6">
@@ -1007,7 +1211,14 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   </select>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCreateWsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Nouvel espace
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleDownloadCsv('workspaces')}
@@ -1025,6 +1236,70 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                 </div>
               </div>
 
+              {createWsOpen && (
+                <form
+                  onSubmit={handleCreateWorkspace}
+                  className="p-4 rounded-2xl bg-slate-900 border border-violet-500/40 flex flex-col sm:flex-row sm:items-end gap-3"
+                >
+                  <div className="flex-1 space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-300">
+                      Nom du nouvel espace
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={100}
+                      value={newWsName}
+                      onChange={(e) => setNewWsName(e.target.value)}
+                      placeholder="Ex. : Studio Émeraude"
+                      className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+                  <div className="sm:w-44 space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-300">
+                      Forfait initial
+                    </label>
+                    <select
+                      value={newWsPlan}
+                      onChange={(e) =>
+                        setNewWsPlan(
+                          e.target.value as 'free' | 'starter' | 'pro' | 'agency' | 'enterprise'
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    >
+                      <option value="free">Forfait Gratuit</option>
+                      <option value="starter">Démarrage</option>
+                      <option value="pro">Pro</option>
+                      <option value="agency">Agence</option>
+                      <option value="enterprise">Entreprise</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCreateWsOpen(false)}
+                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer"
+                    >
+                      Annuler
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busyAction === 'create_ws'}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {busyAction === 'create_ws' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" />
+                      )}
+                      <span>Créer</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+
               <div className="space-y-4">
                 {filteredWorkspaces.map((ws) => (
                   <div
@@ -1040,8 +1315,23 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                         <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="text-sm font-bold text-white">{ws.name}</h4>
                           <span className="text-[10px] px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/30 font-bold">
-                            {ws.badgeLabel || ws.plan.toUpperCase()}
+                            Forfait : {PLAN_BADGE_LABELS_FR[ws.plan] || ws.plan.toUpperCase()}
                           </span>
+                          {ws.trial_status === 'active' && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+                              Essai 7j actif{ws.trialDaysRemaining ? ` · ${ws.trialDaysRemaining} j` : ''}
+                            </span>
+                          )}
+                          {ws.isExpired && ws.trial_status !== 'active' && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-bold">
+                              Expiré
+                            </span>
+                          )}
+                          {ws.accessTier === 'super_admin' && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold">
+                              Accès Propriétaire
+                            </span>
+                          )}
                           {ws.is_suspended && (
                             <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold">
                               SUSPENDU {ws.suspended_reason ? `(${ws.suspended_reason})` : ''}
@@ -1057,14 +1347,18 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                       <div className="flex flex-wrap items-center gap-2">
                         <select
                           value={ws.plan}
+                          disabled={busyAction === `plan_${ws.id}`}
                           onChange={(e) =>
-                            handleOverviewPatch({
-                              action: 'update_workspace_plan',
-                              workspaceId: ws.id,
-                              plan: e.target.value,
-                            })
+                            void handleOverviewPatch(
+                              {
+                                action: 'update_workspace_plan',
+                                workspaceId: ws.id,
+                                plan: e.target.value,
+                              },
+                              `plan_${ws.id}`
+                            )
                           }
-                          className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white cursor-pointer"
+                          className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white cursor-pointer disabled:opacity-50"
                         >
                           <option value="free">Forfait Gratuit</option>
                           <option value="starter">Démarrage</option>
@@ -1075,58 +1369,92 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
 
                         <button
                           type="button"
-                          onClick={() =>
-                            handleOverviewPatch({
-                              action: 'grant_trial',
-                              workspaceId: ws.id,
-                              days: 7,
-                            })
-                          }
-                          className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer"
+                          disabled={busyAction === `rename_${ws.id}`}
+                          onClick={() => handleRenameWorkspace(ws.id, ws.name)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          title="Renommer cet espace de travail"
                         >
-                          Essai 7j
+                          {busyAction === `rename_${ws.id}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Pencil className="w-3 h-3" />
+                          )}
+                          <span>Renommer</span>
                         </button>
 
                         <button
                           type="button"
+                          disabled={busyAction === `trial_${ws.id}`}
                           onClick={() =>
-                            handleOverviewPatch({
-                              action: 'expire_workspace',
-                              workspaceId: ws.id,
-                            })
+                            void handleOverviewPatch(
+                              {
+                                action: 'grant_trial',
+                                workspaceId: ws.id,
+                                days: 7,
+                              },
+                              `trial_${ws.id}`
+                            )
                           }
-                          className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-bold cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                         >
-                          Passer en Gratuit
+                          {busyAction === `trial_${ws.id}` && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          <span>Essai 7j</span>
                         </button>
 
                         <button
                           type="button"
+                          disabled={busyAction === `expire_${ws.id}`}
+                          onClick={() =>
+                            void handleOverviewPatch(
+                              {
+                                action: 'expire_workspace',
+                                workspaceId: ws.id,
+                              },
+                              `expire_${ws.id}`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {busyAction === `expire_${ws.id}` && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          <span>Passer en Gratuit</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyAction === `suspend_${ws.id}`}
                           onClick={() => handleSuspendToggle(ws.id, ws.name, Boolean(ws.is_suspended))}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer disabled:opacity-50 ${
                             ws.is_suspended
                               ? 'bg-emerald-600 text-white border-emerald-500'
                               : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/30'
                           }`}
                         >
-                          {ws.is_suspended ? (
-                            <>
-                              <PlayCircle className="w-3.5 h-3.5" /> Réactiver
-                            </>
+                          {busyAction === `suspend_${ws.id}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : ws.is_suspended ? (
+                            <PlayCircle className="w-3.5 h-3.5" />
                           ) : (
-                            <>
-                              <PauseCircle className="w-3.5 h-3.5" /> Suspendre
-                            </>
+                            <PauseCircle className="w-3.5 h-3.5" />
                           )}
+                          <span>{ws.is_suspended ? 'Réactiver' : 'Suspendre'}</span>
                         </button>
 
                         <button
                           type="button"
+                          disabled={busyAction === `del_ws_${ws.id}`}
                           onClick={() => handleDeleteWorkspace(ws.id, ws.name)}
-                          className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 cursor-pointer"
+                          className="p-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 cursor-pointer disabled:opacity-50"
                           title="Supprimer cet espace de travail"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {busyAction === `del_ws_${ws.id}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       </div>
                     </div>
@@ -1148,33 +1476,76 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                               </p>
                               <p className="text-[10px] text-slate-400 truncate">{m.email}</p>
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                              {m.role !== 'super_admin' && (
+                                <select
+                                  value={
+                                    ['admin', 'manager', 'editor', 'client'].includes(
+                                      m.role.toLowerCase()
+                                    )
+                                      ? m.role.toLowerCase()
+                                      : 'editor'
+                                  }
+                                  disabled={busyAction === `role_${m.id}`}
+                                  onChange={(e) =>
+                                    void handleOverviewPatch(
+                                      {
+                                        action: 'update_member_role',
+                                        workspaceId: ws.id,
+                                        userId: m.id,
+                                        role: e.target.value,
+                                      },
+                                      `role_${m.id}`
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[10px] text-slate-200 cursor-pointer disabled:opacity-50"
+                                  title="Modifier le rôle"
+                                >
+                                  <option value="admin">Administrateur</option>
+                                  <option value="manager">Gestionnaire</option>
+                                  <option value="editor">Éditeur</option>
+                                  <option value="client">Client</option>
+                                </select>
+                              )}
                               <button
                                 type="button"
+                                disabled={busyAction === `lifetime_${m.id}`}
                                 onClick={() =>
-                                  handleOverviewPatch({
-                                    action: 'toggle_lifetime_free',
-                                    userId: m.id,
-                                    isLifetimeFree: !m.is_lifetime_free,
-                                  })
+                                  void handleOverviewPatch(
+                                    {
+                                      action: 'toggle_lifetime_free',
+                                      userId: m.id,
+                                      isLifetimeFree: !m.is_lifetime_free,
+                                    },
+                                    `lifetime_${m.id}`
+                                  )
                                 }
-                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer ${
+                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer disabled:opacity-50 ${
                                   m.is_lifetime_free
                                     ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                                     : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
                                 }`}
                               >
-                                <Crown className="w-3 h-3" />
+                                {busyAction === `lifetime_${m.id}` ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Crown className="w-3 h-3" />
+                                )}
                                 <span>{m.is_lifetime_free ? 'Gratuit à vie' : 'Offrir à vie'}</span>
                               </button>
                               {m.role !== 'super_admin' && (
                                 <button
                                   type="button"
+                                  disabled={busyAction === `del_user_${m.id}`}
                                   onClick={() => handleDeleteUser(m.id, m.full_name)}
-                                  className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                                  className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer disabled:opacity-50"
                                   title="Supprimer compte"
                                 >
-                                  <Trash2 className="w-3 h-3" />
+                                  {busyAction === `del_user_${m.id}` ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3 h-3" />
+                                  )}
                                 </button>
                               )}
                             </div>
@@ -1185,6 +1556,75 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   </div>
                 ))}
               </div>
+
+              {(overview?.unassignedUsers || []).length > 0 && (
+                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                  <h4 className="text-sm font-bold text-white">
+                    Utilisateurs sans espace ({overview?.unassignedUsers.length})
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {(overview?.unassignedUsers || []).map((u) => (
+                      <div
+                        key={u.id}
+                        className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-200 truncate">
+                            {u.full_name}{' '}
+                            <span className="text-[10px] font-normal text-slate-400">
+                              ({formatRoleFr(u.role)})
+                            </span>
+                          </p>
+                          <p className="text-[10px] text-slate-400 truncate">{u.email}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyAction === `lifetime_${u.id}`}
+                            onClick={() =>
+                              void handleOverviewPatch(
+                                {
+                                  action: 'toggle_lifetime_free',
+                                  userId: u.id,
+                                  isLifetimeFree: !u.is_lifetime_free,
+                                },
+                                `lifetime_${u.id}`
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer disabled:opacity-50 ${
+                              u.is_lifetime_free
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                            }`}
+                          >
+                            {busyAction === `lifetime_${u.id}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Crown className="w-3 h-3" />
+                            )}
+                            <span>{u.is_lifetime_free ? 'Gratuit à vie' : 'Offrir à vie'}</span>
+                          </button>
+                          {u.role !== 'super_admin' && (
+                            <button
+                              type="button"
+                              disabled={busyAction === `del_user_${u.id}`}
+                              onClick={() => handleDeleteUser(u.id, u.full_name)}
+                              className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer disabled:opacity-50"
+                              title="Supprimer compte"
+                            >
+                              {busyAction === `del_user_${u.id}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1564,14 +2004,25 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                   </div>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={maintenanceSaving}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                >
-                  {maintenanceSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                  <span>Enregistrer la configuration maintenance</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  {overview?.maintenance &&
+                    (Boolean(overview.maintenance.enabled) !== maintenanceForm.enabled ||
+                      (overview.maintenance.message || '') !== maintenanceForm.message ||
+                      (overview.maintenance.estimatedReturn || '') !== maintenanceForm.estimatedReturn) && (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        Modifications non enregistrées
+                      </span>
+                    )}
+                  <button
+                    type="submit"
+                    disabled={maintenanceSaving}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {maintenanceSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>Enregistrer la configuration maintenance</span>
+                  </button>
+                </div>
               </form>
 
               <VaultInfraPanel infra={infra} loading={infraLoading} onRefresh={loadInfra} />
@@ -1594,6 +2045,44 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
         </main>
       </div>
 
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-2xl border shadow-2xl text-xs font-semibold flex items-center gap-3 backdrop-blur-md ${
+            toast.kind === 'error'
+              ? 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+              : toast.kind === 'success'
+                ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
+                : 'bg-slate-900/95 border-violet-500/50 text-violet-100'
+          }`}
+        >
+          {toast.kind === 'error' ? (
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          ) : (
+            <CheckCircle2
+              className={`w-4 h-4 shrink-0 ${
+                toast.kind === 'success' ? 'text-emerald-400' : 'text-violet-400'
+              }`}
+            />
+          )}
+          <span className="leading-snug">{toast.text}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label="Fermer la notification"
+            className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      <VaultActionModal
+        config={modalConfig}
+        onClose={() => setModalConfig(null)}
+      />
+
       <StepUpModal
         open={stepUpOpen}
         vaultSlug={vaultSlug}
@@ -1602,10 +2091,18 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
           stepUpResolverRef.current?.(false);
           stepUpResolverRef.current = null;
         }}
-        onVerified={() => {
+        onVerified={(verifiedAt) => {
+          const ts = verifiedAt || new Date().toISOString();
           setStepUpOpen(false);
-          stepUpResolverRef.current?.(true);
-          stepUpResolverRef.current = null;
+          setVaultStatus((prev) =>
+            prev ? { ...prev, stepUpValid: true, lastStepUpAt: ts } : prev
+          );
+          if (stepUpResolverRef.current) {
+            stepUpResolverRef.current(true);
+            stepUpResolverRef.current = null;
+          } else {
+            notify('✓ Double vérification confirmée pour 5 minutes.', 'success');
+          }
         }}
       />
     </div>

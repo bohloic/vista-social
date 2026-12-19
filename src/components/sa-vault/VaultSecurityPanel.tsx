@@ -17,6 +17,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { createPasskeyCredential, isWebAuthnSupported } from './webauthn-browser';
+import { VaultActionModal, VaultActionModalConfig } from './VaultActionModal';
 
 export interface SecuritySnapshot {
   currentSessionId: string;
@@ -100,6 +101,7 @@ export function VaultSecurityPanel({
   const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [modalConfig, setModalConfig] = useState<VaultActionModalConfig | null>(null);
 
   const handleRegisterPasskey = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,8 +150,7 @@ export function VaultSecurityPanel({
     }
   };
 
-  const handleDeletePasskey = async (id: string, name: string) => {
-    if (!confirm(`Supprimer la clé biométrique « ${name} » ?`)) return;
+  const executeDeletePasskey = async (id: string) => {
     setBusyAction(`del_pk_${id}`);
     try {
       const res = await vaultFetch(`/api/sa-vault/auth/passkeys?id=${encodeURIComponent(id)}`, {
@@ -167,12 +168,18 @@ export function VaultSecurityPanel({
     }
   };
 
-  const runSecurityAction = async (
-    key: string,
-    payload: Record<string, unknown>,
-    confirmMsg?: string
-  ) => {
-    if (confirmMsg && !confirm(confirmMsg)) return;
+  const handleDeletePasskey = (id: string, name: string) => {
+    setModalConfig({
+      mode: 'confirm',
+      title: 'Supprimer la clé biométrique',
+      description: `Supprimer définitivement la clé biométrique « ${name} » ?`,
+      confirmLabel: 'Supprimer',
+      tone: 'danger',
+      onConfirm: () => executeDeletePasskey(id),
+    });
+  };
+
+  const executeSecurityAction = async (key: string, payload: Record<string, unknown>) => {
     setBusyAction(key);
     try {
       const res = await vaultFetch('/api/sa-vault/security', {
@@ -197,6 +204,25 @@ export function VaultSecurityPanel({
     } finally {
       setBusyAction(null);
     }
+  };
+
+  const runSecurityAction = (
+    key: string,
+    payload: Record<string, unknown>,
+    confirmOptions?: { title: string; description: string; confirmLabel?: string; tone?: 'danger' | 'warning' | 'primary' }
+  ) => {
+    if (confirmOptions) {
+      setModalConfig({
+        mode: 'confirm',
+        title: confirmOptions.title,
+        description: confirmOptions.description,
+        confirmLabel: confirmOptions.confirmLabel || 'Confirmer',
+        tone: confirmOptions.tone || 'danger',
+        onConfirm: () => executeSecurityAction(key, payload),
+      });
+      return;
+    }
+    void executeSecurityAction(key, payload);
   };
 
   const handleRotatePassphrase = async (e: React.FormEvent) => {
@@ -271,7 +297,12 @@ export function VaultSecurityPanel({
                 runSecurityAction(
                   'kill_others',
                   { action: 'kill_switch_all_sessions', includeCurrent: false },
-                  'Révoquer toutes les AUTRES sessions actives du coffre ?'
+                  {
+                    title: 'Couper les autres sessions',
+                    description: 'Révoquer immédiatement toutes les AUTRES sessions actives du coffre ?',
+                    confirmLabel: 'Révoquer',
+                    tone: 'warning',
+                  }
                 )
               }
               className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 text-xs font-bold cursor-pointer disabled:opacity-50"
@@ -285,7 +316,12 @@ export function VaultSecurityPanel({
                 runSecurityAction(
                   'kill_all',
                   { action: 'kill_switch_all_sessions', includeCurrent: true },
-                  'ATTENTION : Verrouiller TOUTES les sessions y compris celle-ci ?'
+                  {
+                    title: 'Arrêt d’urgence global',
+                    description: 'ATTENTION : Verrouiller TOUTES les sessions du coffre, y compris votre session actuelle ?',
+                    confirmLabel: 'Tout verrouiller',
+                    tone: 'danger',
+                  }
                 )
               }
               className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
@@ -345,7 +381,12 @@ export function VaultSecurityPanel({
                 runSecurityAction(
                   'regen_codes',
                   { action: 'regenerate_recovery_codes' },
-                  'Générer 8 nouveaux codes de secours ? Les anciens seront annulés.'
+                  {
+                    title: 'Régénérer les codes de secours',
+                    description: 'Générer 8 nouveaux codes de secours ? Les anciens codes seront définitivement annulés.',
+                    confirmLabel: 'Régénérer',
+                    tone: 'warning',
+                  }
                 )
               }
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-bold cursor-pointer"
@@ -539,13 +580,25 @@ export function VaultSecurityPanel({
                   {!isRevoked && (
                     <button
                       type="button"
+                      disabled={busyAction === 'rev_s_' + s.id}
                       onClick={() =>
-                        runSecurityAction('rev_s_' + s.id, {
-                          action: 'revoke_session',
-                          sessionId: s.id,
-                        })
+                        runSecurityAction(
+                          'rev_s_' + s.id,
+                          {
+                            action: 'revoke_session',
+                            sessionId: s.id,
+                          },
+                          {
+                            title: 'Révoquer la session',
+                            description: isCurrent
+                              ? 'Révoquer votre session actuelle ? Vous serez déconnecté immédiatement.'
+                              : `Révoquer la session « ${s.device_label} » ?`,
+                            confirmLabel: 'Révoquer',
+                            tone: 'danger',
+                          }
+                        )
                       }
-                      className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[10px] font-bold shrink-0 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
                     >
                       Révoquer
                     </button>
@@ -581,13 +634,23 @@ export function VaultSecurityPanel({
                 ) : (
                   <button
                     type="button"
+                    disabled={busyAction === 'rev_d_' + d.id}
                     onClick={() =>
-                      runSecurityAction('rev_d_' + d.id, {
-                        action: 'revoke_device',
-                        deviceId: d.id,
-                      })
+                      runSecurityAction(
+                        'rev_d_' + d.id,
+                        {
+                          action: 'revoke_device',
+                          deviceId: d.id,
+                        },
+                        {
+                          title: 'Révoquer l’appareil reconnu',
+                          description: `Retirer la confiance accordée à l’appareil « ${d.label} » ?`,
+                          confirmLabel: 'Révoquer',
+                          tone: 'warning',
+                        }
+                      )
                     }
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 text-[10px] font-bold cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 text-[10px] font-bold cursor-pointer disabled:opacity-50"
                   >
                     Révoquer
                   </button>
@@ -653,6 +716,11 @@ export function VaultSecurityPanel({
           </table>
         </div>
       </div>
+
+      <VaultActionModal
+        config={modalConfig}
+        onClose={() => setModalConfig(null)}
+      />
     </div>
   );
 }

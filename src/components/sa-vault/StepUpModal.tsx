@@ -12,7 +12,7 @@ interface StepUpModalProps {
   open: boolean;
   vaultSlug: string;
   onClose: () => void;
-  onVerified: () => void;
+  onVerified: (lastStepUpAt?: string) => void;
 }
 
 export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModalProps) {
@@ -54,7 +54,7 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
   const handleVerifyTotp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!/^\d{6}$/.test(totpCode.trim())) {
-      setError('Entrez un code Authenticator à 6 chiffres.');
+      setError('Saisissez un code d’authentification à 6 chiffres.');
       return;
     }
     setSubmitting(true);
@@ -73,7 +73,7 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        onVerified();
+        onVerified(data.lastStepUpAt);
       } else {
         setError(data?.error || 'Code d’authentification refusé.');
       }
@@ -104,7 +104,7 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        onVerified();
+        onVerified(data.lastStepUpAt);
       } else {
         setError(data?.error || 'Clé biométrique refusée.');
       }
@@ -173,6 +173,7 @@ export function StepUpModal({ open, vaultSlug, onClose, onVerified }: StepUpModa
                     <input
                       type="text"
                       inputMode="numeric"
+                      autoFocus
                       maxLength={6}
                       placeholder="000000"
                       value={totpCode}

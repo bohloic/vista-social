@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
     });
     if (!rl.allowed) {
       return NextResponse.json(
-        { error: 'Trop de tentatives Step-Up.', retryAfter: rl.retryAfter },
+        { error: 'Trop de tentatives de confirmation.', retryAfter: rl.retryAfter },
         { status: 429, headers: { 'Retry-After': String(rl.retryAfter) } }
       );
     }
@@ -60,7 +60,7 @@ export async function POST(req: NextRequest) {
     const parsed = stepUpSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.issues[0]?.message || 'Requête Step-Up invalide' },
+        { error: parsed.error.issues[0]?.message || 'Requête de confirmation invalide' },
         { status: 422 }
       );
     }
@@ -111,11 +111,16 @@ export async function POST(req: NextRequest) {
     // Verify Step-Up
     const { totpCode, challengeId, webauthn } = parsed.data;
     if (!totpCode && !webauthn) {
-      throw new ApiError(422, 'MISSING_MFA', 'Fournissez un code Authenticator ou votre Passkey.');
+      throw new ApiError(
+        422,
+        'MISSING_MFA',
+        'Fournissez un code d’authentification à 6 chiffres ou votre clé biométrique.'
+      );
     }
 
     let verified = false;
     let method = '';
+    let totpReason: 'INVALID_FORMAT' | 'REPLAYED' | 'EXPIRED_OR_INVALID' | undefined;
 
     if (totpCode) {
       const { data: cfg } = await ctx.supabase
@@ -138,6 +143,8 @@ export async function POST(req: NextRequest) {
             .from('super_admin_vault_config')
             .update({ totp_last_used_step: check.step })
             .eq('singleton_key', 'primary');
+        } else {
+          totpReason = check.reason;
         }
       }
     }
@@ -187,6 +194,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (!verified) {
+      if (totpReason === 'REPLAYED') {
+        throw new ApiError(
+          401,
+          'STEP_UP_TOTP_REPLAYED',
+          'Ce code vient déjà d’être utilisé. Attendez le prochain code à 6 chiffres (renouvelé toutes les 30 secondes).'
+        );
+      }
       throw new ApiError(401, 'STEP_UP_FAILED', 'Re-authentification invalide ou expirée.');
     }
 
