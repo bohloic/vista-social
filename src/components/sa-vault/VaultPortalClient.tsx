@@ -37,6 +37,21 @@ import { StepUpModal } from './StepUpModal';
 import { SecuritySnapshot, VaultSecurityPanel } from './VaultSecurityPanel';
 import { InfraSnapshot, VaultInfraPanel } from './VaultInfraPanel';
 import { VaultActionModal, VaultActionModalConfig } from './VaultActionModal';
+import {
+  PaymentStatusFilter,
+  PeriodFilter,
+  SocialStatusFilter,
+  TrialLedgerStatusFilter,
+  WorkspacePlanFilter,
+  WorkspaceStateFilter,
+  filterPayments,
+  filterSocialAccounts,
+  filterTelemetryEvents,
+  filterTrialLedger,
+  filterWorkspaces,
+  matchesSearchTokens,
+  normalizePaymentStatusGroup,
+} from '@/lib/super-admin/filters';
 
 const PLAN_BADGE_LABELS_FR: Record<string, string> = {
   free: 'Gratuit',
@@ -65,16 +80,10 @@ function isVaultTab(value: string | null | undefined): value is VaultTab {
 }
 
 function formatPaymentStatusFr(status: string): string {
-  switch (status.toUpperCase()) {
-    case 'SUCCESS':
-      return 'Validé';
-    case 'PENDING':
-      return 'En attente';
-    case 'FAILED':
-      return 'Échoué';
-    default:
-      return status;
-  }
+  const group = normalizePaymentStatusGroup(status);
+  if (group === 'SUCCESS') return 'Validé';
+  if (group === 'PENDING') return 'En attente';
+  return 'Échoué';
 }
 
 function formatRoleFr(role: string): string {
@@ -327,11 +336,20 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
 
   // Filters & forms
   const [wsSearch, setWsSearch] = useState('');
-  const [wsFilter, setWsFilter] = useState<'all' | 'paid' | 'trial' | 'expired' | 'suspended'>('all');
+  const [wsFilter, setWsFilter] = useState<WorkspaceStateFilter>('all');
+  const [wsPlanFilter, setWsPlanFilter] = useState<WorkspacePlanFilter>('all');
   const [paySearch, setPaySearch] = useState('');
-  const [payStatusFilter, setPayStatusFilter] = useState<'all' | 'SUCCESS' | 'PENDING' | 'FAILED'>('all');
+  const [payStatusFilter, setPayStatusFilter] = useState<PaymentStatusFilter>('all');
+  const [payProviderFilter, setPayProviderFilter] = useState<string>('all');
+  const [payPlanFilter, setPayPlanFilter] = useState<string>('all');
+  const [payPeriodFilter, setPayPeriodFilter] = useState<PeriodFilter>('all');
+  const [accSearch, setAccSearch] = useState('');
+  const [accPlatformFilter, setAccPlatformFilter] = useState<string>('all');
+  const [accStatusFilter, setAccStatusFilter] = useState<SocialStatusFilter>('all');
   const [telSearch, setTelSearch] = useState('');
-  const [telRiskOnly, setTelRiskOnly] = useState(false);
+  const [telRiskMin, setTelRiskMin] = useState<0 | 25 | 50>(0);
+  const [telEventTypeFilter, setTelEventTypeFilter] = useState<string>('all');
+  const [telLedgerStatusFilter, setTelLedgerStatusFilter] = useState<TrialLedgerStatusFilter>('all');
   const [syncingExpirations, setSyncingExpirations] = useState(false);
   const [maintenanceForm, setMaintenanceForm] = useState({
     enabled: false,
@@ -476,7 +494,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
       setTelemetryLoading(true);
       try {
         const qVal = qOverride !== undefined ? qOverride : telSearch;
-        const rVal = riskOverride !== undefined ? riskOverride : telRiskOnly;
+        const rVal = riskOverride !== undefined ? riskOverride : telRiskMin >= 25;
         const sp = new URLSearchParams();
         if (qVal.trim()) sp.set('q', qVal.trim());
         if (rVal) sp.set('riskOnly', '1');
@@ -489,7 +507,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
         setTelemetryLoading(false);
       }
     },
-    [vaultFetch, telSearch, telRiskOnly]
+    [vaultFetch, telSearch, telRiskMin]
   );
 
   const loadInfra = useCallback(async () => {
@@ -857,40 +875,116 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
     }
   };
 
-  const filteredWorkspaces = useMemo(() => {
-    const list = overview?.workspaces || [];
-    const q = wsSearch.trim().toLowerCase();
-    return list.filter((ws) => {
-      if (wsFilter === 'suspended' && !ws.is_suspended) return false;
-      if (wsFilter === 'paid' && ws.accessTier !== 'paid' && ws.accessTier !== 'lifetime_free') return false;
-      if (wsFilter === 'trial' && ws.accessTier !== 'trial') return false;
-      if (wsFilter === 'expired' && !ws.isExpired) return false;
-      if (!q) return true;
-      return (
-        ws.name.toLowerCase().includes(q) ||
-        ws.slug.toLowerCase().includes(q) ||
-        ws.members.some(
-          (m) => m.email.toLowerCase().includes(q) || m.full_name.toLowerCase().includes(q)
-        )
-      );
-    });
-  }, [overview, wsSearch, wsFilter]);
+  const filteredWorkspaces = useMemo(
+    () =>
+      filterWorkspaces(overview?.workspaces || [], {
+        search: wsSearch,
+        stateFilter: wsFilter,
+        planFilter: wsPlanFilter,
+      }),
+    [overview, wsSearch, wsFilter, wsPlanFilter]
+  );
 
-  const filteredPayments = useMemo(() => {
-    const list = overview?.payments || [];
-    const q = paySearch.trim().toLowerCase();
-    return list.filter((p) => {
-      const st = String(p.status || '').toUpperCase();
-      if (payStatusFilter !== 'all' && st !== payStatusFilter) return false;
-      if (!q) return true;
-      return (
-        p.workspace_name.toLowerCase().includes(q) ||
-        String(p.payer_email || '').toLowerCase().includes(q) ||
-        String(p.payer_phone || '').toLowerCase().includes(q) ||
-        String(p.transaction_ref || '').toLowerCase().includes(q)
-      );
-    });
-  }, [overview, paySearch, payStatusFilter]);
+  const filteredUnassignedUsers = useMemo(() => {
+    const list = overview?.unassignedUsers || [];
+    if (!wsSearch.trim()) return list;
+    return list.filter((u) => matchesSearchTokens([u.id, u.full_name, u.email, u.role], wsSearch));
+  }, [overview, wsSearch]);
+
+  const paymentProviders = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of overview?.payments || []) {
+      const val = String(p.provider || '').trim();
+      if (val) set.add(val);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [overview]);
+
+  const paymentPlans = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of overview?.payments || []) {
+      const val = String(p.plan || '').trim().toLowerCase();
+      if (val) set.add(val);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [overview]);
+
+  const filteredPayments = useMemo(
+    () =>
+      filterPayments(overview?.payments || [], {
+        search: paySearch,
+        statusFilter: payStatusFilter,
+        providerFilter: payProviderFilter,
+        planFilter: payPlanFilter,
+        periodFilter: payPeriodFilter,
+      }),
+    [overview, paySearch, payStatusFilter, payProviderFilter, payPlanFilter, payPeriodFilter]
+  );
+
+  const socialPlatforms = useMemo(() => {
+    const set = new Set<string>();
+    for (const acc of overview?.socialAccounts || []) {
+      const val = String(acc.platform || '').trim().toLowerCase();
+      if (val) set.add(val);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [overview]);
+
+  const filteredSocialAccounts = useMemo(
+    () =>
+      filterSocialAccounts(overview?.socialAccounts || [], {
+        search: accSearch,
+        platformFilter: accPlatformFilter,
+        statusFilter: accStatusFilter,
+      }),
+    [overview, accSearch, accPlatformFilter, accStatusFilter]
+  );
+
+  const telemetryEventTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const ev of telemetry?.telemetryEvents || []) {
+      const val = String(ev.event_type || '').trim();
+      if (val) set.add(val);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'fr'));
+  }, [telemetry]);
+
+  const filteredTrialLedger = useMemo(
+    () =>
+      filterTrialLedger(telemetry?.trialLedger || [], {
+        search: telSearch,
+        statusFilter: telLedgerStatusFilter,
+      }),
+    [telemetry, telSearch, telLedgerStatusFilter]
+  );
+
+  const filteredTelemetryEvents = useMemo(
+    () =>
+      filterTelemetryEvents(telemetry?.telemetryEvents || [], {
+        search: telSearch,
+        minRisk: telRiskMin,
+        eventTypeFilter: telEventTypeFilter,
+      }),
+    [telemetry, telSearch, telRiskMin, telEventTypeFilter]
+  );
+
+  const hasWsFilters = Boolean(wsSearch.trim() || wsFilter !== 'all' || wsPlanFilter !== 'all');
+  const hasPayFilters = Boolean(
+    paySearch.trim() ||
+      payStatusFilter !== 'all' ||
+      payProviderFilter !== 'all' ||
+      payPlanFilter !== 'all' ||
+      payPeriodFilter !== 'all'
+  );
+  const hasAccFilters = Boolean(
+    accSearch.trim() || accPlatformFilter !== 'all' || accStatusFilter !== 'all'
+  );
+  const hasTelFilters = Boolean(
+    telSearch.trim() ||
+      telRiskMin > 0 ||
+      telEventTypeFilter !== 'all' ||
+      telLedgerStatusFilter !== 'all'
+  );
 
   if (statusLoading || !vaultStatus) {
     return (
@@ -1194,21 +1288,51 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                       type="text"
                       value={wsSearch}
                       onChange={(e) => setWsSearch(e.target.value)}
-                      placeholder="Rechercher espace, courriel, membre..."
+                      placeholder="Rechercher espace, identifiant, courriel, membre..."
                       className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-violet-500"
                     />
                   </div>
                   <select
                     value={wsFilter}
-                    onChange={(e) => setWsFilter(e.target.value as any)}
+                    onChange={(e) => setWsFilter(e.target.value as WorkspaceStateFilter)}
                     className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none"
                   >
                     <option value="all">Tous les états</option>
-                    <option value="paid">Payants / À vie</option>
+                    <option value="paid">Payants / Actifs</option>
+                    <option value="free">Forfait Gratuit</option>
                     <option value="trial">Essai 7j actif</option>
                     <option value="expired">Expirés</option>
                     <option value="suspended">Suspendus / Gelés</option>
+                    <option value="owner">Propriétaire / À vie</option>
                   </select>
+                  <select
+                    value={wsPlanFilter}
+                    onChange={(e) => setWsPlanFilter(e.target.value as WorkspacePlanFilter)}
+                    className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none"
+                  >
+                    <option value="all">Tous forfaits</option>
+                    <option value="free">Gratuit</option>
+                    <option value="starter">Démarrage</option>
+                    <option value="pro">Pro</option>
+                    <option value="agency">Agence</option>
+                    <option value="enterprise">Entreprise</option>
+                  </select>
+                  {hasWsFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWsSearch('');
+                        setWsFilter('all');
+                        setWsPlanFilter('all');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Réinitialiser
+                    </button>
+                  )}
+                  <span className="text-[11px] font-semibold text-slate-400 px-1">
+                    {filteredWorkspaces.length} / {overview?.workspaces.length ?? 0} espace(s)
+                  </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1555,15 +1679,35 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     )}
                   </div>
                 ))}
+                {filteredWorkspaces.length === 0 && (
+                  <div className="p-8 rounded-2xl bg-slate-900/60 border border-slate-800 text-center space-y-2">
+                    <p className="text-xs font-semibold text-slate-300">
+                      Aucun espace de travail ne correspond aux filtres sélectionnés.
+                    </p>
+                    {hasWsFilters && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWsSearch('');
+                          setWsFilter('all');
+                          setWsPlanFilter('all');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600/20 hover:bg-violet-600/30 text-violet-300 border border-violet-500/40 text-xs font-bold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Réinitialiser les filtres
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {(overview?.unassignedUsers || []).length > 0 && (
                 <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
                   <h4 className="text-sm font-bold text-white">
-                    Utilisateurs sans espace ({overview?.unassignedUsers.length})
+                    Utilisateurs sans espace ({filteredUnassignedUsers.length} / {overview?.unassignedUsers.length})
                   </h4>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    {(overview?.unassignedUsers || []).map((u) => (
+                    {filteredUnassignedUsers.map((u) => (
                       <div
                         key={u.id}
                         className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
@@ -1631,18 +1775,18 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
           {/* TAB 3: PAYMENTS SASPAY */}
           {activeTab === 'payments' && (
             <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex flex-wrap gap-2 flex-1">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 flex-1">
                   <input
                     type="text"
                     value={paySearch}
                     onChange={(e) => setPaySearch(e.target.value)}
-                    placeholder="Rechercher payeur, téléphone, référence, espace..."
+                    placeholder="Rechercher payeur, téléphone, référence, montant, espace..."
                     className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-violet-500"
                   />
                   <select
                     value={payStatusFilter}
-                    onChange={(e) => setPayStatusFilter(e.target.value as any)}
+                    onChange={(e) => setPayStatusFilter(e.target.value as PaymentStatusFilter)}
                     className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
                   >
                     <option value="all">Tous statuts</option>
@@ -1650,6 +1794,58 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                     <option value="PENDING">En attente</option>
                     <option value="FAILED">Échoué</option>
                   </select>
+                  <select
+                    value={payProviderFilter}
+                    onChange={(e) => setPayProviderFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="all">Tous opérateurs</option>
+                    {paymentProviders.map((prov) => (
+                      <option key={prov} value={prov}>
+                        {prov}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={payPlanFilter}
+                    onChange={(e) => setPayPlanFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="all">Tous forfaits</option>
+                    {paymentPlans.map((pl) => (
+                      <option key={pl} value={pl}>
+                        {PLAN_BADGE_LABELS_FR[pl] || pl.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={payPeriodFilter}
+                    onChange={(e) => setPayPeriodFilter(e.target.value as PeriodFilter)}
+                    className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="all">Toutes périodes</option>
+                    <option value="today">Aujourd’hui</option>
+                    <option value="7d">7 derniers jours</option>
+                    <option value="30d">30 derniers jours</option>
+                  </select>
+                  {hasPayFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaySearch('');
+                        setPayStatusFilter('all');
+                        setPayProviderFilter('all');
+                        setPayPlanFilter('all');
+                        setPayPeriodFilter('all');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Réinitialiser
+                    </button>
+                  )}
+                  <span className="text-[11px] font-semibold text-slate-400 px-1">
+                    {filteredPayments.length} / {overview?.payments.length ?? 0}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1693,9 +1889,9 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                         <td className="px-4 py-3">
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              String(p.status).toUpperCase() === 'SUCCESS'
+                              normalizePaymentStatusGroup(p.status) === 'SUCCESS'
                                 ? 'bg-emerald-500/15 text-emerald-300'
-                                : String(p.status).toUpperCase() === 'PENDING'
+                                : normalizePaymentStatusGroup(p.status) === 'PENDING'
                                 ? 'bg-amber-500/15 text-amber-300'
                                 : 'bg-rose-500/15 text-rose-300'
                             }`}
@@ -1708,6 +1904,13 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                         </td>
                       </tr>
                     ))}
+                    {filteredPayments.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
+                          Aucun paiement ne correspond aux filtres sélectionnés.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1716,75 +1919,171 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
 
           {/* TAB 4: SOCIAL ACCOUNTS */}
           {activeTab === 'accounts' && (
-            <div className="rounded-2xl bg-slate-900 border border-slate-800 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800 bg-slate-950/60">
-                  <tr>
-                    <th className="px-4 py-3">Plateforme</th>
-                    <th className="px-4 py-3">Compte</th>
-                    <th className="px-4 py-3">Espace</th>
-                    <th className="px-4 py-3">Abonnés</th>
-                    <th className="px-4 py-3">Statut</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {(overview?.socialAccounts || []).map((acc) => (
-                    <tr key={acc.id} className="hover:bg-slate-950/50">
-                      <td className="px-4 py-3 font-bold uppercase text-violet-300">{acc.platform}</td>
-                      <td className="px-4 py-3">
-                        <p className="font-bold text-white">{acc.account_name}</p>
-                        <p className="text-[10px] text-slate-400">{acc.username}</p>
-                      </td>
-                      <td className="px-4 py-3 text-slate-300">{acc.workspace_name}</td>
-                      <td className="px-4 py-3 font-mono text-slate-200">
-                        {acc.followers_count.toLocaleString('fr-FR')}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            acc.is_connected
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {acc.is_connected ? 'Connecté' : acc.status}
-                        </span>
-                      </td>
-                    </tr>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={accSearch}
+                    onChange={(e) => setAccSearch(e.target.value)}
+                    placeholder="Rechercher compte, @pseudo, espace, plateforme..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-violet-500"
+                  />
+                </div>
+                <select
+                  value={accPlatformFilter}
+                  onChange={(e) => setAccPlatformFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                >
+                  <option value="all">Toutes plateformes</option>
+                  {socialPlatforms.map((plat) => (
+                    <option key={plat} value={plat}>
+                      {plat.toUpperCase()}
+                    </option>
                   ))}
-                </tbody>
-              </table>
+                </select>
+                <select
+                  value={accStatusFilter}
+                  onChange={(e) => setAccStatusFilter(e.target.value as SocialStatusFilter)}
+                  className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                >
+                  <option value="all">Tous statuts</option>
+                  <option value="connected">Connectés</option>
+                  <option value="disconnected">Déconnectés</option>
+                </select>
+                {hasAccFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccSearch('');
+                      setAccPlatformFilter('all');
+                      setAccStatusFilter('all');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" /> Réinitialiser
+                  </button>
+                )}
+                <span className="text-[11px] font-semibold text-slate-400 px-1">
+                  {filteredSocialAccounts.length} / {overview?.socialAccounts.length ?? 0} réseau(x)
+                </span>
+              </div>
+
+              <div className="rounded-2xl bg-slate-900 border border-slate-800 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800 bg-slate-950/60">
+                    <tr>
+                      <th className="px-4 py-3">Plateforme</th>
+                      <th className="px-4 py-3">Compte</th>
+                      <th className="px-4 py-3">Espace</th>
+                      <th className="px-4 py-3">Abonnés</th>
+                      <th className="px-4 py-3">Statut</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {filteredSocialAccounts.map((acc) => (
+                      <tr key={acc.id} className="hover:bg-slate-950/50">
+                        <td className="px-4 py-3 font-bold uppercase text-violet-300">{acc.platform}</td>
+                        <td className="px-4 py-3">
+                          <p className="font-bold text-white">{acc.account_name}</p>
+                          <p className="text-[10px] text-slate-400">{acc.username}</p>
+                        </td>
+                        <td className="px-4 py-3 text-slate-300">{acc.workspace_name}</td>
+                        <td className="px-4 py-3 font-mono text-slate-200">
+                          {acc.followers_count.toLocaleString('fr-FR')}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              acc.is_connected
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            {acc.is_connected ? 'Connecté' : acc.status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredSocialAccounts.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-400">
+                          Aucun réseau social ne correspond aux filtres sélectionnés.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
           {/* TAB 5: TELEMETRY & ANTI-ABUSE */}
           {activeTab === 'telemetry' && (
             <div className="space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 flex-1">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void loadTelemetry(telSearch, telRiskMin >= 25);
+                  }}
+                  className="flex flex-wrap items-center gap-2 flex-1"
+                >
                   <input
                     type="text"
                     value={telSearch}
                     onChange={(e) => setTelSearch(e.target.value)}
-                    placeholder="Filtrer email, IP, empreinte, ville, OS..."
+                    placeholder="Filtrer courriel, IP, empreinte, ville, OS..."
                     className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white focus:outline-none focus:border-violet-500"
                   />
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-300 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={telRiskOnly}
-                      onChange={(e) => setTelRiskOnly(e.target.checked)}
-                    />
-                    <span>Risque ≥ 25 uniquement</span>
-                  </label>
+                  <select
+                    value={String(telRiskMin)}
+                    onChange={(e) => {
+                      const nextRisk = Number(e.target.value) as 0 | 25 | 50;
+                      setTelRiskMin(nextRisk);
+                      void loadTelemetry(telSearch, nextRisk >= 25);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="0">Tous niveaux de risque</option>
+                    <option value="25">Risque ≥ 25</option>
+                    <option value="50">Risque critique ≥ 50</option>
+                  </select>
+                  <select
+                    value={telEventTypeFilter}
+                    onChange={(e) => setTelEventTypeFilter(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="all">Tous événements</option>
+                    {telemetryEventTypes.map((evType) => (
+                      <option key={evType} value={evType}>
+                        {formatTelemetryEventFr(evType)}
+                      </option>
+                    ))}
+                  </select>
                   <button
-                    type="button"
-                    onClick={() => loadTelemetry(telSearch, telRiskOnly)}
+                    type="submit"
                     className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold cursor-pointer"
                   >
-                    Rechercher
+                    Actualiser
                   </button>
-                </div>
+                  {hasTelFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTelSearch('');
+                        setTelRiskMin(0);
+                        setTelEventTypeFilter('all');
+                        setTelLedgerStatusFilter('all');
+                        void loadTelemetry('', false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" /> Réinitialiser
+                    </button>
+                  )}
+                </form>
                 <button
                   type="button"
                   disabled={syncingExpirations}
@@ -1824,7 +2123,20 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
 
                   {/* Trial Consumption Ledger */}
                   <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-                    <h4 className="text-sm font-bold text-white">Registre Anti-Abus Essais 7 Jours</h4>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <h4 className="text-sm font-bold text-white">
+                        Registre Anti-Abus Essais 7 Jours ({filteredTrialLedger.length} / {telemetry?.trialLedger.length ?? 0})
+                      </h4>
+                      <select
+                        value={telLedgerStatusFilter}
+                        onChange={(e) => setTelLedgerStatusFilter(e.target.value as TrialLedgerStatusFilter)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
+                      >
+                        <option value="all">Tous statuts</option>
+                        <option value="consumed">Consommés</option>
+                        <option value="revoked">Réinitialisés</option>
+                      </select>
+                    </div>
                     <div className="overflow-x-auto max-h-72">
                       <table className="w-full text-left text-xs">
                         <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800">
@@ -1837,7 +2149,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/70">
-                          {(telemetry?.trialLedger || []).map((entry) => (
+                          {filteredTrialLedger.map((entry) => (
                             <tr key={entry.id}>
                               <td className="py-2 pr-3 font-semibold text-white">{entry.email_masked}</td>
                               <td className="py-2 pr-3 font-mono text-[10px] text-slate-400">
@@ -1873,6 +2185,13 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                               </td>
                             </tr>
                           ))}
+                          {filteredTrialLedger.length === 0 && (
+                            <tr>
+                              <td colSpan={5} className="py-6 text-center text-xs text-slate-400">
+                                Aucune entrée de registre ne correspond aux filtres.
+                              </td>
+                            </tr>
+                          )}
                         </tbody>
                       </table>
                     </div>
@@ -1880,7 +2199,9 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
 
                   {/* Forensic Events */}
                   <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-                    <h4 className="text-sm font-bold text-white">Événements Forensiques Machines</h4>
+                    <h4 className="text-sm font-bold text-white">
+                      Événements Forensiques Machines ({filteredTelemetryEvents.length} / {telemetry?.telemetryEvents.length ?? 0})
+                    </h4>
                     <div className="overflow-x-auto max-h-80">
                       <table className="w-full text-left text-xs">
                         <thead className="text-[10px] uppercase text-slate-400 border-b border-slate-800">
@@ -1894,7 +2215,7 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800/70">
-                          {(telemetry?.telemetryEvents || []).map((ev) => (
+                          {filteredTelemetryEvents.map((ev) => (
                             <tr key={ev.id}>
                               <td className="py-2 pr-3 text-[10px] text-slate-400 whitespace-nowrap">
                                 {new Date(ev.created_at).toLocaleString('fr-FR')}
@@ -1922,6 +2243,13 @@ export function VaultPortalClient({ vaultSlug }: { vaultSlug: string }) {
                               </td>
                             </tr>
                           ))}
+                          {filteredTelemetryEvents.length === 0 && (
+                            <tr>
+                              <td colSpan={6} className="py-6 text-center text-xs text-slate-400">
+                                Aucun événement forensique ne correspond aux filtres.
+                              </td>
+                            </tr>
+                          )}
                         </tbody>
                       </table>
                     </div>

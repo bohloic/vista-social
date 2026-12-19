@@ -18,6 +18,14 @@ import {
 } from 'lucide-react';
 import { createPasskeyCredential, isWebAuthnSupported } from './webauthn-browser';
 import { VaultActionModal, VaultActionModalConfig } from './VaultActionModal';
+import {
+  AuditCategoryFilter,
+  TrustedDeviceStatusFilter,
+  VaultSessionStatusFilter,
+  filterAuditLogs,
+  filterTrustedDevices,
+  filterVaultSessions,
+} from '@/lib/super-admin/filters';
 
 export interface SecuritySnapshot {
   currentSessionId: string;
@@ -100,6 +108,9 @@ export function VaultSecurityPanel({
   const [rotatingPassphrase, setRotatingPassphrase] = useState(false);
   const [newRecoveryCodes, setNewRecoveryCodes] = useState<string[] | null>(null);
   const [auditSearch, setAuditSearch] = useState('');
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<AuditCategoryFilter>('all');
+  const [sessionStatusFilter, setSessionStatusFilter] = useState<VaultSessionStatusFilter>('all');
+  const [deviceStatusFilter, setDeviceStatusFilter] = useState<TrustedDeviceStatusFilter>('all');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [modalConfig, setModalConfig] = useState<VaultActionModalConfig | null>(null);
 
@@ -251,16 +262,13 @@ export function VaultSecurityPanel({
     }
   };
 
-  const filteredLogs = (snapshot?.auditLogs || []).filter((log) => {
-    if (!auditSearch.trim()) return true;
-    const q = auditSearch.toLowerCase();
-    return (
-      log.action.toLowerCase().includes(q) ||
-      log.admin_ip.toLowerCase().includes(q) ||
-      log.target_id.toLowerCase().includes(q) ||
-      JSON.stringify(log.details || {}).toLowerCase().includes(q)
-    );
+  const filteredSessions = filterVaultSessions(snapshot?.sessions || [], sessionStatusFilter);
+  const filteredDevices = filterTrustedDevices(snapshot?.trustedDevices || [], deviceStatusFilter);
+  const filteredLogs = filterAuditLogs(snapshot?.auditLogs || [], {
+    search: auditSearch,
+    categoryFilter: auditCategoryFilter,
   });
+  const hasAuditFilters = Boolean(auditSearch.trim() || auditCategoryFilter !== 'all');
 
   if (loading && !snapshot) {
     return (
@@ -523,18 +531,31 @@ export function VaultSecurityPanel({
       {/* Active Sessions & Trusted Devices */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-white">Sessions du Coffre</h3>
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" /> Actualiser
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white">
+              Sessions du Coffre ({filteredSessions.length} / {snapshot?.sessions.length ?? 0})
+            </h3>
+            <div className="flex items-center gap-2">
+              <select
+                value={sessionStatusFilter}
+                onChange={(e) => setSessionStatusFilter(e.target.value as VaultSessionStatusFilter)}
+                className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
+              >
+                <option value="all">Toutes</option>
+                <option value="active">Actives</option>
+                <option value="revoked">Révoquées / Expirées</option>
+              </select>
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" /> Actualiser
+              </button>
+            </div>
           </div>
           <div className="space-y-2 max-h-64 overflow-y-auto">
-            {(snapshot?.sessions || []).map((s) => {
+            {filteredSessions.map((s) => {
               const isCurrent = s.id === snapshot?.currentSessionId;
               const isRevoked = Boolean(s.revoked_at) || new Date(s.expires_at).getTime() <= Date.now();
               return (
@@ -606,16 +627,32 @@ export function VaultSecurityPanel({
                 </div>
               );
             })}
+            {filteredSessions.length === 0 && (
+              <p className="py-4 text-center text-xs text-slate-400">
+                Aucune session ne correspond au filtre sélectionné.
+              </p>
+            )}
           </div>
         </div>
 
         <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-          <h3 className="text-sm font-bold text-white flex items-center gap-2">
-            <Laptop className="w-4 h-4 text-sky-400" />
-            <span>Appareils Reconnus</span>
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Laptop className="w-4 h-4 text-sky-400" />
+              <span>Appareils Reconnus ({filteredDevices.length} / {snapshot?.trustedDevices.length ?? 0})</span>
+            </h3>
+            <select
+              value={deviceStatusFilter}
+              onChange={(e) => setDeviceStatusFilter(e.target.value as TrustedDeviceStatusFilter)}
+              className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
+            >
+              <option value="all">Tous</option>
+              <option value="trusted">Autorisés</option>
+              <option value="revoked">Révoqués</option>
+            </select>
+          </div>
           <div className="space-y-2 max-h-64 overflow-y-auto">
-            {(snapshot?.trustedDevices || []).map((d) => (
+            {filteredDevices.map((d) => (
               <div
                 key={d.id}
                 className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 text-xs"
@@ -657,22 +694,53 @@ export function VaultSecurityPanel({
                 )}
               </div>
             ))}
+            {filteredDevices.length === 0 && (
+              <p className="py-4 text-center text-xs text-slate-400">
+                Aucun appareil ne correspond au filtre sélectionné.
+              </p>
+            )}
           </div>
         </div>
       </div>
 
       {/* Immutable Audit Log */}
       <div className="p-5 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <h3 className="text-sm font-bold text-white">Journal d’Audit Immuable</h3>
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+          <h3 className="text-sm font-bold text-white">
+            Journal d’Audit Immuable ({filteredLogs.length} / {snapshot?.auditLogs.length ?? 0})
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={auditSearch}
               onChange={(e) => setAuditSearch(e.target.value)}
-              placeholder="Filtrer action, IP, cible..."
+              placeholder="Filtrer action, courriel, IP, cible..."
               className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs focus:outline-none focus:border-violet-500"
             />
+            <select
+              value={auditCategoryFilter}
+              onChange={(e) => setAuditCategoryFilter(e.target.value as AuditCategoryFilter)}
+              className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 text-xs"
+            >
+              <option value="all">Toutes catégories</option>
+              <option value="auth">Connexions &amp; Double vérif.</option>
+              <option value="workspaces">Espaces &amp; Forfaits</option>
+              <option value="users">Utilisateurs</option>
+              <option value="security">Sécurité &amp; Sessions</option>
+              <option value="system">Maintenance &amp; Exports</option>
+            </select>
+            {hasAuditFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuditSearch('');
+                  setAuditCategoryFilter('all');
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer"
+              >
+                Réinitialiser
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDownloadCsv('audit')}
@@ -712,6 +780,13 @@ export function VaultSecurityPanel({
                   </td>
                 </tr>
               ))}
+              {filteredLogs.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-xs text-slate-400">
+                    Aucune entrée d’audit ne correspond aux filtres sélectionnés.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

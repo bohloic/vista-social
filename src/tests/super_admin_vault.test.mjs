@@ -27,6 +27,21 @@ import {
   verifyWebAuthnRegistration,
 } from '../lib/super-admin/webauthn.ts';
 import { createSignedSession } from '../lib/auth-crypto.ts';
+import {
+  classifyAuditCategory,
+  filterAuditLogs,
+  filterPayments,
+  filterSocialAccounts,
+  filterTelemetryEvents,
+  filterTrialLedger,
+  filterTrustedDevices,
+  filterVaultSessions,
+  filterWorkspaces,
+  isWithinPeriod,
+  matchesSearchTokens,
+  normalizeFilterText,
+  normalizePaymentStatusGroup,
+} from '../lib/super-admin/filters.ts';
 
 function encodeCborUint(major, val) {
   const m = major << 5;
@@ -445,4 +460,149 @@ test('9. Vault CRUD uses strict schemas, in-app modals (no window.confirm/prompt
   assert.match(overviewRoute, /action:\s*z\.literal\('update_member_role'\)/);
   assert.match(overviewRoute, /USER_DELETE_FAILED/);
   assert.match(overviewRoute, /SUBSCRIPTION_DEACTIVATE_FAILED/);
+});
+
+test('10. Super-Admin filter engine handles accents, multi-token search, owner workspaces, payment aliases, and all tabs safely', () => {
+  assert.equal(normalizeFilterText('  Jean Pière Émeraude  '), 'jean piere emeraude');
+  assert.equal(matchesSearchTokens(['Émeraude Studio', 'Jean Pière'], 'emeraude piere'), true);
+  assert.equal(matchesSearchTokens(['Émeraude Studio', null, undefined], 'inexistant'), false);
+
+  const now = Date.UTC(2026, 11, 19, 12, 0, 0);
+  assert.equal(isWithinPeriod(new Date(now - 3600_000).toISOString(), 'today', now), true);
+  assert.equal(isWithinPeriod(new Date(now - 3 * 86400_000).toISOString(), 'today', now), false);
+  assert.equal(isWithinPeriod(new Date(now - 3 * 86400_000).toISOString(), '7d', now), true);
+  assert.equal(isWithinPeriod(new Date(now - 20 * 86400_000).toISOString(), '7d', now), false);
+  assert.equal(isWithinPeriod(new Date(now - 20 * 86400_000).toISOString(), '30d', now), true);
+  assert.equal(isWithinPeriod(new Date(now - 45 * 86400_000).toISOString(), '30d', now), false);
+  assert.equal(isWithinPeriod(null, '7d', now), false);
+
+  // Workspaces (including super_admin owner workspace with paid plan or active trial)
+  const workspaces = [
+    {
+      id: 'ws-owner',
+      name: 'Agence Émeraude',
+      slug: 'agence-emeraude',
+      plan: 'pro',
+      accessTier: 'super_admin',
+      trial_status: 'active',
+      isExpired: false,
+      is_suspended: false,
+      subscription: { status: 'active' },
+      members: [{ id: 'u1', full_name: 'Jean Pière', email: 'owner@pulse.ci', role: 'super_admin', is_lifetime_free: true }],
+    },
+    {
+      id: 'ws-free',
+      name: 'Boutique Soleil',
+      slug: 'boutique-soleil',
+      plan: 'free',
+      accessTier: 'free',
+      trial_status: 'expired',
+      isExpired: true,
+      is_suspended: true,
+      suspended_reason: 'Impayé',
+      subscription: null,
+      members: [{ id: 'u2', full_name: 'Awa Koné', email: 'awa@soleil.ci', role: 'client', is_lifetime_free: false }],
+    },
+  ];
+
+  assert.equal(filterWorkspaces(workspaces, { stateFilter: 'paid' }).length, 1);
+  assert.equal(filterWorkspaces(workspaces, { stateFilter: 'trial' }).length, 1);
+  assert.equal(filterWorkspaces(workspaces, { stateFilter: 'owner' }).length, 1);
+  assert.equal(filterWorkspaces(workspaces, { stateFilter: 'free' })[0].id, 'ws-free');
+  assert.equal(filterWorkspaces(workspaces, { stateFilter: 'expired' })[0].id, 'ws-free');
+  assert.equal(filterWorkspaces(workspaces, { stateFilter: 'suspended' })[0].id, 'ws-free');
+  assert.equal(filterWorkspaces(workspaces, { planFilter: 'pro' })[0].id, 'ws-owner');
+  assert.equal(filterWorkspaces(workspaces, { search: 'emeraude piere' })[0].id, 'ws-owner');
+  assert.equal(filterWorkspaces(workspaces, { search: 'awa kone impaye' })[0].id, 'ws-free');
+
+  // Payments status normalization + multi-criteria
+  assert.equal(normalizePaymentStatusGroup('COMPLETED'), 'SUCCESS');
+  assert.equal(normalizePaymentStatusGroup('successful'), 'SUCCESS');
+  assert.equal(normalizePaymentStatusGroup('PAID'), 'SUCCESS');
+  assert.equal(normalizePaymentStatusGroup('PROCESSING'), 'PENDING');
+  assert.equal(normalizePaymentStatusGroup('INITIATED'), 'PENDING');
+  assert.equal(normalizePaymentStatusGroup('CANCELLED'), 'FAILED');
+
+  const payments = [
+    {
+      id: 'p1',
+      workspace_name: 'Agence Émeraude',
+      payer_name: 'Jean Pière',
+      payer_email: 'owner@pulse.ci',
+      provider: 'Wave',
+      plan: 'pro',
+      amount: 15000,
+      currency: 'XOF',
+      status: 'COMPLETED',
+      transaction_ref: 'REF-1',
+      created_at: new Date(now - 2 * 86400_000).toISOString(),
+    },
+    {
+      id: 'p2',
+      workspace_name: 'Boutique Soleil',
+      payer_name: 'Awa Koné',
+      provider: 'Orange Money',
+      plan: 'starter',
+      amount: 5000,
+      currency: 'XOF',
+      status: 'PROCESSING',
+      transaction_ref: 'REF-2',
+      created_at: new Date(now - 40 * 86400_000).toISOString(),
+    },
+  ];
+  assert.equal(filterPayments(payments, { statusFilter: 'SUCCESS' })[0].id, 'p1');
+  assert.equal(filterPayments(payments, { statusFilter: 'PENDING' })[0].id, 'p2');
+  assert.equal(filterPayments(payments, { providerFilter: 'wave', periodFilter: '7d', nowMs: now }).length, 1);
+  assert.equal(filterPayments(payments, { search: 'piere 15000 wave' }).length, 1);
+
+  // Social accounts
+  const accounts = [
+    { id: 's1', platform: 'instagram', account_name: 'Émeraude CI', username: '@emeraude', workspace_name: 'Agence Émeraude', is_connected: true, status: 'connected' },
+    { id: 's2', platform: 'linkedin', account_name: 'Soleil Pro', username: 'soleil', workspace_name: 'Boutique Soleil', is_connected: false, status: 'expired' },
+  ];
+  assert.equal(filterSocialAccounts(accounts, { platformFilter: 'instagram', statusFilter: 'connected' }).length, 1);
+  assert.equal(filterSocialAccounts(accounts, { statusFilter: 'disconnected', search: 'soleil' }).length, 1);
+
+  // Telemetry & Trial ledger
+  const events = [
+    { id: 'e1', user_email: 'a@b.ci', event_type: 'trial_blocked', ip_address: '1.2.3.4', geo_city: 'Abidjan', risk_score: 65 },
+    { id: 'e2', user_email: 'c@d.ci', event_type: 'login', ip_address: '5.6.7.8', geo_city: 'Paris', risk_score: 10 },
+  ];
+  assert.equal(filterTelemetryEvents(events, { minRisk: 50 }).length, 1);
+  assert.equal(filterTelemetryEvents(events, { eventTypeFilter: 'login', search: 'paris' }).length, 1);
+
+  const ledger = [
+    { id: 'l1', email_masked: 'aw***@soleil.ci', revoked_by_super_admin: false },
+    { id: 'l2', email_masked: 'je***@pulse.ci', revoked_by_super_admin: true },
+  ];
+  assert.equal(filterTrialLedger(ledger, { statusFilter: 'consumed' }).length, 1);
+  assert.equal(filterTrialLedger(ledger, { statusFilter: 'revoked' }).length, 1);
+
+  // Security: sessions, devices, audit categories
+  assert.equal(classifyAuditCategory('vault_login_success'), 'auth');
+  assert.equal(classifyAuditCategory('update_workspace_plan'), 'workspaces');
+  assert.equal(classifyAuditCategory('vault_update_member_role'), 'users');
+  assert.equal(classifyAuditCategory('vault_kill_switch_activated'), 'security');
+  assert.equal(classifyAuditCategory('maintenance_enabled'), 'system');
+
+  const logs = [
+    { id: 'a1', admin_email: 'owner@pulse.ci', action: 'vault_login_success', admin_ip: '1.1.1.1', target_id: 's1', details: {} },
+    { id: 'a2', admin_email: 'owner@pulse.ci', action: 'maintenance_enabled', admin_ip: '2.2.2.2', target_id: '', details: { note: 'Évolutions' } },
+  ];
+  assert.equal(filterAuditLogs(logs, { categoryFilter: 'auth' }).length, 1);
+  assert.equal(filterAuditLogs(logs, { categoryFilter: 'system', search: 'evolutions' }).length, 1);
+
+  const sessions = [
+    { id: 'se1', revoked_at: null, expires_at: new Date(now + 3600_000).toISOString() },
+    { id: 'se2', revoked_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 3600_000).toISOString() },
+  ];
+  assert.equal(filterVaultSessions(sessions, 'active', now).length, 1);
+  assert.equal(filterVaultSessions(sessions, 'revoked', now).length, 1);
+
+  const devices = [
+    { id: 'd1', is_revoked: false },
+    { id: 'd2', is_revoked: true },
+  ];
+  assert.equal(filterTrustedDevices(devices, 'trusted').length, 1);
+  assert.equal(filterTrustedDevices(devices, 'revoked').length, 1);
 });
