@@ -53,10 +53,19 @@ function resolvePostExecutionOutcome(
     };
   }
 
+  const warnings = publishReport.results
+    .filter((r) => Boolean(r.warning))
+    .map((r) => `${r.platform.toUpperCase()} (${r.accountName}) : ${r.warning}`);
+
+  const warningParts = [
+    ...(failures.length > 0 ? [`Certains réseaux ont échoué : ${failures.join(' | ')}`] : []),
+    ...warnings,
+  ];
+
   return {
     finalStatus: 'published',
     errorMessage: failures.length > 0 ? `Partiellement publié : ${failures.join(' | ')}` : null,
-    warningMessage: failures.length > 0 ? `Certains réseaux ont échoué : ${failures.join(' | ')}` : null,
+    warningMessage: warningParts.length > 0 ? warningParts.join(' | ') : null,
     publishedAt: new Date().toISOString(),
   };
 }

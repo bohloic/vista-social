@@ -381,6 +381,7 @@ export default function PublishPage() {
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [publishingPostId, setPublishingPostId] = useState<string | null>(null);
+  const [isDispatchingDue, setIsDispatchingDue] = useState(false);
   const [userRole, setUserRole] = useState<UserRole>('client');
   const capabilities = getRoleCapabilities(userRole);
 
@@ -733,6 +734,42 @@ export default function PublishPage() {
     failed: posts.filter((p) => p.status === 'failed').length,
   };
 
+  const handleDispatchDuePosts = async () => {
+    setIsDispatchingDue(true);
+    setErrorBanner(null);
+    try {
+      const res = await fetch('/api/posts/dispatch-due', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Erreur lors de l’envoi des publications échues.');
+      }
+      await fetchPostsAndAccounts();
+      window.dispatchEvent(new Event('posts-updated'));
+      if (data.published > 0 || data.failed > 0) {
+        setActionMessage(
+          `✓ Traitement terminé : ${data.published} publiée(s)${data.failed > 0 ? `, ${data.failed} en échec` : ''}.`
+        );
+      } else {
+        setActionMessage('ℹ️ Aucune publication échue en attente pour le moment.');
+      }
+      setTimeout(() => setActionMessage(null), 5000);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur lors du traitement des posts échus');
+    } finally {
+      setIsDispatchingDue(false);
+    }
+  };
+
+  const duePostsCount = posts.filter((p) => {
+    if (p.status !== 'scheduled' && p.status !== 'approved') return false;
+    const ts = Date.parse(p.scheduled_for);
+    return Number.isFinite(ts) && ts <= Date.now();
+  }).length;
+
   const isVideoMedia = (url: string) =>
     url.endsWith('.mp4') || url.endsWith('.webm') || url.endsWith('.mov') || url.startsWith('data:video/');
 
@@ -748,9 +785,28 @@ export default function PublishPage() {
           <p className="text-xs text-slate-500 font-medium mt-0.5">
             Pilotez votre calendrier éditorial, vos publications en direct et votre file d&apos;attente multi-réseaux.
           </p>
+          <span className="inline-flex items-center gap-1.5 mt-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            Envoi auto actif (toutes les 5 min)
+          </span>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {capabilities.canPublishDirectly && duePostsCount > 0 && (
+            <button
+              type="button"
+              disabled={isDispatchingDue}
+              onClick={handleDispatchDuePosts}
+              className="flex items-center gap-1.5 py-2 px-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+            >
+              {isDispatchingDue ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>Publier les posts échus ({duePostsCount})</span>
+            </button>
+          )}
           <div className="flex items-center p-1 bg-white border border-violet-100 rounded-2xl shadow-xs">
             <button
               type="button"

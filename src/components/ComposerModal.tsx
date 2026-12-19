@@ -367,8 +367,58 @@ export function ComposerModal({
 
     const newUrls: string[] = [];
     for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+      let file = files[i];
       let uploadedUrl: string | null = null;
+
+      // Convert WebP images to JPEG client-side so LinkedIn/Meta/X always accept them
+      if (file.type === 'image/webp' && typeof document !== 'undefined') {
+        try {
+          const objectUrl = URL.createObjectURL(file);
+          const convertedFile = await new Promise<File | null>((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+              try {
+                const canvas = document.createElement('canvas');
+                canvas.width = img.naturalWidth || img.width;
+                canvas.height = img.naturalHeight || img.height;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) {
+                  URL.revokeObjectURL(objectUrl);
+                  resolve(null);
+                  return;
+                }
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0);
+                canvas.toBlob(
+                  (blob) => {
+                    URL.revokeObjectURL(objectUrl);
+                    if (!blob) {
+                      resolve(null);
+                      return;
+                    }
+                    const nextName = file.name.replace(/\.webp$/i, '') + '.jpg';
+                    resolve(new File([blob], nextName, { type: 'image/jpeg' }));
+                  },
+                  'image/jpeg',
+                  0.92
+                );
+              } catch {
+                URL.revokeObjectURL(objectUrl);
+                resolve(null);
+              }
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(objectUrl);
+              resolve(null);
+            };
+            img.src = objectUrl;
+          });
+          if (convertedFile) file = convertedFile;
+        } catch {
+          // Server-side sharp will also normalize WebP safely
+        }
+      }
 
       try {
         const formData = new FormData();

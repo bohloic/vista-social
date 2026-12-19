@@ -14,8 +14,14 @@ import {
   partitionTargetAccounts,
   buildPublishExecutionReport,
   reconcilePostTargets,
+  detectImageMimeFromBytes,
+  getLinkedInApiVersions,
+  isPostDueForPublishing,
+  verifyCronBearerToken,
 } from '../lib/social-publish-helpers.ts';
-import { deduplicateComposioAccounts } from '../lib/composio.ts';
+import { deduplicateComposioAccounts, inspectComposioProxyOutcome } from '../lib/composio.ts';
+import { normalizeImageBufferForSocial } from '../lib/media-normalize.ts';
+import sharp from 'sharp';
 import {
   buildDeterministicMotionBlueprint,
   computeBackgroundMotionTransform,
@@ -278,6 +284,89 @@ test('7. Composio deduplication prevents UUID churn & reconcilePostTargets heals
   assert.deepEqual(legacyHealed.targetAccounts, ['a381072b-a6b3-4997-bdae-9000d852119a']);
   assert.deepEqual(legacyHealed.targetPlatforms, ['linkedin']);
   assert.equal(legacyHealed.resolvedSnapshots[0].account_name, 'Emmanuel Kouassi');
+});
+
+test('8. LinkedIn Image Transcoding (WebP->JPEG), Composio Proxy Errors & Cron Scheduler Guards', async () => {
+  // 1) Magic bytes detection catches mislabeled WebP (exact header seen in production post)
+  const webpHeader = Buffer.from('UklGRpiJAwBXRUJQVlA4', 'base64');
+  assert.equal(detectImageMimeFromBytes(webpHeader), 'image/webp');
+  assert.equal(
+    detectImageMimeFromBytes(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0])),
+    'image/jpeg'
+  );
+  assert.equal(
+    detectImageMimeFromBytes(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])),
+    'image/png'
+  );
+  assert.equal(
+    detectImageMimeFromBytes(Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0, 0, 0, 0, 0])),
+    'image/gif'
+  );
+
+  // 2) Real sharp transcoding converts mislabeled WebP into genuine JPEG bytes for LinkedIn
+  const realWebp = await sharp({
+    create: { width: 32, height: 32, channels: 4, background: { r: 124, g: 58, b: 237, alpha: 1 } },
+  })
+    .webp()
+    .toBuffer();
+  assert.equal(detectImageMimeFromBytes(realWebp), 'image/webp');
+
+  const normalized = await normalizeImageBufferForSocial(realWebp, 'image/jpeg');
+  assert.equal(normalized.converted, true);
+  assert.equal(normalized.mimeType, 'image/jpeg');
+  assert.equal(normalized.ext, '.jpg');
+  assert.equal(detectImageMimeFromBytes(normalized.buffer), 'image/jpeg');
+
+  // 3) LinkedIn API version list uses last 3 completed months (never future version)
+  assert.deepEqual(getLinkedInApiVersions(new Date('2026-12-19T09:00:00Z')), [
+    '202611',
+    '202610',
+    '202609',
+  ]);
+
+  // 4) Composio proxy envelope detects hidden upstream 4xx/5xx & extracts x-restli-id
+  const failedEnvelope = inspectComposioProxyOutcome({
+    successful: false,
+    error: 'Upstream failed',
+  });
+  assert.equal(failedEnvelope.ok, false);
+
+  const nested401 = inspectComposioProxyOutcome({
+    successful: true,
+    data: {
+      status: 401,
+      response_data: { message: 'Unauthorized LinkedIn token' },
+    },
+  });
+  assert.equal(nested401.ok, false);
+  assert.equal(nested401.status, 401);
+  assert.ok((nested401.error || '').includes('Unauthorized'));
+
+  const ok201 = inspectComposioProxyOutcome({
+    successful: true,
+    data: {
+      status: 201,
+      headers: { 'X-RestLi-Id': 'urn:li:share:1234567890' },
+    },
+  });
+  assert.equal(ok201.ok, true);
+  assert.equal(ok201.status, 201);
+  assert.equal(ok201.headers?.['x-restli-id'], 'urn:li:share:1234567890');
+
+  // 5) Scheduled post due check & timing-safe CRON_SECRET verification
+  const now = new Date('2026-12-19T10:00:00Z');
+  assert.equal(isPostDueForPublishing({ status: 'scheduled', scheduled_for: '2026-12-19T09:59:00Z' }, now), true);
+  assert.equal(isPostDueForPublishing({ status: 'approved', scheduled_for: '2026-12-19T10:00:00Z' }, now), true);
+  assert.equal(isPostDueForPublishing({ status: 'scheduled', scheduled_for: '2026-12-19T10:05:00Z' }, now), false);
+  assert.equal(isPostDueForPublishing({ status: 'draft', scheduled_for: '2026-12-19T09:00:00Z' }, now), false);
+  assert.equal(isPostDueForPublishing({ status: 'published', scheduled_for: '2026-12-19T09:00:00Z' }, now), false);
+
+  const secret = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6';
+  assert.equal(verifyCronBearerToken(`Bearer ${secret}`, secret), true);
+  assert.equal(verifyCronBearerToken(`Bearer ${secret}x`, secret), false);
+  assert.equal(verifyCronBearerToken(secret, secret), false);
+  assert.equal(verifyCronBearerToken('Bearer short', 'short'), false);
+  assert.equal(verifyCronBearerToken(null, secret), false);
 });
 
 test('8. Flow Studio IA (12s-30s), HuggingFace 410 fix, anti-SSRF video proxy/poll & API security guards', () => {

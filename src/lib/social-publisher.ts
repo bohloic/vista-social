@@ -1,13 +1,23 @@
-import { executeComposioProxy, executeComposioTool } from './composio';
+import {
+  executeComposioProxy,
+  executeComposioTool,
+  getComposioConnectedAccountToken,
+} from './composio';
+import { normalizeImageBufferForSocial } from './media-normalize';
 import {
   buildPublishPayloadText,
   partitionTargetAccounts,
   buildPublishExecutionReport,
+  getLinkedInApiVersions,
   type PublishAccountResult,
   type PublishExecutionReport,
 } from './social-publish-helpers';
 
 export { buildPublishPayloadText, type PublishAccountResult, type PublishExecutionReport };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function unwrapProxyData(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -27,28 +37,114 @@ function isRemoteHttpUrl(url?: string): boolean {
   return Boolean(url && /^https?:\/\//i.test(url.trim()));
 }
 
-async function resolveImageBinary(mediaUrl: string): Promise<{ buffer: Buffer; mimeType: string } | null> {
+function isVideoMediaUrl(url: string): boolean {
+  const lower = url.toLowerCase().trim();
+  return lower.startsWith('data:video/') || /\.(mp4|webm|mov)(\?.*)?$/i.test(lower);
+}
+
+async function resolveImageBinary(
+  mediaUrl: string
+): Promise<{ buffer: Buffer; mimeType: 'image/jpeg' | 'image/png' | 'image/gif' } | null> {
   try {
     const trimmed = mediaUrl.trim();
-    const dataMatch = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i);
+    let rawBuffer: Buffer | null = null;
+    let declaredMime = 'image/jpeg';
+
+    const dataMatch = trimmed.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif|avif));base64,([A-Za-z0-9+/=]+)$/i);
     if (dataMatch) {
+      declaredMime = dataMatch[1].toLowerCase();
+      rawBuffer = Buffer.from(dataMatch[2], 'base64');
+    } else if (isRemoteHttpUrl(trimmed)) {
+      const res = await fetch(trimmed, { signal: AbortSignal.timeout(12000) });
+      if (!res.ok) return null;
+      const ct = (res.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+      if (!ct.startsWith('image/')) return null;
+      declaredMime = ct;
+      rawBuffer = Buffer.from(await res.arrayBuffer());
+    }
+
+    if (!rawBuffer || rawBuffer.length === 0) return null;
+    const normalized = await normalizeImageBufferForSocial(rawBuffer, declaredMime);
+    return { buffer: normalized.buffer, mimeType: normalized.mimeType };
+  } catch {
+    return null;
+  }
+}
+
+async function uploadBinaryToLinkedIn(params: {
+  uploadUrl: string;
+  binary: { buffer: Buffer; mimeType: string };
+  extraHeaders?: Record<string, string>;
+  connectedAccountId: string;
+}): Promise<{ ok: boolean; status: number; error?: string }> {
+  const cleanExtra: Record<string, string> = {};
+  if (params.extraHeaders && typeof params.extraHeaders === 'object') {
+    for (const [k, v] of Object.entries(params.extraHeaders)) {
+      if (typeof v === 'string' && k.toLowerCase() !== 'authorization' && k.toLowerCase() !== 'content-length') {
+        cleanExtra[k] = v;
+      }
+    }
+  }
+
+  const body = new Uint8Array(params.binary.buffer);
+  const firstRes = await fetch(params.uploadUrl, {
+    method: 'PUT',
+    headers: {
+      ...cleanExtra,
+      'Content-Type': params.binary.mimeType,
+    },
+    body,
+    signal: AbortSignal.timeout(20000),
+  });
+
+  if (firstRes.ok) {
+    return { ok: true, status: firstRes.status };
+  }
+
+  // Some LinkedIn upload URLs require Authorization: Bearer <token>
+  if (firstRes.status === 401 || firstRes.status === 403) {
+    const token = await getComposioConnectedAccountToken(params.connectedAccountId);
+    if (token) {
+      const retryRes = await fetch(params.uploadUrl, {
+        method: 'PUT',
+        headers: {
+          ...cleanExtra,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': params.binary.mimeType,
+        },
+        body,
+        signal: AbortSignal.timeout(20000),
+      });
+      if (retryRes.ok) {
+        return { ok: true, status: retryRes.status };
+      }
+      const errTxt = await retryRes.text().catch(() => '');
       return {
-        mimeType: dataMatch[1],
-        buffer: Buffer.from(dataMatch[2], 'base64'),
+        ok: false,
+        status: retryRes.status,
+        error: `Upload binaire LinkedIn refusé (HTTP ${retryRes.status})${errTxt ? `: ${errTxt.slice(0, 120)}` : ''}`,
       };
     }
-    if (isRemoteHttpUrl(trimmed)) {
-      const res = await fetch(trimmed, { signal: AbortSignal.timeout(10000) });
-      if (!res.ok) return null;
-      const ct = res.headers.get('content-type') || 'image/jpeg';
-      if (!ct.startsWith('image/')) return null;
-      const arr = await res.arrayBuffer();
-      return { mimeType: ct, buffer: Buffer.from(arr) };
-    }
-  } catch {
-    // ignore media fetch failures
   }
-  return null;
+
+  const firstErr = await firstRes.text().catch(() => '');
+  return {
+    ok: false,
+    status: firstRes.status,
+    error: `Upload binaire LinkedIn échoué (HTTP ${firstRes.status})${firstErr ? `: ${firstErr.slice(0, 120)}` : ''}`,
+  };
+}
+
+function isInvalidLinkedInVersionError(error?: string): boolean {
+  if (!error) return false;
+  return /INVALID_VERSION|NONEXISTENT_VERSION|version.*(invalid|deprecated|sunset|supported)/i.test(error);
+}
+
+function extractPostIdFromResponse(headers?: Record<string, string>, payload?: Record<string, unknown> | null): string {
+  const fromHeader = headers?.['x-restli-id'] || headers?.['x-linkedin-id'] || '';
+  if (fromHeader.trim()) return fromHeader.trim();
+  const fromBody = typeof payload?.id === 'string' ? payload.id.trim() : '';
+  return fromBody;
 }
 
 async function publishToLinkedIn(params: {
@@ -117,72 +213,256 @@ async function publishToLinkedIn(params: {
 
   const authorUrn = personId.startsWith('urn:li:') ? personId : `urn:li:person:${personId}`;
 
-  // 2. Optional Image Asset Upload for LinkedIn
-  let uploadedAssetUrn: string | null = null;
-  let mediaWarning: string | undefined;
-  const firstImageUrl = mediaUrls.find((u) => !u.startsWith('data:video/') && !/\.(mp4|webm|mov)$/i.test(u));
+  // 2. Resolve & normalize attached images (WebP/mislabeled -> genuine JPEG/PNG/GIF, up to 9 images)
+  const imageUrls = mediaUrls.filter((u) => typeof u === 'string' && u.trim() && !isVideoMediaUrl(u)).slice(0, 9);
+  const resolvedImages: Array<{ buffer: Buffer; mimeType: 'image/jpeg' | 'image/png' | 'image/gif' }> = [];
+  let mediaFailureReason = '';
 
-  if (firstImageUrl) {
-    try {
-      const binary = await resolveImageBinary(firstImageUrl);
-      if (binary) {
-        const regRes = await executeComposioProxy({
-          userId,
-          connectedAccountId,
-          endpoint: 'https://api.linkedin.com/v2/assets?action=registerUpload',
-          method: 'POST',
-          headers: { 'X-Restli-Protocol-Version': '2.0.0' },
-          body: {
-            registerUploadRequest: {
-              recipes: ['urn:li:digitalmediaRecipe:feedshare-image'],
-              owner: authorUrn,
-              serviceRelationships: [
-                {
-                  relationshipType: 'OWNER',
-                  identifier: 'urn:li:userGeneratedContent',
-                },
-              ],
-            },
-          },
-        });
-
-        const regData = regRes.ok ? unwrapProxyData(regRes.data) : null;
-        const val = regData?.value as Record<string, unknown> | undefined;
-        const assetUrn = typeof val?.asset === 'string' ? val.asset : '';
-        const mech = val?.uploadMechanism as Record<string, Record<string, unknown>> | undefined;
-        const uploadReq = mech?.['com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest'];
-        const uploadUrl = typeof uploadReq?.uploadUrl === 'string' ? uploadReq.uploadUrl : '';
-
-        if (assetUrn && uploadUrl) {
-          const putRes = await fetch(uploadUrl, {
-            method: 'PUT',
-            headers: { 'Content-Type': binary.mimeType },
-            body: new Uint8Array(binary.buffer),
-            signal: AbortSignal.timeout(15000),
-          });
-          if (putRes.ok) {
-            uploadedAssetUrn = assetUrn;
-          } else {
-            mediaWarning = `Image LinkedIn ignorée (HTTP ${putRes.status}), texte publié.`;
-          }
-        }
-      }
-    } catch {
-      mediaWarning = 'Upload image LinkedIn indisponible, publication texte effectuée.';
+  for (const url of imageUrls) {
+    const bin = await resolveImageBinary(url);
+    if (bin) {
+      resolvedImages.push(bin);
     }
   }
 
-  // 3. Publish via LinkedIn ugcPosts API
-  const shareContent: Record<string, unknown> = uploadedAssetUrn
-    ? {
-        shareCommentary: { text },
-        shareMediaCategory: 'IMAGE',
-        media: [{ status: 'READY', media: uploadedAssetUrn }],
+  if (imageUrls.length > 0 && resolvedImages.length === 0) {
+    return {
+      accountId,
+      platform: 'linkedin',
+      accountName,
+      ok: false,
+      error:
+        "Impossible de lire ou convertir l'image jointe pour LinkedIn. Publication annulée pour éviter de publier sans votre image.",
+    };
+  }
+
+  let mediaWarning: string | undefined;
+  if (imageUrls.length > resolvedImages.length) {
+    mediaWarning = `${imageUrls.length - resolvedImages.length} image(s) ignorée(s) car illisible(s).`;
+  }
+
+  // 3. Primary Path: Modern LinkedIn REST API (/rest/images + /rest/posts) with active version negotiation
+  const apiVersions = getLinkedInApiVersions();
+  let lastRestError = '';
+
+  for (const version of apiVersions) {
+    const restHeaders = {
+      'X-Restli-Protocol-Version': '2.0.0',
+      'Linkedin-Version': version,
+    };
+
+    const uploadedImageUrns: string[] = [];
+    let versionInvalid = false;
+
+    for (const binary of resolvedImages) {
+      const initRes = await executeComposioProxy({
+        userId,
+        connectedAccountId,
+        endpoint: 'https://api.linkedin.com/rest/images?action=initializeUpload',
+        method: 'POST',
+        headers: restHeaders,
+        body: {
+          initializeUploadRequest: { owner: authorUrn },
+        },
+      });
+
+      if (!initRes.ok) {
+        lastRestError = initRes.error || `initializeUpload HTTP ${initRes.status}`;
+        if (isInvalidLinkedInVersionError(lastRestError)) {
+          versionInvalid = true;
+        }
+        break;
       }
-    : {
-        shareCommentary: { text },
-        shareMediaCategory: 'NONE',
+
+      const initData = unwrapProxyData(initRes.data);
+      const val = (initData?.value as Record<string, unknown> | undefined) || initData;
+      const uploadUrl = typeof val?.uploadUrl === 'string' ? val.uploadUrl : '';
+      const imageUrn = typeof val?.image === 'string' ? val.image : '';
+
+      if (!uploadUrl || !imageUrn) {
+        lastRestError = 'Réponse LinkedIn initializeUpload incomplète (uploadUrl/image manquant).';
+        break;
+      }
+
+      const putResult = await uploadBinaryToLinkedIn({
+        uploadUrl,
+        binary,
+        connectedAccountId,
+      });
+
+      if (!putResult.ok) {
+        lastRestError = putResult.error || 'Échec PUT image LinkedIn REST.';
+        break;
+      }
+
+      uploadedImageUrns.push(imageUrn);
+    }
+
+    if (versionInvalid) continue;
+
+    if (resolvedImages.length > 0 && uploadedImageUrns.length === 0) {
+      // Stop trying REST versions if upload itself failed for a non-version reason; try v2 fallback below
+      break;
+    }
+
+    // Wait briefly so LinkedIn finalizes media processing before post creation
+    if (uploadedImageUrns.length > 0) {
+      await sleep(1200);
+      try {
+        const statusRes = await executeComposioProxy({
+          userId,
+          connectedAccountId,
+          endpoint: `https://api.linkedin.com/rest/images/${encodeURIComponent(uploadedImageUrns[0])}`,
+          method: 'GET',
+          headers: restHeaders,
+        });
+        const statusPayload = statusRes.ok ? unwrapProxyData(statusRes.data) : null;
+        if (String(statusPayload?.status || '').toUpperCase() === 'PROCESSING') {
+          await sleep(1000);
+        }
+      } catch {
+        // Proceed cleanly to post creation
+      }
+    }
+
+    const postBody: Record<string, unknown> = {
+      author: authorUrn,
+      commentary: text,
+      visibility: 'PUBLIC',
+      distribution: {
+        feedDistribution: 'MAIN_FEED',
+        targetEntities: [],
+        thirdPartyDistributionChannels: [],
+      },
+      lifecycleState: 'PUBLISHED',
+      isReshareDisabledByAuthor: false,
+    };
+
+    if (uploadedImageUrns.length === 1) {
+      postBody.content = { media: { id: uploadedImageUrns[0] } };
+    } else if (uploadedImageUrns.length > 1) {
+      postBody.content = {
+        multiImage: {
+          images: uploadedImageUrns.map((id) => ({ id })),
+        },
       };
+    }
+
+    const postRes = await executeComposioProxy({
+      userId,
+      connectedAccountId,
+      endpoint: 'https://api.linkedin.com/rest/posts',
+      method: 'POST',
+      headers: restHeaders,
+      body: postBody,
+    });
+
+    if (postRes.ok) {
+      const p = unwrapProxyData(postRes.data);
+      const postId = extractPostIdFromResponse(postRes.headers, p);
+      return {
+        accountId,
+        platform: 'linkedin',
+        accountName,
+        ok: true,
+        platformPostId: postId || undefined,
+        platformPostUrl: postId ? `https://www.linkedin.com/feed/update/${encodeURIComponent(postId)}` : undefined,
+        warning: mediaWarning,
+      };
+    }
+
+    lastRestError = postRes.error || `rest/posts HTTP ${postRes.status}`;
+    if (!isInvalidLinkedInVersionError(lastRestError)) {
+      break;
+    }
+  }
+
+  if (lastRestError) {
+    mediaFailureReason = lastRestError;
+  }
+
+  // 4. Secondary Fallback: LinkedIn Legacy Assets + ugcPosts v2
+  const uploadedAssetUrns: string[] = [];
+  for (const binary of resolvedImages) {
+    const regRes = await executeComposioProxy({
+      userId,
+      connectedAccountId,
+      endpoint: 'https://api.linkedin.com/v2/assets?action=registerUpload',
+      method: 'POST',
+      headers: { 'X-Restli-Protocol-Version': '2.0.0' },
+      body: {
+        registerUploadRequest: {
+          recipes: ['urn:li:digitalmediaRecipe:feedshare-image'],
+          owner: authorUrn,
+          serviceRelationships: [
+            {
+              relationshipType: 'OWNER',
+              identifier: 'urn:li:userGeneratedContent',
+            },
+          ],
+        },
+      },
+    });
+
+    if (!regRes.ok) {
+      mediaFailureReason = regRes.error || mediaFailureReason || `registerUpload HTTP ${regRes.status}`;
+      break;
+    }
+
+    const regData = unwrapProxyData(regRes.data);
+    const val = (regData?.value as Record<string, unknown> | undefined) || regData;
+    const assetUrn = typeof val?.asset === 'string' ? val.asset : '';
+    const mech = val?.uploadMechanism as Record<string, Record<string, unknown>> | undefined;
+    const uploadReq = mech?.['com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest'];
+    const uploadUrl = typeof uploadReq?.uploadUrl === 'string' ? uploadReq.uploadUrl : '';
+    const extraHeaders = uploadReq?.headers as Record<string, string> | undefined;
+
+    if (!assetUrn || !uploadUrl) {
+      mediaFailureReason = 'Réponse LinkedIn registerUpload incomplète.';
+      break;
+    }
+
+    const putResult = await uploadBinaryToLinkedIn({
+      uploadUrl,
+      binary,
+      extraHeaders,
+      connectedAccountId,
+    });
+
+    if (!putResult.ok) {
+      mediaFailureReason = putResult.error || mediaFailureReason;
+      break;
+    }
+
+    uploadedAssetUrns.push(assetUrn);
+  }
+
+  // Strict Media Integrity: if images were attached and NONE uploaded, abort instead of sending text-only
+  if (resolvedImages.length > 0 && uploadedAssetUrns.length === 0) {
+    return {
+      accountId,
+      platform: 'linkedin',
+      accountName,
+      ok: false,
+      error: `Impossible d'envoyer l'image sur LinkedIn (${mediaFailureReason || 'erreur upload'}). Publication annulée pour éviter de publier sans votre image.`,
+    };
+  }
+
+  if (uploadedAssetUrns.length > 0) {
+    await sleep(1200);
+  }
+
+  const shareContent: Record<string, unknown> =
+    uploadedAssetUrns.length > 0
+      ? {
+          shareCommentary: { text },
+          shareMediaCategory: 'IMAGE',
+          media: uploadedAssetUrns.map((m) => ({ status: 'READY', media: m })),
+        }
+      : {
+          shareCommentary: { text },
+          shareMediaCategory: 'NONE',
+        };
 
   const ugcRes = await executeComposioProxy({
     userId,
@@ -204,7 +484,7 @@ async function publishToLinkedIn(params: {
 
   if (ugcRes.ok) {
     const p = unwrapProxyData(ugcRes.data);
-    const postId = typeof p?.id === 'string' ? p.id : '';
+    const postId = extractPostIdFromResponse(ugcRes.headers, p);
     return {
       accountId,
       platform: 'linkedin',
@@ -216,29 +496,39 @@ async function publishToLinkedIn(params: {
     };
   }
 
-  // 4. Fallback via native Composio LinkedIn Post tool
-  const toolPost = await executeComposioTool({
-    userId,
-    toolSlug: 'LINKEDIN_CREATE_LINKED_IN_POST',
-    connectedAccountId,
-    arguments: {
-      author: authorUrn,
-      commentary: text,
-      visibility: 'PUBLIC',
-    },
-  });
+  // 5. Fallback via native Composio LinkedIn Post tool ONLY when there are NO images to attach
+  if (resolvedImages.length === 0) {
+    const toolPost = await executeComposioTool({
+      userId,
+      toolSlug: 'LINKEDIN_CREATE_LINKED_IN_POST',
+      connectedAccountId,
+      arguments: {
+        author: authorUrn,
+        commentary: text,
+        visibility: 'PUBLIC',
+      },
+    });
 
-  if (toolPost.ok) {
-    const p = unwrapProxyData(toolPost.data);
-    const postId = typeof p?.id === 'string' ? p.id : '';
+    if (toolPost.ok) {
+      const p = unwrapProxyData(toolPost.data);
+      const postId = extractPostIdFromResponse(undefined, p);
+      return {
+        accountId,
+        platform: 'linkedin',
+        accountName,
+        ok: true,
+        platformPostId: postId || undefined,
+        platformPostUrl: postId ? `https://www.linkedin.com/feed/update/${encodeURIComponent(postId)}` : undefined,
+        warning: mediaWarning,
+      };
+    }
+
     return {
       accountId,
       platform: 'linkedin',
       accountName,
-      ok: true,
-      platformPostId: postId || undefined,
-      platformPostUrl: postId ? `https://www.linkedin.com/feed/update/${encodeURIComponent(postId)}` : undefined,
-      warning: mediaWarning,
+      ok: false,
+      error: ugcRes.error || toolPost.error || mediaFailureReason || 'Échec de publication LinkedIn.',
     };
   }
 
@@ -247,7 +537,7 @@ async function publishToLinkedIn(params: {
     platform: 'linkedin',
     accountName,
     ok: false,
-    error: ugcRes.error || toolPost.error || 'Échec de publication LinkedIn.',
+    error: `Impossible de publier l'image sur LinkedIn (${ugcRes.error || mediaFailureReason || 'erreur API'}).`,
   };
 }
 

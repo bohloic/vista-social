@@ -621,6 +621,133 @@ export async function executeComposioTool(params: {
 }
 
 /**
+ * Inspects a Composio `/tools/execute/proxy` JSON envelope so upstream HTTP 4xx/5xx errors
+ * wrapped inside a Composio HTTP 200 response are never silently treated as success.
+ */
+export function inspectComposioProxyOutcome(raw: unknown): {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  headers?: Record<string, string>;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: true };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const dataObj =
+    obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : undefined;
+
+  // Normalize response headers (case-insensitive lowercase keys)
+  const headers: Record<string, string> = {};
+  const rawHeaders =
+    (dataObj?.headers as Record<string, unknown> | undefined) ||
+    (dataObj?.response_headers as Record<string, unknown> | undefined) ||
+    (obj.headers as Record<string, unknown> | undefined) ||
+    (obj.response_headers as Record<string, unknown> | undefined);
+
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (typeof v === 'string') {
+        headers[k.toLowerCase()] = v;
+      } else if (Array.isArray(v) && typeof v[0] === 'string') {
+        headers[k.toLowerCase()] = v[0];
+      }
+    }
+  }
+
+  const statusCandidate = [
+    dataObj?.status,
+    dataObj?.status_code,
+    dataObj?.http_status,
+    obj.status_code,
+    obj.status,
+  ].find((s) => typeof s === 'number' && Number.isFinite(s)) as number | undefined;
+
+  const explicitlyFailed =
+    obj.successful === false ||
+    dataObj?.successful === false ||
+    (typeof statusCandidate === 'number' && statusCandidate >= 400);
+
+  if (explicitlyFailed) {
+    const respData =
+      dataObj?.response_data && typeof dataObj.response_data === 'object'
+        ? (dataObj.response_data as Record<string, unknown>)
+        : undefined;
+    const errorMsg =
+      (typeof respData?.message === 'string' && respData.message) ||
+      (typeof respData?.error === 'string' && respData.error) ||
+      (typeof (dataObj?.error as Record<string, unknown> | undefined)?.message === 'string' &&
+        String((dataObj?.error as Record<string, unknown>).message)) ||
+      (typeof dataObj?.error === 'string' && dataObj.error) ||
+      (typeof dataObj?.message === 'string' && dataObj.message) ||
+      (typeof (obj.error as Record<string, unknown> | undefined)?.message === 'string' &&
+        String((obj.error as Record<string, unknown>).message)) ||
+      (typeof obj.error === 'string' && obj.error) ||
+      (typeof obj.message === 'string' && obj.message) ||
+      `Erreur API distante (HTTP ${statusCandidate ?? 'inconnu'})`;
+
+    return {
+      ok: false,
+      status: statusCandidate,
+      error: errorMsg,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    };
+  }
+
+  return {
+    ok: true,
+    ...(typeof statusCandidate === 'number' ? { status: statusCandidate } : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+  };
+}
+
+/**
+ * Server-only helper to fetch the upstream OAuth Bearer token for a Composio connected account
+ * exclusively for authenticated binary media PUT uploads (never log or return to clients).
+ */
+export async function getComposioConnectedAccountToken(
+  connectedAccountId: string
+): Promise<string | null> {
+  const cleanId = String(connectedAccountId || '').trim();
+  if (!cleanId || !isComposioConfigured()) return null;
+
+  try {
+    let res = await composioFetch(`/api/v3/connected_accounts/${encodeURIComponent(cleanId)}`, {
+      method: 'GET',
+      timeoutMs: 8000,
+    });
+    if (res.status === 404) {
+      res = await composioFetch(`/api/v3.1/connected_accounts/${encodeURIComponent(cleanId)}`, {
+        method: 'GET',
+        timeoutMs: 8000,
+      });
+    }
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as Record<string, unknown>;
+    const stateObj = json.state as Record<string, unknown> | undefined;
+    const stateVal = stateObj?.val as Record<string, unknown> | undefined;
+    const dataObj = json.data as Record<string, unknown> | undefined;
+    const paramsObj = json.params as Record<string, unknown> | undefined;
+    const connParams = json.connectionParams as Record<string, unknown> | undefined;
+
+    const token =
+      (typeof stateVal?.access_token === 'string' && stateVal.access_token) ||
+      (typeof stateObj?.access_token === 'string' && stateObj.access_token) ||
+      (typeof dataObj?.access_token === 'string' && dataObj.access_token) ||
+      (typeof paramsObj?.access_token === 'string' && paramsObj.access_token) ||
+      (typeof connParams?.access_token === 'string' && connParams.access_token) ||
+      (typeof json.access_token === 'string' && json.access_token) ||
+      '';
+
+    return token.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Executes a proxied HTTP GET/POST call against an upstream provider API using Composio's
  * server-side OAuth token injection (`/api/v3.1/tools/execute/proxy`).
  */
@@ -631,7 +758,7 @@ export async function executeComposioProxy(params: {
   method?: 'GET' | 'POST';
   body?: Record<string, unknown>;
   headers?: Record<string, string>;
-}): Promise<{ ok: boolean; data?: unknown; error?: string; status: number }> {
+}): Promise<{ ok: boolean; data?: unknown; headers?: Record<string, string>; error?: string; status: number }> {
   const cleanUserId = String(params.userId || '').trim();
   const cleanAccountId = String(params.connectedAccountId || '').trim();
   if (!cleanUserId || !cleanAccountId) {
@@ -656,14 +783,14 @@ export async function executeComposioProxy(params: {
 
   let res = await composioFetch('/api/v3.1/tools/execute/proxy', {
     method: 'POST',
-    timeoutMs: 10000,
+    timeoutMs: 12000,
     body: bodyStr,
   });
 
   if (res.status === 404) {
     res = await composioFetch('/api/v3/tools/execute/proxy', {
       method: 'POST',
-      timeoutMs: 10000,
+      timeoutMs: 12000,
       body: bodyStr,
     });
   }
@@ -677,7 +804,23 @@ export async function executeComposioProxy(params: {
   }
 
   const data = await res.json();
-  return { ok: true, data, status: res.status };
+  const outcome = inspectComposioProxyOutcome(data);
+  if (!outcome.ok) {
+    return {
+      ok: false,
+      data,
+      headers: outcome.headers,
+      error: outcome.error || `Échec API distante (${params.endpoint})`,
+      status: outcome.status || res.status,
+    };
+  }
+
+  return {
+    ok: true,
+    data,
+    headers: outcome.headers,
+    status: outcome.status || res.status,
+  };
 }
 
 function extractToolPayload(raw: unknown): Record<string, unknown> | null {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { writeFile, mkdir } from 'fs/promises';
 import path from 'path';
 import { getAdminSupabase } from '@/lib/supabase';
+import { normalizeImageBufferForSocial } from '@/lib/media-normalize';
 import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 
@@ -57,10 +58,26 @@ export async function POST(req: NextRequest) {
     }
 
     const bytes = await file.arrayBuffer();
-    const buffer = Buffer.from(bytes);
+    let buffer: Buffer = Buffer.from(bytes);
+    let finalMime = file.type;
+    let safeExt = (path.extname(file.name) || (file.type.startsWith('video/') ? '.mp4' : '.jpg'))
+      .replace(/[^a-zA-Z0-9.]/g, '')
+      .toLowerCase() || '.bin';
+    let convertedFormat = false;
 
-    const ext = path.extname(file.name) || (file.type.startsWith('video/') ? '.mp4' : '.jpg');
-    const safeExt = ext.replace(/[^a-zA-Z0-9.]/g, '').toLowerCase() || '.bin';
+    // Normalize WebP/mislabeled/oversized images to genuine LinkedIn/Meta/X-compatible JPEG/PNG/GIF
+    if (file.type.startsWith('image/')) {
+      try {
+        const normalized = await normalizeImageBufferForSocial(buffer, file.type);
+        buffer = normalized.buffer;
+        finalMime = normalized.mimeType;
+        safeExt = normalized.ext;
+        convertedFormat = normalized.converted;
+      } catch {
+        // Keep original bytes if sharp cannot decode an unusual format
+      }
+    }
+
     const safeName = `${Date.now()}-${Math.random().toString(36).substring(2, 8)}${safeExt}`;
     const ownerFolder = (user.workspaceId || user.workspace_id || user.id || 'shared').replace(/[^a-zA-Z0-9_-]/g, '');
 
@@ -81,7 +98,7 @@ export async function POST(req: NextRequest) {
         const { error: uploadErr } = await supabase.storage
           .from(STORAGE_BUCKET)
           .upload(storagePath, buffer, {
-            contentType: file.type,
+            contentType: finalMime,
             upsert: false,
           });
 
@@ -93,8 +110,9 @@ export async function POST(req: NextRequest) {
               url: pub.publicUrl,
               storageMode: 'supabase_storage',
               fileName: file.name,
-              fileType: file.type,
-              fileSize: file.size,
+              fileType: finalMime,
+              fileSize: buffer.length,
+              convertedFormat,
             });
           }
         }
@@ -115,8 +133,9 @@ export async function POST(req: NextRequest) {
           url: `/uploads/${safeName}`,
           storageMode: 'local_fs',
           fileName: file.name,
-          fileType: file.type,
-          fileSize: file.size,
+          fileType: finalMime,
+          fileSize: buffer.length,
+          convertedFormat,
         });
       } catch {
         // Continue to data URL fallback
@@ -124,15 +143,16 @@ export async function POST(req: NextRequest) {
     }
 
     // 3. Safe Base64 Data URL fallback for images <= 4MB so Vercel never throws 500
-    if (file.type.startsWith('image/') && file.size <= 4 * 1024 * 1024) {
-      const dataUrl = `data:${file.type};base64,${buffer.toString('base64')}`;
+    if (finalMime.startsWith('image/') && buffer.length <= 4 * 1024 * 1024) {
+      const dataUrl = `data:${finalMime};base64,${buffer.toString('base64')}`;
       return NextResponse.json({
         success: true,
         url: dataUrl,
         storageMode: 'data_url',
         fileName: file.name,
-        fileType: file.type,
-        fileSize: file.size,
+        fileType: finalMime,
+        fileSize: buffer.length,
+        convertedFormat,
       });
     }
 

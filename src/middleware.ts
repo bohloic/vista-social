@@ -351,6 +351,7 @@ export async function middleware(request: NextRequest) {
     pathname === '/api/health' ||
     pathname === '/api/setup' ||
     pathname.startsWith('/api/auth/') ||
+    pathname === '/api/cron/publish-scheduled' ||
     pathname === '/api/billing/saspay/webhook' ||
     pathname === '/api/webhooks/mobile-money';
 
@@ -401,6 +402,7 @@ export async function middleware(request: NextRequest) {
     pathname === '/api/maintenance' ||
     pathname === '/api/setup' ||
     pathname.startsWith('/api/auth/') ||
+    pathname === '/api/cron/publish-scheduled' ||
     pathname.startsWith('/api/composio/callback') ||
     pathname.startsWith('/api/social/oauth/callback') ||
     pathname === '/api/billing/saspay/webhook' ||
