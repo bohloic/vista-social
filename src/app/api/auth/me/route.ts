@@ -138,11 +138,12 @@ export async function GET(req: NextRequest) {
     }
 
     // 4. Fetch freshest user profile from database (strict authority, zero cookie fallback)
+    // Explicitly disambiguate user_profiles_workspace_id_fkey to avoid PostgREST PGRST201
     if (supabase) {
       let profileRes = await supabase
         .from('user_profiles')
         .select(
-          'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, session_revoked_at, avatar_url, workspaces(id, name, slug, plan)'
+          'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, session_revoked_at, avatar_url, workspaces:workspaces!user_profiles_workspace_id_fkey(id, name, slug, plan)'
         )
         .eq('id', userId)
         .maybeSingle();
@@ -151,7 +152,7 @@ export async function GET(req: NextRequest) {
         profileRes = (await supabase
           .from('user_profiles')
           .select(
-            'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, avatar_url, workspaces(id, name, slug, plan)'
+            'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, avatar_url, workspaces:workspaces!user_profiles_workspace_id_fkey(id, name, slug, plan)'
           )
           .eq('id', userId)
           .maybeSingle()) as typeof profileRes;
@@ -160,7 +161,7 @@ export async function GET(req: NextRequest) {
       if (profileRes.error) {
         profileRes = (await supabase
           .from('user_profiles')
-          .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, workspaces(id, name, slug, plan)')
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
           .eq('id', userId)
           .maybeSingle()) as typeof profileRes;
       }
@@ -199,6 +200,14 @@ export async function GET(req: NextRequest) {
       let liveRole = String(profile.role || 'client');
 
       // Verify assigned workspace still exists and user still belongs to it (non-super_admin)
+      if (wsId && !workspace) {
+        const { data: wsDirect } = await supabase
+          .from('workspaces')
+          .select('id, name, slug, plan')
+          .eq('id', wsId)
+          .maybeSingle();
+        if (wsDirect) workspace = wsDirect;
+      }
       if (wsId && liveRole !== 'super_admin') {
         const [wsCheckRes, memberCheckRes] = await Promise.all([
           supabase

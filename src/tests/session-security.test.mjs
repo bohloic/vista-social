@@ -150,3 +150,23 @@ test('7. Zero hardcoded 30-day session cookie TTL remains in auth minting routes
     assert.ok(!src.includes('maxAge: 7 * 24 * 60 * 60'), `${rel} must not hardcode 7d maxAge`);
   }
 });
+
+test('8. Auth queries disambiguate user_profiles -> workspaces FK to prevent PostgREST PGRST201', () => {
+  const files = [
+    'src/app/api/auth/login/route.ts',
+    'src/app/api/auth/me/route.ts',
+    'src/app/api/auth/verify-email/route.ts',
+    'src/lib/oauth-user.ts',
+  ];
+  for (const rel of files) {
+    const src = readSource(rel);
+    assert.ok(
+      src.includes('workspaces:workspaces!user_profiles_workspace_id_fkey('),
+      `${rel} must disambiguate user_profiles_workspace_id_fkey`
+    );
+    assert.ok(
+      !src.includes("select('*, workspaces(*)')"),
+      `${rel} must not use ambiguous workspaces(*) embed`
+    );
+  }
+});

@@ -49,14 +49,41 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. Verify user in user_profiles
-    const { data: user, error } = await supabase
+    // 1. Verify user in user_profiles (disambiguate FK because workspaces.owner_user_id also references user_profiles)
+    let { data: user, error } = await supabase
       .from('user_profiles')
-      .select('*, workspaces(*)')
+      .select('*, workspaces:workspaces!user_profiles_workspace_id_fkey(*)')
       .eq('email', email.toLowerCase().trim())
       .maybeSingle();
 
-    if (error || !user) {
+    if (error) {
+      console.error('[auth/login] user_profiles join error:', error.code, error.message);
+      const fallbackRes = await supabase
+        .from('user_profiles')
+        .select('*')
+        .eq('email', email.toLowerCase().trim())
+        .maybeSingle();
+      if (fallbackRes.error) {
+        console.error('[auth/login] user_profiles fallback error:', fallbackRes.error.code, fallbackRes.error.message);
+        return NextResponse.json(
+          { success: false, error: 'Service d’authentification temporairement indisponible.' },
+          { status: 503 }
+        );
+      }
+      user = fallbackRes.data as typeof user;
+      if (user?.workspace_id) {
+        const { data: wsRow } = await supabase
+          .from('workspaces')
+          .select('id, name, slug, plan')
+          .eq('id', user.workspace_id)
+          .maybeSingle();
+        if (wsRow) {
+          (user as Record<string, unknown>).workspaces = wsRow;
+        }
+      }
+    }
+
+    if (!user) {
       return NextResponse.json(
         { success: false, error: 'Identifiant ou mot de passe incorrect.' },
         { status: 401 }

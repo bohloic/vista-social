@@ -155,11 +155,19 @@ export async function POST(req: NextRequest) {
 
       if (flow === 'register') {
         // Check if already created concurrently or cleanly insert verified account + workspace
-        const { data: existing } = await supabase
+        let existingRes = await supabase
           .from('user_profiles')
-          .select('id, email, full_name, role, is_lifetime_free, workspace_id, workspaces(name)')
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, workspaces:workspaces!user_profiles_workspace_id_fkey(name)')
           .eq('email', cleanEmail)
           .maybeSingle();
+        if (existingRes.error) {
+          existingRes = (await supabase
+            .from('user_profiles')
+            .select('id, email, full_name, role, is_lifetime_free, workspace_id')
+            .eq('email', cleanEmail)
+            .maybeSingle()) as typeof existingRes;
+        }
+        const existing = existingRes.data as Record<string, any> | null;
 
         if (existing) {
           const entitlements = await syncWorkspaceSubscriptionLifecycle({
@@ -411,11 +419,19 @@ export async function POST(req: NextRequest) {
           };
         }
       } else {
-        const { data: existingLoginUser } = await supabase
+        let loginUserRes = await supabase
           .from('user_profiles')
-          .select('id, email, full_name, role, is_lifetime_free, workspace_id, workspaces(name)')
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, workspaces:workspaces!user_profiles_workspace_id_fkey(name)')
           .eq('email', cleanEmail)
           .maybeSingle();
+        if (loginUserRes.error) {
+          loginUserRes = (await supabase
+            .from('user_profiles')
+            .select('id, email, full_name, role, is_lifetime_free, workspace_id')
+            .eq('email', cleanEmail)
+            .maybeSingle()) as typeof loginUserRes;
+        }
+        const existingLoginUser = loginUserRes.data as Record<string, any> | null;
 
         if (!existingLoginUser) {
           return NextResponse.json(

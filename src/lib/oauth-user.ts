@@ -110,19 +110,34 @@ export async function resolveOrCreateOAuthUser(params: {
 
   try {
     // 1. Check if user profile already exists by email (or authUserId)
-    let { data: existingProfile } = await supabase
+    let profileByEmailRes = await supabase
       .from('user_profiles')
-      .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, workspaces(name)')
+      .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, workspaces:workspaces!user_profiles_workspace_id_fkey(name)')
       .eq('email', cleanEmail)
       .maybeSingle();
+    if (profileByEmailRes.error) {
+      profileByEmailRes = (await supabase
+        .from('user_profiles')
+        .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
+        .eq('email', cleanEmail)
+        .maybeSingle()) as typeof profileByEmailRes;
+    }
+    let existingProfile = profileByEmailRes.data as Record<string, any> | null;
 
     if (!existingProfile && isUuid(params.authUserId)) {
-      const byIdRes = await supabase
+      let byIdRes = await supabase
         .from('user_profiles')
-        .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, workspaces(name)')
+        .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, workspaces:workspaces!user_profiles_workspace_id_fkey(name)')
         .eq('id', params.authUserId)
         .maybeSingle();
-      existingProfile = byIdRes.data;
+      if (byIdRes.error) {
+        byIdRes = (await supabase
+          .from('user_profiles')
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
+          .eq('id', params.authUserId)
+          .maybeSingle()) as typeof byIdRes;
+      }
+      existingProfile = byIdRes.data as Record<string, any> | null;
     }
 
     if (existingProfile) {
