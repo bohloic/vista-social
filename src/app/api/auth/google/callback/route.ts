@@ -4,6 +4,7 @@ import { resolveAppOrigin, sanitizeNextPath } from '@/lib/composio';
 import { safeJsonForScript } from '@/lib/security/guards';
 import { resolveOrCreateOAuthUser } from '@/lib/oauth-user';
 import { extractServerRequestTelemetry } from '@/lib/device-telemetry';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 
@@ -136,7 +137,7 @@ export async function GET(req: NextRequest) {
       telemetry,
     });
 
-    const signedSession = createSignedSession({
+    const { payload: sessionPayload, cookieMaxAgeSec } = buildUserSessionPayload({
       id: userRecord.id,
       userId: userRecord.id,
       email: userRecord.email,
@@ -145,8 +146,8 @@ export async function GET(req: NextRequest) {
       workspaceId: userRecord.workspaceId,
       isLifetimeFree: userRecord.isLifetimeFree,
       authProvider: 'google',
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     });
+    const signedSession = createSignedSession(sessionPayload);
 
     const targetUrl = `${origin}${safeNext}`;
     const res = usePopup
@@ -164,11 +165,7 @@ export async function GET(req: NextRequest) {
     res.cookies.set({
       name: 'pulsesocial_session',
       value: signedSession,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 30,
+      ...getUserSessionCookieOptions(cookieMaxAgeSec),
     });
 
     return res;

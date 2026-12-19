@@ -949,6 +949,162 @@ test('39. [ZERO-TRUST-SUPER-ADMIN-VAULT] Stealth 404 routing, legacy /api/admin 
   }
 });
 
+test('40. [ONBOARDING-ISOLATION-AND-STATUS-NOTICES] No cross-tenant OAuth workspace fallback, strict onboarding API, and all-tier status notices', async () => {
+  const fs = await import('node:fs');
+  const oauthSrc = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
+  const onboardingRouteSrc = fs.readFileSync('src/app/api/auth/onboarding/route.ts', 'utf-8');
+  const registerSrc = fs.readFileSync('src/app/api/auth/register/route.ts', 'utf-8');
+  const { onboardingSubmissionSchema } = await import('../../src/lib/onboarding.ts');
+  const { buildAccountStatusNotice, computeEffectiveEntitlements } = await import('../../src/lib/entitlements.ts');
+
+  // 1. OAuth signup must NEVER fall back to attaching a new user to the first workspace in DB
+  assert.equal(
+    oauthSrc.includes(".from('workspaces')\n        .select('id, name')\n        .limit(1)") ||
+      /from\(['"]workspaces['"]\)\s*\.select\(['"]id,\s*name['"]\)\s*\.limit\(1\)/.test(oauthSrc),
+    false,
+    'oauth-user.ts must never attach a new user to another tenant workspace via .limit(1)'
+  );
+  assert.ok(oauthSrc.includes('Refusing cross-tenant workspace fallback'), 'oauth-user.ts must fail safely if dedicated workspace creation fails');
+
+  // 2. Onboarding API enforces auth, rate limit, strict Zod, and owner-only workspace rename
+  assert.ok(onboardingRouteSrc.includes('requireUser(req)'), '/api/auth/onboarding must enforce requireUser');
+  assert.ok(onboardingRouteSrc.includes('checkRateLimit('), '/api/auth/onboarding must enforce rate limiting');
+  assert.ok(onboardingRouteSrc.includes('onboardingSubmissionSchema.safeParse'), '/api/auth/onboarding must use strict Zod schema');
+  assert.ok(onboardingRouteSrc.includes('wsData.owner_user_id === user.id'), '/api/auth/onboarding must restrict workspace renaming to owner/admin');
+  assert.ok(registerSrc.includes('.strict()'), '/api/auth/register must enforce .strict() schema');
+
+  // 3. Anti-mass-assignment check on real onboardingSubmissionSchema
+  assert.equal(
+    onboardingSubmissionSchema.safeParse({
+      firstName: 'Awa',
+      lastName: 'Koné',
+      businessType: 'smb_brand',
+      acquisitionSource: 'whatsapp',
+    }).success,
+    true
+  );
+  assert.equal(
+    onboardingSubmissionSchema.safeParse({
+      firstName: 'Awa',
+      lastName: 'Koné',
+      businessType: 'smb_brand',
+      acquisitionSource: 'whatsapp',
+      role: 'super_admin',
+    }).success,
+    false
+  );
+
+  // 4. Every non-super_admin tier receives an explicit French status notice
+  const freeNone = buildAccountStatusNotice(
+    computeEffectiveEntitlements({
+      workspacePlan: 'free',
+      role: 'client',
+      trialStatus: 'none',
+      ownerUserId: 'owner-1',
+      userId: 'user-2',
+    }),
+    { role: 'client', workspaceName: 'Espace Super Admin' }
+  );
+  assert.equal(freeNone.kind, 'free_active');
+  assert.equal(freeNone.isSharedWorkspace, true);
+  assert.ok(freeNone.sharedWorkspaceNote?.includes('Espace Super Admin'));
+
+  const freeIneligible = buildAccountStatusNotice(
+    computeEffectiveEntitlements({
+      workspacePlan: 'free',
+      role: 'client',
+      trialStatus: 'ineligible',
+    })
+  );
+  assert.equal(freeIneligible.kind, 'free_ineligible');
+
+  const trialActive = buildAccountStatusNotice(
+    computeEffectiveEntitlements({
+      workspacePlan: 'free',
+      role: 'client',
+      trialStatus: 'active',
+      trialEndsAt: new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString(),
+    })
+  );
+  assert.equal(trialActive.kind, 'trial_active');
+  assert.ok(trialActive.badge.includes('J-'));
+
+  const expiredFree = buildAccountStatusNotice(
+    computeEffectiveEntitlements({
+      workspacePlan: 'free',
+      role: 'client',
+      trialStatus: 'expired',
+    })
+  );
+  assert.equal(expiredFree.kind, 'expired_free');
+
+  const lifetimeFree = buildAccountStatusNotice(
+    computeEffectiveEntitlements({
+      workspacePlan: 'agency',
+      role: 'client',
+      isLifetimeFree: true,
+    })
+  );
+  assert.equal(lifetimeFree.kind, 'lifetime_free');
+
+  const paidActive = buildAccountStatusNotice(
+    computeEffectiveEntitlements({
+      workspacePlan: 'pro',
+      subscriptionPlan: 'pro',
+      subscriptionStatus: 'active',
+      subscriptionExpiresAt: new Date(Date.now() + 20 * 24 * 3600 * 1000).toISOString(),
+      role: 'client',
+    })
+  );
+  assert.equal(paidActive.kind, 'paid_active');
+});
+
+test('41. [CLEAN-USER-DETACH-AND-RESET] Removed/deleted users lose all team privileges, reset to client/onboarding=false, and re-provision isolated free workspace', async () => {
+  const fs = await import('node:fs');
+  const teamSrc = fs.readFileSync('src/app/api/team/members/route.ts', 'utf-8');
+  const vaultSrc = fs.readFileSync('src/app/api/sa-vault/overview/route.ts', 'utf-8');
+  const verifySrc = fs.readFileSync('src/app/api/auth/verify-email/route.ts', 'utf-8');
+  const oauthSrc = fs.readFileSync('src/lib/oauth-user.ts', 'utf-8');
+
+  // 1. team DELETE checks remaining memberships and resets to client + null workspace + onboarding_completed: false
+  assert.ok(
+    teamSrc.includes('remainingMemberships') &&
+      teamSrc.includes("role: 'client'") &&
+      teamSrc.includes('onboarding_completed: false') &&
+      teamSrc.includes('session_revoked_at: nowIso') &&
+      teamSrc.includes("signOut(targetUserId, 'global')"),
+    'team/members DELETE must cleanly detach orphan members, reset role to client, reset onboarding, and revoke sessions'
+  );
+
+  // 2. Super-Admin vault DELETE resets detached workspace members and supports vault_detach_user
+  assert.ok(
+    vaultSrc.includes("action: 'vault_detach_user'") &&
+      vaultSrc.includes('detachedUserId: targetUserId') &&
+      vaultSrc.includes("role: 'client'") &&
+      vaultSrc.includes('onboarding_completed: false'),
+    'sa-vault DELETE must reset detached users to client and support vault_detach_user'
+  );
+
+  // 3. Re-login (email OTP & OAuth) provisions isolated personal free workspace respecting trial ledger & resets role to client
+  assert.ok(
+    verifySrc.includes('if (!loginWsId)') &&
+      verifySrc.includes("loginRoleOverride = isLoginAdmin ? 'super_admin' : 'client'") &&
+      verifySrc.includes('trial_consumption_ledger') === false || verifySrc.includes('evaluateTrialEligibility'),
+    'verify-email login must re-provision isolated personal workspace with trial eligibility check'
+  );
+  assert.ok(
+    verifySrc.includes('if (!loginWsId)') &&
+      verifySrc.includes("loginRoleOverride = isLoginAdmin ? 'super_admin' : 'client'"),
+    'verify-email login must reset role to client when re-provisioning detached user'
+  );
+  assert.ok(
+    oauthSrc.includes('existingRoleOverride = isAdmin ? \'super_admin\' : \'client\'') &&
+      oauthSrc.includes("from('workspace_members')") &&
+      oauthSrc.includes('evaluateTrialEligibility'),
+    'oauth-user must check remaining memberships and reset role to client when re-provisioning detached user'
+  );
+});
+
 
 
 

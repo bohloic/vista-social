@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getAdminSupabase } from '@/lib/supabase';
-import { createSignedSession } from '@/lib/auth-crypto';
+import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 import {
   requireUser,
   requireWorkspaceRole,
@@ -246,16 +247,26 @@ export async function GET(req: NextRequest) {
 
     const promotedToAdmin =
       user.role !== 'super_admin' && (subRes.upgradedRole === 'admin' || user.role === 'client');
-    const refreshedCookieToken = promotedToAdmin
-      ? createSignedSession({
-          id: user.id,
-          userId: user.id,
-          email: user.email,
-          role: 'admin',
-          workspaceId,
-          isLifetimeFree: Boolean(user.isLifetimeFree),
-          exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-        })
+    const existingCookieVal = req.cookies.get('pulsesocial_session')?.value;
+    const existingDecoded = existingCookieVal ? verifySignedSession(existingCookieVal) : null;
+    const refreshedBuilt = promotedToAdmin
+      ? buildUserSessionPayload(
+          {
+            id: user.id,
+            userId: user.id,
+            email: user.email,
+            role: 'admin',
+            workspaceId,
+            isLifetimeFree: Boolean(user.isLifetimeFree),
+            ...(existingDecoded?.authProvider ? { authProvider: existingDecoded.authProvider } : {}),
+            ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
+            ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
+          },
+          existingDecoded
+        )
+      : null;
+    const refreshedCookieToken = refreshedBuilt
+      ? createSignedSession(refreshedBuilt.payload)
       : null;
 
     if (popup) {
@@ -292,14 +303,8 @@ export async function GET(req: NextRequest) {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
       });
-      if (refreshedCookieToken) {
-        res.cookies.set('pulsesocial_session', refreshedCookieToken, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === 'production',
-          sameSite: 'lax',
-          path: '/',
-          maxAge: 60 * 60 * 24 * 30,
-        });
+      if (refreshedCookieToken && refreshedBuilt) {
+        res.cookies.set('pulsesocial_session', refreshedCookieToken, getUserSessionCookieOptions(refreshedBuilt.cookieMaxAgeSec));
       }
       return res;
     }
@@ -308,14 +313,8 @@ export async function GET(req: NextRequest) {
       `${origin}/billing?payment=success&plan=${encodeURIComponent(effectivePlan)}&ref=${encodeURIComponent(finalRef)}&amount=${encodeURIComponent(String(paidAmount))}&currency=${encodeURIComponent(effectiveCurrency)}`,
       { status: 302 }
     );
-    if (refreshedCookieToken) {
-      redirectRes.cookies.set('pulsesocial_session', refreshedCookieToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
+    if (refreshedCookieToken && refreshedBuilt) {
+      redirectRes.cookies.set('pulsesocial_session', refreshedCookieToken, getUserSessionCookieOptions(refreshedBuilt.cookieMaxAgeSec));
     }
     return redirectRes;
   } catch {
@@ -440,22 +439,24 @@ export async function POST(req: NextRequest) {
       role: promotedToAdmin ? 'admin' : user.role,
     });
     if (promotedToAdmin) {
-      const refreshedToken = createSignedSession({
-        id: user.id,
-        userId: user.id,
-        email: user.email,
-        role: 'admin',
-        workspaceId,
-        isLifetimeFree: Boolean(user.isLifetimeFree),
-        exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-      });
-      jsonRes.cookies.set('pulsesocial_session', refreshedToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      });
+      const existingCookieVal = req.cookies.get('pulsesocial_session')?.value;
+      const existingDecoded = existingCookieVal ? verifySignedSession(existingCookieVal) : null;
+      const refreshedBuilt = buildUserSessionPayload(
+        {
+          id: user.id,
+          userId: user.id,
+          email: user.email,
+          role: 'admin',
+          workspaceId,
+          isLifetimeFree: Boolean(user.isLifetimeFree),
+          ...(existingDecoded?.authProvider ? { authProvider: existingDecoded.authProvider } : {}),
+          ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
+          ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
+        },
+        existingDecoded
+      );
+      const refreshedToken = createSignedSession(refreshedBuilt.payload);
+      jsonRes.cookies.set('pulsesocial_session', refreshedToken, getUserSessionCookieOptions(refreshedBuilt.cookieMaxAgeSec));
     }
     return jsonRes;
   } catch (err) {

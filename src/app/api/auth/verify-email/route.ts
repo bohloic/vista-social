@@ -12,6 +12,7 @@ import {
   recordTrialConsumption,
 } from '@/lib/device-telemetry';
 import { syncWorkspaceSubscriptionLifecycle, TRIAL_DURATION_DAYS } from '@/lib/entitlements';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 
@@ -191,6 +192,21 @@ export async function POST(req: NextRequest) {
           const assignedRole = isAdmin ? 'super_admin' : 'client';
           const isLifetimeFree = isAdmin;
           const userDisplayName = String(challenge.fullName || cleanEmail.split('@')[0]);
+          const challengeFirstName = String(challenge.firstName || '').trim();
+          const challengeLastName = String(challenge.lastName || '').trim();
+          const challengeWorkspaceName = String(challenge.workspaceName || '').trim();
+          const challengeBusinessType = String(challenge.businessType || '').trim();
+          const challengeAcquisitionSource = String(challenge.acquisitionSource || '').trim();
+          const challengePrimaryGoal = String(challenge.primaryGoal || '').trim();
+          const desiredWorkspaceName = challengeWorkspaceName || `Espace ${userDisplayName}`;
+          const hasOnboardingFields = Boolean(
+            challengeFirstName &&
+              challengeLastName &&
+              challengeWorkspaceName &&
+              challengeBusinessType &&
+              challengeAcquisitionSource
+          );
+
           const clientSignals = (challenge.deviceSignals || undefined) as
             | ClientDeviceSignalsInput
             | undefined;
@@ -211,7 +227,7 @@ export async function POST(req: NextRequest) {
           ).toISOString();
 
           const wsBasePayload = {
-            name: `Espace ${userDisplayName}`,
+            name: desiredWorkspaceName,
             slug: `ws-${nowMs}-${Math.random().toString(36).substring(2, 6)}`,
             plan: isAdmin ? 'agency' : 'free',
           };
@@ -248,9 +264,9 @@ export async function POST(req: NextRequest) {
 
           const workspace = wsRes.data;
           const workspaceId = workspace?.id || null;
-          const workspaceName = workspace?.name || `Espace ${userDisplayName}`;
+          const workspaceName = workspace?.name || desiredWorkspaceName;
 
-          const profilePayload: Record<string, unknown> = {
+          const profileBasePayload: Record<string, unknown> = {
             email: cleanEmail,
             full_name: userDisplayName,
             role: assignedRole,
@@ -259,14 +275,35 @@ export async function POST(req: NextRequest) {
             salt: String(challenge.salt || ''),
           };
           if (workspaceId) {
-            profilePayload.workspace_id = workspaceId;
+            profileBasePayload.workspace_id = workspaceId;
           }
 
-          const { data: createdUser, error: insertError } = await supabase
+          const profileFullPayload: Record<string, unknown> = {
+            ...profileBasePayload,
+            first_name: challengeFirstName,
+            last_name: challengeLastName,
+            business_type: challengeBusinessType,
+            acquisition_source: challengeAcquisitionSource,
+            primary_goal: challengePrimaryGoal,
+            onboarding_completed: isAdmin ? true : hasOnboardingFields,
+            onboarding_completed_at: isAdmin || hasOnboardingFields ? nowIso : null,
+          };
+
+          let insertRes = await supabase
             .from('user_profiles')
-            .insert(profilePayload)
+            .insert(profileFullPayload)
             .select('id, email, full_name, role, is_lifetime_free, workspace_id')
             .single();
+
+          if (insertRes.error) {
+            insertRes = await supabase
+              .from('user_profiles')
+              .insert(profileBasePayload)
+              .select('id, email, full_name, role, is_lifetime_free, workspace_id')
+              .single();
+          }
+
+          const { data: createdUser, error: insertError } = insertRes;
 
           if (insertError || !createdUser) {
             return NextResponse.json(
@@ -387,11 +424,153 @@ export async function POST(req: NextRequest) {
           );
         }
 
+        const clientSignals = (challenge.deviceSignals || undefined) as
+          | ClientDeviceSignalsInput
+          | undefined;
+        const telemetry = extractServerRequestTelemetry(req, clientSignals);
+
+        let loginWsId: string | null = existingLoginUser.workspace_id || null;
+        const wsObjRaw = Array.isArray(existingLoginUser.workspaces)
+          ? existingLoginUser.workspaces[0]
+          : existingLoginUser.workspaces;
+        let loginWsName =
+          wsObjRaw && typeof wsObjRaw.name === 'string'
+            ? wsObjRaw.name
+            : `Espace ${existingLoginUser.full_name || cleanEmail.split('@')[0]}`;
+        let loginRoleOverride: string | null = null;
+        const isLoginAdmin = isAdminEmail(cleanEmail) || existingLoginUser.role === 'super_admin';
+
+        // If user was detached from all teams/workspaces, adopt remaining membership or provision fresh isolated workspace
+        if (!loginWsId) {
+          const { data: remMem } = await supabase
+            .from('workspace_members')
+            .select('workspace_id, role, workspaces(name)')
+            .eq('user_id', existingLoginUser.id)
+            .order('created_at', { ascending: true })
+            .limit(1);
+          const nextMem = Array.isArray(remMem) && remMem.length > 0 ? remMem[0] : null;
+          if (nextMem?.workspace_id) {
+            loginWsId = nextMem.workspace_id;
+            const mWsObj = Array.isArray(nextMem.workspaces)
+              ? nextMem.workspaces[0]
+              : nextMem.workspaces;
+            if (mWsObj && typeof mWsObj.name === 'string') {
+              loginWsName = mWsObj.name;
+            }
+            loginRoleOverride = isLoginAdmin
+              ? 'super_admin'
+              : nextMem.role && nextMem.role !== 'super_admin'
+                ? nextMem.role
+                : 'client';
+            await supabase
+              .from('user_profiles')
+              .update({ workspace_id: loginWsId, role: loginRoleOverride })
+              .eq('id', existingLoginUser.id);
+          } else {
+            const trialCheck = await evaluateTrialEligibility({
+              supabase,
+              email: cleanEmail,
+              deviceFingerprintHash: telemetry.deviceFingerprintHash,
+              ipHash: telemetry.ipHash,
+              isAdminEmail: isLoginAdmin,
+            });
+            const nowMs = Date.now();
+            const nowIso = new Date(nowMs).toISOString();
+            const trialEndsIso = new Date(
+              nowMs + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000
+            ).toISOString();
+            const desiredName = `Espace ${existingLoginUser.full_name || cleanEmail.split('@')[0]}`;
+            const wsBase = {
+              name: desiredName,
+              slug: `ws-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+              plan: isLoginAdmin ? 'agency' : 'free',
+            };
+            const wsFull = isLoginAdmin
+              ? wsBase
+              : trialCheck.eligible
+                ? {
+                    ...wsBase,
+                    trial_plan: 'pro',
+                    trial_status: 'active',
+                    trial_started_at: nowIso,
+                    trial_ends_at: trialEndsIso,
+                  }
+                : {
+                    ...wsBase,
+                    trial_plan: 'pro',
+                    trial_status: 'ineligible',
+                  };
+            let newWsRes = await supabase
+              .from('workspaces')
+              .insert(wsFull)
+              .select('id, name')
+              .maybeSingle();
+            if (newWsRes.error) {
+              newWsRes = await supabase
+                .from('workspaces')
+                .insert(wsBase)
+                .select('id, name')
+                .maybeSingle();
+            }
+            if (newWsRes.data?.id) {
+              loginWsId = newWsRes.data.id;
+              loginWsName = newWsRes.data.name || desiredName;
+              loginRoleOverride = isLoginAdmin ? 'super_admin' : 'client';
+              const { error: profUpdErr } = await supabase
+                .from('user_profiles')
+                .update({
+                  workspace_id: loginWsId,
+                  role: loginRoleOverride,
+                  onboarding_completed: isLoginAdmin,
+                })
+                .eq('id', existingLoginUser.id);
+              if (profUpdErr) {
+                await supabase
+                  .from('user_profiles')
+                  .update({ workspace_id: loginWsId, role: loginRoleOverride })
+                  .eq('id', existingLoginUser.id);
+              }
+              try {
+                await supabase
+                  .from('workspaces')
+                  .update({ owner_user_id: existingLoginUser.id })
+                  .eq('id', loginWsId);
+              } catch {
+                // ignore
+              }
+              try {
+                await supabase.from('workspace_members').upsert(
+                  {
+                    workspace_id: loginWsId,
+                    user_id: existingLoginUser.id,
+                    role: loginRoleOverride,
+                  },
+                  { onConflict: 'workspace_id,user_id' }
+                );
+              } catch {
+                // non-blocking
+              }
+              if (!isLoginAdmin && trialCheck.eligible) {
+                await recordTrialConsumption({
+                  supabase,
+                  email: cleanEmail,
+                  deviceFingerprintHash: telemetry.deviceFingerprintHash,
+                  ipHash: telemetry.ipHash,
+                  userId: existingLoginUser.id,
+                  workspaceId: loginWsId,
+                  trialStartedAt: nowIso,
+                  trialEndsAt: trialEndsIso,
+                });
+              }
+            }
+          }
+        }
+
         await syncWorkspaceSubscriptionLifecycle({
           supabase,
-          workspaceId: existingLoginUser.workspace_id,
+          workspaceId: loginWsId,
           userId: existingLoginUser.id,
-          role: existingLoginUser.role || 'client',
+          role: loginRoleOverride || existingLoginUser.role || 'client',
           isLifetimeFree: Boolean(existingLoginUser.is_lifetime_free),
         });
 
@@ -401,45 +580,38 @@ export async function POST(req: NextRequest) {
           .eq('id', existingLoginUser.id)
           .maybeSingle();
 
-        const clientSignals = (challenge.deviceSignals || undefined) as
-          | ClientDeviceSignalsInput
-          | undefined;
-        const telemetry = extractServerRequestTelemetry(req, clientSignals);
         await recordDeviceTelemetryEvent({
           supabase,
           userId: existingLoginUser.id,
           userEmail: existingLoginUser.email,
-          workspaceId: existingLoginUser.workspace_id || null,
+          workspaceId: loginWsId,
           eventType: 'login',
           telemetry,
           riskScore: 0,
           riskFlags: [],
         });
 
-        const wsObj = Array.isArray(existingLoginUser.workspaces)
-          ? existingLoginUser.workspaces[0]
-          : existingLoginUser.workspaces;
         userRecord = {
           id: existingLoginUser.id,
           email: existingLoginUser.email,
           fullName: existingLoginUser.full_name || cleanEmail.split('@')[0],
-          role: freshProfile?.role || existingLoginUser.role || 'client',
+          role: loginRoleOverride || freshProfile?.role || existingLoginUser.role || 'client',
           isLifetimeFree: Boolean(freshProfile?.is_lifetime_free ?? existingLoginUser.is_lifetime_free),
-          workspaceId: existingLoginUser.workspace_id || null,
-          workspaceName:
-            wsObj && typeof wsObj.name === 'string' ? wsObj.name : 'PulseSocial Workspace',
+          workspaceId: loginWsId,
+          workspaceName: loginWsName,
         };
       }
 
-      const sessionToken = createSignedSession({
+      const { payload: sessionPayload, cookieMaxAgeSec } = buildUserSessionPayload({
         id: userRecord.id,
+        userId: userRecord.id,
         email: userRecord.email,
         role: userRecord.role,
         workspaceId: userRecord.workspaceId,
         isLifetimeFree: userRecord.isLifetimeFree,
         authProvider: 'email_otp',
-        exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
       });
+      const sessionToken = createSignedSession(sessionPayload);
 
       const res = NextResponse.json({
         success: true,
@@ -455,11 +627,7 @@ export async function POST(req: NextRequest) {
       res.cookies.set({
         name: 'pulsesocial_session',
         value: sessionToken,
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 30 * 24 * 60 * 60,
+        ...getUserSessionCookieOptions(cookieMaxAgeSec),
       });
 
       return res;

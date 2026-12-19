@@ -4,6 +4,7 @@ import { requireUser, handleApiError } from '@/lib/security/guards';
 import { createSignedSession, verifySignedSession } from '@/lib/auth-crypto';
 import { encryptToken, decryptToken } from '@/lib/security/encryption';
 import { generateTotpSecret, verifyTotpCodeStrict, buildTotpQrSvg } from '@/lib/totp';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 
@@ -192,18 +193,24 @@ export async function POST(req: NextRequest) {
       target.lastUsedStep = check.step;
       target.updated_at = new Date().toISOString();
 
-      // Upgrade session cookie to AAL2
-      const upgradedSession = createSignedSession({
-        id: user.id,
-        userId: user.id,
-        email: user.email,
-        role: user.role,
-        workspaceId: user.workspaceId || user.workspace_id,
-        isLifetimeFree: user.isLifetimeFree,
-        aal: 'aal2',
-        mfaVerified: true,
-        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-      });
+      // Upgrade session cookie to AAL2 without extending original absolute expiration
+      const existingSessionCookie = req.cookies.get('pulsesocial_session')?.value;
+      const existingSession = existingSessionCookie ? verifySignedSession(existingSessionCookie) : null;
+      const { payload: upgradedPayload, cookieMaxAgeSec: upgradedMaxAgeSec } = buildUserSessionPayload(
+        {
+          id: user.id,
+          userId: user.id,
+          email: user.email,
+          role: user.role,
+          workspaceId: user.workspaceId || user.workspace_id,
+          isLifetimeFree: user.isLifetimeFree,
+          ...(existingSession?.authProvider ? { authProvider: existingSession.authProvider } : {}),
+          aal: 'aal2',
+          mfaVerified: true,
+        },
+        existingSession
+      );
+      const upgradedSession = createSignedSession(upgradedPayload);
 
       const res = NextResponse.json({
         success: true,
@@ -218,13 +225,7 @@ export async function POST(req: NextRequest) {
         message: 'Authentification multifacteur (AAL2) validée avec succès.',
       });
 
-      res.cookies.set('pulsesocial_session', upgradedSession, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 7 * 24 * 60 * 60,
-      });
+      res.cookies.set('pulsesocial_session', upgradedSession, getUserSessionCookieOptions(upgradedMaxAgeSec));
       saveUserFactorsToCookie(res, user.id, factors);
       return res;
     }
@@ -232,17 +233,23 @@ export async function POST(req: NextRequest) {
     // 4. Unenroll TOTP Factor
     if (action === 'unenroll') {
       const remaining = factorId ? factors.filter((f) => f.id !== factorId) : [];
-      const downgradedSession = createSignedSession({
-        id: user.id,
-        userId: user.id,
-        email: user.email,
-        role: user.role,
-        workspaceId: user.workspaceId || user.workspace_id,
-        isLifetimeFree: user.isLifetimeFree,
-        aal: 'aal1',
-        mfaVerified: false,
-        exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-      });
+      const existingSessionCookie = req.cookies.get('pulsesocial_session')?.value;
+      const existingSession = existingSessionCookie ? verifySignedSession(existingSessionCookie) : null;
+      const { payload: downgradedPayload, cookieMaxAgeSec: downgradedMaxAgeSec } = buildUserSessionPayload(
+        {
+          id: user.id,
+          userId: user.id,
+          email: user.email,
+          role: user.role,
+          workspaceId: user.workspaceId || user.workspace_id,
+          isLifetimeFree: user.isLifetimeFree,
+          ...(existingSession?.authProvider ? { authProvider: existingSession.authProvider } : {}),
+          aal: 'aal1',
+          mfaVerified: false,
+        },
+        existingSession
+      );
+      const downgradedSession = createSignedSession(downgradedPayload);
 
       const res = NextResponse.json({
         success: true,
@@ -250,13 +257,7 @@ export async function POST(req: NextRequest) {
         message: 'Facteur MFA TOTP désactivé et session actualisée.',
       });
 
-      res.cookies.set('pulsesocial_session', downgradedSession, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 7 * 24 * 60 * 60,
-      });
+      res.cookies.set('pulsesocial_session', downgradedSession, getUserSessionCookieOptions(downgradedMaxAgeSec));
       saveUserFactorsToCookie(res, user.id, remaining);
       return res;
     }

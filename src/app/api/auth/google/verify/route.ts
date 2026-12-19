@@ -7,6 +7,7 @@ import {
   resolveOrCreateOAuthUser,
 } from '@/lib/oauth-user';
 import { extractServerRequestTelemetry } from '@/lib/device-telemetry';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 
@@ -79,7 +80,7 @@ export async function POST(req: NextRequest) {
       telemetry,
     });
 
-    const signedToken = createSignedSession({
+    const { payload: sessionPayload, cookieMaxAgeSec } = buildUserSessionPayload({
       id: userRecord.id,
       userId: userRecord.id,
       email: userRecord.email,
@@ -87,8 +88,8 @@ export async function POST(req: NextRequest) {
       workspaceId: userRecord.workspaceId,
       isLifetimeFree: userRecord.isLifetimeFree,
       authProvider: provider,
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     });
+    const signedToken = createSignedSession(sessionPayload);
 
     const res = NextResponse.json({
       success: true,
@@ -98,11 +99,7 @@ export async function POST(req: NextRequest) {
     res.cookies.set({
       name: 'pulsesocial_session',
       value: signedToken,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 30,
+      ...getUserSessionCookieOptions(cookieMaxAgeSec),
     });
 
     return res;

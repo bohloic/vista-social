@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Sidebar } from '@/components/Sidebar';
@@ -22,6 +22,11 @@ export function SaaSAppShell({ children }: { children: React.ReactNode }) {
   });
   const pathname = usePathname();
 
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastCheckRef = useRef<number>(0);
+  const idleTimeoutMsRef = useRef<number>(2 * 60 * 60 * 1000);
+  const loggingOutRef = useRef<boolean>(false);
+
   const isSetupOrPublic =
     pathname?.startsWith('/setup') ||
     pathname?.startsWith('/maintenance') ||
@@ -33,37 +38,149 @@ export function SaaSAppShell({ children }: { children: React.ReactNode }) {
     pathname?.startsWith('/confidentialite') ||
     pathname?.startsWith('/oauth-popup');
 
+  const forceClientLogout = useCallback((reason: string) => {
+    if (loggingOutRef.current || typeof window === 'undefined') return;
+    loggingOutRef.current = true;
+    try {
+      localStorage.removeItem('pulsesocial_user');
+      localStorage.removeItem('pulsesocial_active_workspace');
+      document.cookie.split(';').forEach((c) => {
+        const name = c.split('=')[0]?.trim();
+        if (
+          name &&
+          name !== 'pulsesocial_sa_vault' &&
+          (name.startsWith('pulsesocial_') || name.startsWith('sb-')) &&
+          !name.includes('code-verifier')
+        ) {
+          document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;max-age=0;path=/;SameSite=Lax`;
+        }
+      });
+    } catch {
+      // ignore storage errors
+    }
+    const target = `${window.location.pathname}${window.location.search}`;
+    const safeReason = encodeURIComponent(reason || 'session_expired');
+    window.location.replace(`/login?reason=${safeReason}&redirect=${encodeURIComponent(target)}`);
+  }, []);
+
+  const verifySessionNow = useCallback(async (force = false) => {
+    if (isSetupOrPublic || loggingOutRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastCheckRef.current < 15_000) return;
+    lastCheckRef.current = now;
+
+    try {
+      const res = await fetch('/api/auth/me', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (res.status === 401 || (data && data.authenticated === false)) {
+        forceClientLogout(data?.reason || 'session_expired');
+        return;
+      }
+      if (!res.ok || !data) return;
+
+      if (data.session?.idleTimeoutSeconds) {
+        const parsedIdleMs = Number(data.session.idleTimeoutSeconds) * 1000;
+        if (Number.isFinite(parsedIdleMs) && parsedIdleMs >= 60_000) {
+          idleTimeoutMsRef.current = parsedIdleMs;
+        }
+      }
+
+      if (data.user) {
+        try {
+          localStorage.setItem('pulsesocial_user', JSON.stringify(data.user));
+          if (data.user.workspaceId) {
+            localStorage.setItem(
+              'pulsesocial_active_workspace',
+              JSON.stringify({
+                id: data.user.workspaceId,
+                name: data.user.workspace?.name || data.user.workspaceName || 'PulseSocial Workspace',
+              })
+            );
+          } else {
+            localStorage.removeItem('pulsesocial_active_workspace');
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      if (data?.user?.workspaceSuspended) {
+        setSuspendedInfo({
+          suspended: true,
+          reason: data.user.suspendedReason || '',
+        });
+      } else {
+        setSuspendedInfo({ suspended: false });
+      }
+    } catch {
+      // network or server offline — keep current page intact
+    }
+  }, [isSetupOrPublic, forceClientLogout]);
+
   useEffect(() => {
     if (isSetupOrPublic) return;
-    fetch('/api/auth/me', { cache: 'no-store' })
-      .then(async (res) => {
-        if (res.status === 401) {
-          const target = `${window.location.pathname}${window.location.search}`;
-          window.location.href = `/login?redirect=${encodeURIComponent(target)}`;
-          return null;
-        }
-        if (!res.ok) return null;
-        return res.json();
-      })
-      .then((data) => {
-        if (data && data.authenticated === false) {
-          const target = `${window.location.pathname}${window.location.search}`;
-          window.location.href = `/login?redirect=${encodeURIComponent(target)}`;
+    void verifySessionNow(true);
+  }, [pathname, isSetupOrPublic, verifySessionNow]);
+
+  useEffect(() => {
+    if (isSetupOrPublic) return;
+
+    let lastActivityWrite = 0;
+    const markActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityWrite >= 5_000) {
+        lastActivityWrite = now;
+        lastActivityRef.current = now;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        if (Date.now() - lastActivityRef.current > idleTimeoutMsRef.current) {
+          fetch('/api/auth/logout', { method: 'POST' }).finally(() => {
+            forceClientLogout('session_idle');
+          });
           return;
         }
-        if (data?.user?.workspaceSuspended) {
-          setSuspendedInfo({
-            suspended: true,
-            reason: data.user.suspendedReason || '',
-          });
-        } else {
-          setSuspendedInfo({ suspended: false });
-        }
-      })
-      .catch(() => {
-        // network or server offline — keep current page intact
-      });
-  }, [pathname, isSetupOrPublic]);
+        void verifySessionNow(false);
+      }
+    };
+
+    const handleFocus = () => {
+      void verifySessionNow(false);
+    };
+
+    const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'] as const;
+    for (const evt of events) {
+      window.addEventListener(evt, markActivity, { passive: true });
+    }
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+
+    // Periodic server session check every 2 minutes
+    const serverCheckInterval = window.setInterval(() => {
+      void verifySessionNow(true);
+    }, 120_000);
+
+    // Client idle timeout check every 30 seconds
+    const idleCheckInterval = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current > idleTimeoutMsRef.current) {
+        fetch('/api/auth/logout', { method: 'POST' }).finally(() => {
+          forceClientLogout('session_idle');
+        });
+      }
+    }, 30_000);
+
+    return () => {
+      for (const evt of events) {
+        window.removeEventListener(evt, markActivity);
+      }
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      window.clearInterval(serverCheckInterval);
+      window.clearInterval(idleCheckInterval);
+    };
+  }, [isSetupOrPublic, verifySessionNow, forceClientLogout]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator && process.env.NODE_ENV === 'production') {

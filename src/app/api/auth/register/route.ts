@@ -4,6 +4,12 @@ import { hashPassword, createSignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { sendEmailOtpCode } from '@/lib/email-otp';
 import { clientDeviceSignalsSchema, isDisposableEmailDomain } from '@/lib/device-telemetry';
+import {
+  ACQUISITION_SOURCE_VALUES,
+  BUSINESS_TYPE_VALUES,
+  PRIMARY_GOAL_VALUES,
+  splitFullName,
+} from '@/lib/onboarding';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -13,6 +19,17 @@ const registerSchema = z
     email: z.string().email('Format email invalide').max(255),
     password: z.string().min(6, 'Le mot de passe doit comporter au moins 6 caractères').max(128),
     fullName: z.string().min(2, 'Le nom doit comporter au moins 2 caractères').max(120).optional(),
+    firstName: z.string().trim().min(2, 'Le prénom doit comporter au moins 2 caractères').max(60).optional(),
+    lastName: z.string().trim().min(2, 'Le nom doit comporter au moins 2 caractères').max(60).optional(),
+    workspaceName: z
+      .string()
+      .trim()
+      .min(2, "Le nom de l'espace doit comporter au moins 2 caractères")
+      .max(80, "Le nom de l'espace est trop long")
+      .optional(),
+    businessType: z.enum(BUSINESS_TYPE_VALUES).optional(),
+    acquisitionSource: z.enum(ACQUISITION_SOURCE_VALUES).optional(),
+    primaryGoal: z.enum(PRIMARY_GOAL_VALUES).optional(),
     deviceSignals: clientDeviceSignalsSchema.optional(),
   })
   .strict();
@@ -38,7 +55,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { email, password, fullName, deviceSignals } = parsed.data;
+    const {
+      email,
+      password,
+      fullName,
+      firstName,
+      lastName,
+      workspaceName,
+      businessType,
+      acquisitionSource,
+      primaryGoal,
+      deviceSignals,
+    } = parsed.data;
     const cleanEmail = email.toLowerCase().trim();
 
     if (isDisposableEmailDomain(cleanEmail)) {
@@ -77,7 +105,12 @@ export async function POST(req: NextRequest) {
 
     // 2. Hash password with scrypt + salt, but DO NOT persist or grant session until OTP verified
     const { hash, salt } = hashPassword(password);
-    const userDisplayName = fullName?.trim() || cleanEmail.split('@')[0];
+    const derivedParts = splitFullName(fullName);
+    const resolvedFirstName = (firstName?.trim() || derivedParts.firstName || '').slice(0, 60);
+    const resolvedLastName = (lastName?.trim() || derivedParts.lastName || '').slice(0, 60);
+    const combinedName = [resolvedFirstName, resolvedLastName].filter(Boolean).join(' ').trim();
+    const userDisplayName = combinedName || fullName?.trim() || cleanEmail.split('@')[0];
+    const resolvedWorkspaceName = workspaceName?.trim().slice(0, 80) || '';
 
     // 3. Send mandatory 6-digit confirmation code by email
     const otpRes = await sendEmailOtpCode(cleanEmail, 'register');
@@ -100,6 +133,12 @@ export async function POST(req: NextRequest) {
       flow: 'register',
       email: cleanEmail,
       fullName: userDisplayName,
+      firstName: resolvedFirstName,
+      lastName: resolvedLastName,
+      workspaceName: resolvedWorkspaceName,
+      businessType: businessType || '',
+      acquisitionSource: acquisitionSource || '',
+      primaryGoal: primaryGoal || '',
       passwordHash: hash,
       salt,
       ...(deviceSignals ? { deviceSignals } : {}),

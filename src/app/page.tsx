@@ -7,11 +7,14 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Post, SocialAccount, CRMProspect } from '@/lib/types';
 import { canAccessRoute, getRoleCapabilities, normalizeRole, ROLE_LABELS, UserRole } from '@/lib/permissions';
+import type { AccessTier, AccountStatusNotice, FeatureKey, PlanLimitsShape } from '@/lib/entitlements';
 import {
   Users,
   Calendar,
   ArrowUpRight,
   CheckCircle2,
+  Circle,
+  Crown,
   Globe2,
   ChevronRight,
   Plus,
@@ -27,6 +30,7 @@ import {
   Sparkles,
   Layers,
   Settings,
+  Lock,
 } from 'lucide-react';
 import {
   PieChart,
@@ -54,6 +58,21 @@ export default function DashboardPage() {
   const [userRole, setUserRole] = useState<UserRole>('client');
   const [restrictedBanner, setRestrictedBanner] = useState<string | null>(null);
   const [crmProspects, setCrmProspects] = useState<CRMProspect[]>([]);
+  const [pulsePagesCount, setPulsePagesCount] = useState<number>(0);
+  const [authUser, setAuthUser] = useState<{
+    firstName?: string;
+    fullName?: string;
+    onboardingCompleted?: boolean;
+    accessTier?: AccessTier;
+    isTrialActive?: boolean;
+    trialDaysRemaining?: number;
+    isExpired?: boolean;
+    isSharedWorkspace?: boolean;
+    limits?: PlanLimitsShape;
+    features?: Partial<Record<FeatureKey, boolean>>;
+    statusNotice?: AccountStatusNotice | null;
+  } | null>(null);
+  const [checklistCollapsed, setChecklistCollapsed] = useState<boolean>(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -93,6 +112,7 @@ export default function DashboardPage() {
             setWorkspaceName(name);
             setWorkspaceId(wsId);
             setUserRole(normalizeRole(authData.user?.role));
+            setAuthUser(authData.user || null);
 
             try {
               const savedProspects = localStorage.getItem(`pulsesocial_crm_prospects_${wsId}`);
@@ -112,13 +132,14 @@ export default function DashboardPage() {
       }
     };
 
-    // 2. Fetch real posts, accounts & CRM prospects
+    // 2. Fetch real posts, accounts, pulse pages & CRM prospects
     const fetchData = async () => {
       try {
-        const [postsRes, accsRes, crmRes] = await Promise.all([
+        const [postsRes, accsRes, crmRes, pagesRes] = await Promise.all([
           fetch('/api/posts', { cache: 'no-store' }),
           fetch('/api/social/connect', { cache: 'no-store' }),
           fetch('/api/crm/prospects', { cache: 'no-store' }),
+          fetch('/api/pulse-pages', { cache: 'no-store' }).catch(() => null),
         ]);
 
         if (postsRes.ok) {
@@ -135,6 +156,11 @@ export default function DashboardPage() {
           const crmData = await crmRes.json();
           if (Array.isArray(crmData.prospects)) setCrmProspects(crmData.prospects);
         }
+
+        if (pagesRes && pagesRes.ok) {
+          const pagesData = await pagesRes.json().catch(() => ({}));
+          if (Array.isArray(pagesData.pages)) setPulsePagesCount(pagesData.pages.length);
+        }
       } catch (err) {
         console.warn('Failed to fetch data from API:', err);
       } finally {
@@ -146,11 +172,24 @@ export default function DashboardPage() {
     fetchData();
 
     const handleUpdate = () => fetchData();
+    const handleUserRefresh = () => {
+      fetch('/api/auth/me', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.authenticated && d?.user) {
+            setAuthUser(d.user);
+            setWorkspaceName(d.user?.workspace?.name || d.user?.fullName || 'Pulse Social Studio');
+          }
+        })
+        .catch(() => {});
+    };
     window.addEventListener('posts-updated', handleUpdate);
     window.addEventListener('crm-updated', handleUpdate);
+    window.addEventListener('pulsesocial-user-updated', handleUserRefresh);
     return () => {
       window.removeEventListener('posts-updated', handleUpdate);
       window.removeEventListener('crm-updated', handleUpdate);
+      window.removeEventListener('pulsesocial-user-updated', handleUserRefresh);
     };
   }, [router]);
 
@@ -246,7 +285,7 @@ export default function DashboardPage() {
         <div>
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-              <span>Bonjour !</span>
+              <span>Bonjour{authUser?.firstName ? ` ${authUser.firstName}` : ''} !</span>
               <span className="text-2xl">👋</span>
             </h1>
             <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-violet-100 text-[#7C3AED] border border-violet-200">
@@ -255,7 +294,7 @@ export default function DashboardPage() {
           </div>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
             {userRole === 'client'
-              ? 'Indicateurs clés et validation de vos publications.'
+              ? 'Indicateurs clés, avancement de votre espace et validation de vos publications.'
               : userRole === 'editor'
               ? 'Brouillons et visuels prêts pour validation.'
               : 'Vue temps réel de votre audience et vos publications.'}
@@ -281,6 +320,281 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      {/* ACTIONABLE PLAN STATUS & GETTING STARTED HUB */}
+      {userRole !== 'super_admin' && authUser && (() => {
+        const tier = authUser.accessTier || 'free';
+        const limits = authUser.limits || {
+          socialAccounts: 1,
+          pulsePages: 1,
+          teamMembers: 1,
+          monthlyPosts: 5,
+          monthlyAiCredits: 0,
+        };
+        const isFreeOrTrial = tier === 'free' || tier === 'trial';
+        const checklistItems = [
+          {
+            id: 'onboarding',
+            done: Boolean(authUser.onboardingCompleted),
+            label: 'Compléter votre profil & nommer votre espace',
+            hint: 'Prénom, nom, activité et source de découverte',
+            actionLabel: 'Compléter',
+            onAction: () => {
+              if (typeof window !== 'undefined') {
+                window.dispatchEvent(new Event('open-onboarding-modal'));
+              }
+            },
+            href: undefined as string | undefined,
+          },
+          {
+            id: 'social',
+            done: accounts.length > 0,
+            label: 'Connecter votre 1er réseau social',
+            hint: 'Instagram, LinkedIn, TikTok, Facebook ou X',
+            actionLabel: 'Connecter',
+            href: '/settings?tab=oauth',
+            onAction: undefined as (() => void) | undefined,
+          },
+          {
+            id: 'post',
+            done: posts.length > 0,
+            label: 'Programmer ou publier votre 1er post',
+            hint: 'Créez un brouillon ou planifiez votre semaine',
+            actionLabel: 'Créer',
+            href: '/publish',
+            onAction: undefined as (() => void) | undefined,
+          },
+          {
+            id: 'pulse_page',
+            done: pulsePagesCount > 0,
+            label: 'Créer votre 1re Pulse Page (Link-in-Bio)',
+            hint: 'Centralisez vos liens, offres et paiements',
+            actionLabel: 'Lancer',
+            href: '/pulse-pages',
+            onAction: undefined as (() => void) | undefined,
+          },
+          ...(isFreeOrTrial
+            ? [
+                {
+                  id: 'upgrade',
+                  done: false,
+                  label: 'Activer un forfait Starter ou Pro (SasPay)',
+                  hint: 'Débloquez IA, Inbox Unifiée, CRM & multi-réseaux',
+                  actionLabel: 'Voir les offres',
+                  href: '/billing',
+                  onAction: undefined as (() => void) | undefined,
+                },
+              ]
+            : []),
+        ];
+        const doneCount = checklistItems.filter((i) => i.done).length;
+        const progressPct = Math.round((doneCount / checklistItems.length) * 100);
+        const showHub = isFreeOrTrial || doneCount < checklistItems.length || authUser.isSharedWorkspace;
+
+        if (!showHub) return null;
+
+        return (
+          <div
+            data-testid="getting-started-hub"
+            className="clay-card p-5 sm:p-6 border border-violet-200/80 bg-gradient-to-br from-white via-violet-50/30 to-indigo-50/30"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-100 text-[#7C3AED] text-[10px] font-extrabold uppercase tracking-wide">
+                    <Sparkles className="w-3 h-3" />
+                    <span>{authUser.statusNotice?.badge || (tier === 'lifetime_free' ? 'Accès à Vie' : tier === 'trial' ? 'Essai Pro' : 'Plan Gratuit')}</span>
+                  </span>
+                  {authUser.isSharedWorkspace && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                      <Users className="w-3 h-3" />
+                      <span>Espace partagé : {workspaceName}</span>
+                    </span>
+                  )}
+                </div>
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                  Guide de démarrage &amp; avantages de votre formule
+                </h2>
+                <p className="text-xs text-slate-600">
+                  {authUser.statusNotice?.description ||
+                    'Suivez ces étapes simples pour lancer votre espace PulseSocial.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChecklistCollapsed((v) => !v)}
+                className="text-[11px] font-bold text-[#7C3AED] hover:text-[#6D28D9] self-start sm:self-center cursor-pointer whitespace-nowrap"
+              >
+                {checklistCollapsed ? 'Afficher le guide' : 'Réduire'}
+              </button>
+            </div>
+
+            {!checklistCollapsed && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* Left: Actionable Checklist */}
+                <div className="lg:col-span-7 space-y-3">
+                  <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                    <span>Ce que vous devez faire maintenant</span>
+                    <span className="text-[#7C3AED]">{doneCount}/{checklistItems.length} ({progressPct}%)</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-200/80 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] to-[#10B981] transition-all duration-500"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                  <ul className="space-y-2">
+                    {checklistItems.map((item) => (
+                      <li
+                        key={item.id}
+                        className={`p-3 rounded-2xl border flex items-center justify-between gap-3 transition-all ${
+                          item.done
+                            ? 'bg-emerald-50/70 border-emerald-200'
+                            : 'bg-white border-slate-200/90 hover:border-violet-300'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          {item.done ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <Circle className="w-4 h-4 text-slate-300 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0">
+                            <p
+                              className={`text-xs font-bold truncate ${
+                                item.done ? 'text-emerald-900 line-through decoration-emerald-400' : 'text-slate-900'
+                              }`}
+                            >
+                              {item.label}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">{item.hint}</p>
+                          </div>
+                        </div>
+                        {!item.done &&
+                          (item.onAction ? (
+                            <button
+                              type="button"
+                              onClick={item.onAction}
+                              className="px-3 py-1.5 rounded-xl bg-violet-100 hover:bg-violet-200 text-[#7C3AED] text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                            >
+                              {item.actionLabel}
+                            </button>
+                          ) : item.href ? (
+                            <Link
+                              href={item.href}
+                              className="px-3 py-1.5 rounded-xl bg-violet-100 hover:bg-violet-200 text-[#7C3AED] text-[11px] font-bold whitespace-nowrap"
+                            >
+                              {item.actionLabel}
+                            </Link>
+                          ) : null)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* Right: Included Now vs What You Unlock */}
+                <div className="lg:col-span-5 flex flex-col gap-3">
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200/90 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
+                        Inclus maintenant
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-800">
+                        {tier === 'lifetime_free'
+                          ? 'Accès à Vie (Agence)'
+                          : tier === 'trial'
+                            ? `Essai Pro (J-${authUser.trialDaysRemaining || 1})`
+                            : tier === 'paid'
+                              ? 'Forfait Payant Actif'
+                              : 'Plan Gratuit'}
+                      </span>
+                    </div>
+                    <ul className="space-y-1.5 text-xs text-slate-700">
+                      <li className="flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          {limits.socialAccounts === null ? 'Réseaux illimités' : `${limits.socialAccounts} réseau(x) social/sociaux`}
+                        </span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          {limits.monthlyPosts === null ? 'Publications illimitées' : `${limits.monthlyPosts} publications / mois`}
+                        </span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          {limits.pulsePages === null ? 'Pulse Pages illimitées' : `${limits.pulsePages} Pulse Page Link-in-Bio`}
+                        </span>
+                      </li>
+                      {tier === 'free' && (
+                        <li className="flex items-center gap-2 text-amber-800">
+                          <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>Copilote IA, Inbox Unifiée, CRM &amp; Studio verrouillés</span>
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+
+                  {isFreeOrTrial ? (
+                    <div className="p-4 rounded-2xl bg-gradient-to-br from-[#1E1B4B] to-[#4C1D95] text-white space-y-2.5 flex-1 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-1.5 text-amber-300 text-[11px] font-extrabold uppercase tracking-wide">
+                          <Crown className="w-3.5 h-3.5" />
+                          <span>Ce que vous débloquez avec Starter / Pro</span>
+                        </div>
+                        <ul className="space-y-1.5 text-[11px] text-violet-100">
+                          <li className="flex items-center gap-2">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                            <span>Copilote IA &amp; Générateur de visuels HD</span>
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                            <span>Inbox Unifiée, CRM Social Selling &amp; Liens de paiement</span>
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                            <span>Jusqu&apos;à 10 réseaux &amp; publications illimitées</span>
+                          </li>
+                          <li className="flex items-center gap-2">
+                            <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                            <span>Dès 9 900 FCFA/mois via SasPay Mobile Money ou Carte</span>
+                          </li>
+                        </ul>
+                      </div>
+                      <Link
+                        href="/billing"
+                        className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-violet-50 text-[#7C3AED] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 mt-2 shadow-sm"
+                      >
+                        <span>Voir les formules &amp; passer Pro</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </Link>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-2">
+                      <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                        <Crown className="w-4 h-4 text-emerald-600" />
+                        <span>{tier === 'lifetime_free' ? 'Accès à Vie Actif' : 'Votre formule est active'}</span>
+                      </div>
+                      <p className="text-[11px] leading-snug">
+                        Toutes les fonctionnalités de votre formule sont disponibles sans blocage.
+                      </p>
+                      <Link
+                        href="/billing"
+                        className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 hover:underline"
+                      >
+                        <span>Consulter mes détails de facturation</span>
+                        <ArrowUpRight className="w-3 h-3" />
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* TOP 4 CLAYMORPHIC KPI CARDS WITH DIRECT FEATURE LINKS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">

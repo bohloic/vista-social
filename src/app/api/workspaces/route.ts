@@ -5,6 +5,7 @@ import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
 import { createWorkspaceSchema, switchWorkspaceSchema } from '@/lib/workspace-validation';
 import { requireFeatureEntitlement } from '@/lib/entitlements';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -199,17 +200,21 @@ export async function POST(req: NextRequest) {
     const existingCookieVal = req.cookies.get('pulsesocial_session')?.value;
     const existingDecoded = existingCookieVal ? verifySignedSession(existingCookieVal) : null;
 
-    const sessionToken = createSignedSession({
-      id: user.id,
-      userId: user.id,
-      email: user.email,
-      role: assignedRole,
-      workspaceId: workspace.id,
-      isLifetimeFree: Boolean(user.isLifetimeFree),
-      ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
-      ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-    });
+    const { payload: createSessionPayload, cookieMaxAgeSec: createMaxAgeSec } = buildUserSessionPayload(
+      {
+        id: user.id,
+        userId: user.id,
+        email: user.email,
+        role: assignedRole,
+        workspaceId: workspace.id,
+        isLifetimeFree: Boolean(user.isLifetimeFree),
+        ...(existingDecoded?.authProvider ? { authProvider: existingDecoded.authProvider } : {}),
+        ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
+        ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
+      },
+      existingDecoded
+    );
+    const sessionToken = createSignedSession(createSessionPayload);
 
     const res = NextResponse.json(
       {
@@ -220,13 +225,7 @@ export async function POST(req: NextRequest) {
       { status: 201 }
     );
 
-    res.cookies.set('pulsesocial_session', sessionToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 30 * 24 * 60 * 60,
-    });
+    res.cookies.set('pulsesocial_session', sessionToken, getUserSessionCookieOptions(createMaxAgeSec));
 
     return res;
   } catch (err) {
@@ -285,17 +284,21 @@ export async function PATCH(req: NextRequest) {
     const existingCookieVal = req.cookies.get('pulsesocial_session')?.value;
     const existingDecoded = existingCookieVal ? verifySignedSession(existingCookieVal) : null;
 
-    const sessionToken = createSignedSession({
-      id: user.id,
-      userId: user.id,
-      email: user.email,
-      role: nextRole,
-      workspaceId: workspace.id,
-      isLifetimeFree: Boolean(user.isLifetimeFree),
-      ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
-      ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-    });
+    const { payload: switchSessionPayload, cookieMaxAgeSec: switchMaxAgeSec } = buildUserSessionPayload(
+      {
+        id: user.id,
+        userId: user.id,
+        email: user.email,
+        role: nextRole,
+        workspaceId: workspace.id,
+        isLifetimeFree: Boolean(user.isLifetimeFree),
+        ...(existingDecoded?.authProvider ? { authProvider: existingDecoded.authProvider } : {}),
+        ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
+        ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
+      },
+      existingDecoded
+    );
+    const sessionToken = createSignedSession(switchSessionPayload);
 
     const res = NextResponse.json({
       success: true,
@@ -304,13 +307,7 @@ export async function PATCH(req: NextRequest) {
       message: `Espace actif basculé sur « ${workspace.name} ».`,
     });
 
-    res.cookies.set('pulsesocial_session', sessionToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 30 * 24 * 60 * 60,
-    });
+    res.cookies.set('pulsesocial_session', sessionToken, getUserSessionCookieOptions(switchMaxAgeSec));
 
     return res;
   } catch (err) {

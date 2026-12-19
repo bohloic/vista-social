@@ -4,6 +4,7 @@ import { getAdminSupabase } from '@/lib/supabase';
 import { requireUser, ApiError, handleApiError } from '@/lib/security/guards';
 import { createSignedSession, hashPassword, verifyPassword, verifySignedSession } from '@/lib/auth-crypto';
 import { checkRateLimit, getClientIp } from '@/lib/security/rate-limit';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -260,18 +261,22 @@ export async function PATCH(req: NextRequest) {
     const existingCookieVal = req.cookies.get('pulsesocial_session')?.value;
     const existingDecoded = existingCookieVal ? verifySignedSession(existingCookieVal) : null;
 
-    const sessionToken = createSignedSession({
-      id: user.id,
-      userId: user.id,
-      email: user.email,
-      fullName,
-      role: existingProfile?.role || user.role,
-      workspaceId: activeWorkspaceId,
-      isLifetimeFree: Boolean(existingProfile?.is_lifetime_free ?? user.isLifetimeFree),
-      ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
-      ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
-      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
-    });
+    const { payload: sessionPayload, cookieMaxAgeSec } = buildUserSessionPayload(
+      {
+        id: user.id,
+        userId: user.id,
+        email: user.email,
+        fullName,
+        role: existingProfile?.role || user.role,
+        workspaceId: activeWorkspaceId,
+        isLifetimeFree: Boolean(existingProfile?.is_lifetime_free ?? user.isLifetimeFree),
+        ...(existingDecoded?.authProvider ? { authProvider: existingDecoded.authProvider } : {}),
+        ...(existingDecoded?.aal ? { aal: existingDecoded.aal } : {}),
+        ...(existingDecoded?.mfaVerified ? { mfaVerified: existingDecoded.mfaVerified } : {}),
+      },
+      existingDecoded
+    );
+    const sessionToken = createSignedSession(sessionPayload);
 
     const res = NextResponse.json({
       success: true,
@@ -294,13 +299,7 @@ export async function PATCH(req: NextRequest) {
         : 'Profil enregistré avec succès.',
     });
 
-    res.cookies.set('pulsesocial_session', sessionToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 7 * 24 * 60 * 60,
-    });
+    res.cookies.set('pulsesocial_session', sessionToken, getUserSessionCookieOptions(cookieMaxAgeSec));
 
     return res;
   } catch (err) {

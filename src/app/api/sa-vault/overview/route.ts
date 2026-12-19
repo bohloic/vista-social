@@ -15,6 +15,12 @@ export const revalidate = 0;
 interface OverviewMember {
   id: string;
   full_name: string;
+  first_name?: string;
+  last_name?: string;
+  acquisition_source?: string;
+  business_type?: string;
+  primary_goal?: string;
+  onboarding_completed?: boolean;
   email: string;
   role: string;
   is_lifetime_free: boolean;
@@ -53,7 +59,9 @@ export async function GET(req: NextRequest) {
           .order('created_at', { ascending: true }),
         supabase
           .from('user_profiles')
-          .select('id, full_name, email, role, workspace_id, is_lifetime_free, created_at')
+          .select(
+            'id, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, email, role, workspace_id, is_lifetime_free, created_at'
+          )
           .order('created_at', { ascending: false }),
         supabase
           .from('mobile_money_transactions')
@@ -86,9 +94,18 @@ export async function GET(req: NextRequest) {
       throw new ApiError(500, 'VAULT_OVERVIEW_ERROR', wsRes.error.message);
     }
 
+    let profilesData = (profilesRes.data || []) as Array<Record<string, any>>;
+    if (profilesRes.error) {
+      const fallbackProfilesRes = await supabase
+        .from('user_profiles')
+        .select('id, full_name, email, role, workspace_id, is_lifetime_free, created_at')
+        .order('created_at', { ascending: false });
+      profilesData = (fallbackProfilesRes.data || []) as Array<Record<string, any>>;
+    }
+
     const workspacesRaw = wsRes.data || [];
     const membershipsRaw = membersRes.data || [];
-    const profilesRaw = profilesRes.data || [];
+    const profilesRaw = profilesData;
     const transactionsRaw = (txRes.data || []) as Array<Record<string, any>>;
     const subscriptionsRaw = subsRes.data || [];
     const socialAccountsRaw = socialRes.data || [];
@@ -149,6 +166,12 @@ export async function GET(req: NextRequest) {
         byUser.set(m.user_id, {
           id: m.user_id,
           full_name: p?.full_name || 'Collaborateur',
+          first_name: p?.first_name || '',
+          last_name: p?.last_name || '',
+          acquisition_source: p?.acquisition_source || '',
+          business_type: p?.business_type || '',
+          primary_goal: p?.primary_goal || '',
+          onboarding_completed: Boolean(p?.onboarding_completed),
           email: p?.email || '',
           role: m.role || p?.role || 'editor',
           is_lifetime_free: Boolean(p?.is_lifetime_free),
@@ -164,6 +187,12 @@ export async function GET(req: NextRequest) {
           byUser.set(p.id, {
             id: p.id,
             full_name: p.full_name || 'Collaborateur',
+            first_name: p.first_name || '',
+            last_name: p.last_name || '',
+            acquisition_source: p.acquisition_source || '',
+            business_type: p.business_type || '',
+            primary_goal: p.primary_goal || '',
+            onboarding_completed: Boolean(p.onboarding_completed),
             email: p.email || '',
             role: p.role || 'admin',
             is_lifetime_free: Boolean(p.is_lifetime_free),
@@ -240,6 +269,12 @@ export async function GET(req: NextRequest) {
       .map((p) => ({
         id: p.id,
         full_name: p.full_name || 'Utilisateur',
+        first_name: p.first_name || '',
+        last_name: p.last_name || '',
+        acquisition_source: p.acquisition_source || '',
+        business_type: p.business_type || '',
+        primary_goal: p.primary_goal || '',
+        onboarding_completed: Boolean(p.onboarding_completed),
         email: p.email || '',
         role: p.role || 'client',
         is_lifetime_free: Boolean(p.is_lifetime_free),
@@ -487,10 +522,45 @@ export async function DELETE(req: NextRequest) {
         throw new ApiError(422, 'INVALID_WORKSPACE_ID', 'Identifiant workspace UUID invalide.');
       }
 
+      const nowIso = new Date().toISOString();
+      const affectedUserIds = new Set<string>();
+      const [{ data: wsProfiles }, { data: wsMembers }] = await Promise.all([
+        supabase
+          .from('user_profiles')
+          .select('id, role')
+          .eq('workspace_id', targetWorkspaceId),
+        supabase
+          .from('workspace_members')
+          .select('user_id')
+          .eq('workspace_id', targetWorkspaceId),
+      ]);
+      for (const p of wsProfiles || []) {
+        if (p.id && p.role !== 'super_admin') affectedUserIds.add(p.id);
+      }
+      for (const m of wsMembers || []) {
+        if (m.user_id && m.user_id !== ctx.ownerUserId) affectedUserIds.add(m.user_id);
+      }
+
       await supabase
         .from('user_profiles')
         .update({ workspace_id: null })
         .eq('workspace_id', targetWorkspaceId);
+
+      if (affectedUserIds.size > 0) {
+        const ids = Array.from(affectedUserIds);
+        try {
+          const { error: revErr } = await supabase
+            .from('user_profiles')
+            .update({ session_revoked_at: nowIso })
+            .in('id', ids)
+            .neq('role', 'super_admin');
+          if (revErr && revErr.code !== '42703' && !/session_revoked_at/i.test(revErr.message || '')) {
+            console.warn('[sa-vault] workspace delete session revocation warning:', revErr.message);
+          }
+        } catch {
+          // non-blocking if column not yet migrated
+        }
+      }
 
       await supabase
         .from('trial_consumption_ledger')
@@ -534,6 +604,49 @@ export async function DELETE(req: NextRequest) {
       }
       if (!deletedWs) {
         throw new ApiError(404, 'WORKSPACE_NOT_FOUND', 'Espace de travail introuvable.');
+      }
+
+      // Reset any affected non-super_admin user with zero remaining memberships to clean fresh-user state
+      for (const uid of affectedUserIds) {
+        try {
+          const { data: remMem } = await supabase
+            .from('workspace_members')
+            .select('workspace_id, role')
+            .eq('user_id', uid)
+            .order('created_at', { ascending: true })
+            .limit(1);
+          const nextMem = Array.isArray(remMem) && remMem.length > 0 ? remMem[0] : null;
+          if (nextMem?.workspace_id) {
+            await supabase
+              .from('user_profiles')
+              .update({
+                workspace_id: nextMem.workspace_id,
+                role: nextMem.role === 'super_admin' ? 'client' : nextMem.role || 'client',
+              })
+              .eq('id', uid)
+              .neq('role', 'super_admin');
+          } else {
+            const { error: resetErr } = await supabase
+              .from('user_profiles')
+              .update({
+                workspace_id: null,
+                role: 'client',
+                onboarding_completed: false,
+                session_revoked_at: nowIso,
+              })
+              .eq('id', uid)
+              .neq('role', 'super_admin');
+            if (resetErr) {
+              await supabase
+                .from('user_profiles')
+                .update({ workspace_id: null, role: 'client' })
+                .eq('id', uid)
+                .neq('role', 'super_admin');
+            }
+          }
+        } catch {
+          // non-blocking cleanup per user
+        }
       }
 
       await recordSuperAdminAudit({
@@ -611,6 +724,15 @@ export async function DELETE(req: NextRequest) {
         throw new ApiError(404, 'USER_NOT_FOUND', 'Compte utilisateur introuvable.');
       }
 
+      try {
+        // Immediately revoke active Supabase refresh tokens before deleting auth user
+        if (typeof (supabase.auth.admin as any).signOut === 'function') {
+          await (supabase.auth.admin as any).signOut(targetUserId, 'global');
+        }
+      } catch {
+        // continue deletion
+      }
+
       const { error: authDelErr } = await supabase.auth.admin.deleteUser(targetUserId);
       if (authDelErr && !/not\s*found/i.test(authDelErr.message || '')) {
         console.warn('[sa-vault] auth.admin.deleteUser warning:', authDelErr.message);
@@ -633,7 +755,87 @@ export async function DELETE(req: NextRequest) {
       });
     }
 
-    throw new ApiError(400, 'BAD_REQUEST', 'Paramètre workspaceId ou userId&deleteAccount=1 requis.');
+    if (targetUserId && !deleteAccount) {
+      if (!UUID_REGEX.test(targetUserId)) {
+        throw new ApiError(422, 'INVALID_USER_ID', 'Identifiant utilisateur UUID invalide.');
+      }
+      if (ctx.ownerUserId && targetUserId === ctx.ownerUserId) {
+        throw new ApiError(400, 'SELF_LOCKOUT', 'Impossible de détacher le profil propriétaire.');
+      }
+
+      const { data: targetProfile } = await supabase
+        .from('user_profiles')
+        .select('id, role, email')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (!targetProfile) {
+        throw new ApiError(404, 'USER_NOT_FOUND', 'Compte utilisateur introuvable.');
+      }
+      if (targetProfile.role === 'super_admin' || targetProfile.email?.toLowerCase() === ctx.ownerEmail) {
+        throw new ApiError(403, 'FORBIDDEN', 'Impossible de détacher le compte Super-Admin.');
+      }
+
+      const nowIso = new Date().toISOString();
+      await supabase.from('workspace_members').delete().eq('user_id', targetUserId);
+      await supabase
+        .from('workspaces')
+        .update({ owner_user_id: null })
+        .eq('owner_user_id', targetUserId);
+
+      const { error: resetErr } = await supabase
+        .from('user_profiles')
+        .update({
+          workspace_id: null,
+          role: 'client',
+          onboarding_completed: false,
+          session_revoked_at: nowIso,
+        })
+        .eq('id', targetUserId);
+
+      if (resetErr) {
+        const midReset = await supabase
+          .from('user_profiles')
+          .update({
+            workspace_id: null,
+            role: 'client',
+            onboarding_completed: false,
+          })
+          .eq('id', targetUserId);
+        if (midReset.error) {
+          await supabase
+            .from('user_profiles')
+            .update({ workspace_id: null, role: 'client' })
+            .eq('id', targetUserId);
+        }
+      }
+
+      try {
+        if (typeof (supabase.auth.admin as any).signOut === 'function') {
+          await (supabase.auth.admin as any).signOut(targetUserId, 'global');
+        }
+      } catch {
+        // non-blocking
+      }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: ctx.ownerUserId || ctx.sessionId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'vault_detach_user',
+        targetId: targetUserId,
+        details: { email: targetProfile.email || '' },
+      });
+
+      return NextResponse.json({
+        success: true,
+        detachedUserId: targetUserId,
+        message: 'Utilisateur détaché de toutes les équipes et réinitialisé comme nouveau compte.',
+      });
+    }
+
+    throw new ApiError(400, 'BAD_REQUEST', 'Paramètre workspaceId ou userId requis.');
   } catch (err) {
     return handleVaultError(err);
   }
@@ -690,6 +892,12 @@ const patchVaultSchema = z.discriminatedUnion('action', [
       role: z.enum(['admin', 'manager', 'editor', 'client']),
     })
     .strict(),
+  z
+    .object({
+      action: z.literal('revoke_user_sessions'),
+      userId: z.string().regex(UUID_REGEX, 'Identifiant utilisateur UUID invalide'),
+    })
+    .strict(),
 ]);
 
 const STEP_UP_REQUIRED_ACTIONS = new Set([
@@ -697,6 +905,7 @@ const STEP_UP_REQUIRED_ACTIONS = new Set([
   'expire_workspace',
   'suspend_workspace',
   'update_member_role',
+  'revoke_user_sessions',
 ]);
 
 export async function PATCH(req: NextRequest) {
@@ -979,7 +1188,13 @@ export async function PATCH(req: NextRequest) {
         .map((p) => p.id);
 
       if (toDowngrade.length > 0) {
-        await supabase.from('user_profiles').update({ role: 'client' }).in('id', toDowngrade);
+        const { error: dgErr } = await supabase
+          .from('user_profiles')
+          .update({ role: 'client', session_revoked_at: nowIso })
+          .in('id', toDowngrade);
+        if (dgErr && (dgErr.code === '42703' || /session_revoked_at/i.test(dgErr.message || ''))) {
+          await supabase.from('user_profiles').update({ role: 'client' }).in('id', toDowngrade);
+        }
         await supabase
           .from('workspace_members')
           .update({ role: 'client' })
@@ -1033,6 +1248,36 @@ export async function PATCH(req: NextRequest) {
         throw new ApiError(500, 'SUSPEND_WORKSPACE_FAILED', wsErr.message);
       }
 
+      if (suspended) {
+        try {
+          const { data: wsMembers } = await supabase
+            .from('workspace_members')
+            .select('user_id')
+            .eq('workspace_id', workspaceId);
+          const { data: wsDirect } = await supabase
+            .from('user_profiles')
+            .select('id')
+            .eq('workspace_id', workspaceId)
+            .neq('role', 'super_admin');
+          const idsToRevoke = new Set<string>();
+          for (const m of wsMembers || []) {
+            if (m.user_id && m.user_id !== ctx.ownerUserId) idsToRevoke.add(m.user_id);
+          }
+          for (const p of wsDirect || []) {
+            if (p.id && p.id !== ctx.ownerUserId) idsToRevoke.add(p.id);
+          }
+          if (idsToRevoke.size > 0) {
+            await supabase
+              .from('user_profiles')
+              .update({ session_revoked_at: nowIso })
+              .in('id', Array.from(idsToRevoke))
+              .neq('role', 'super_admin');
+          }
+        } catch {
+          // non-blocking if column not yet migrated
+        }
+      }
+
       await recordSuperAdminAudit({
         supabase,
         adminUserId: adminId,
@@ -1084,10 +1329,17 @@ export async function PATCH(req: NextRequest) {
         throw new ApiError(500, 'UPDATE_MEMBER_ROLE_FAILED', wmErr.message);
       }
 
-      const { error: profErr } = await supabase
+      const nowIso = new Date().toISOString();
+      let { error: profErr } = await supabase
         .from('user_profiles')
-        .update({ role })
+        .update({ role, session_revoked_at: nowIso })
         .eq('id', targetUserId);
+      if (profErr && (profErr.code === '42703' || /session_revoked_at/i.test(profErr.message || ''))) {
+        ({ error: profErr } = await supabase
+          .from('user_profiles')
+          .update({ role })
+          .eq('id', targetUserId));
+      }
       if (profErr) {
         throw new ApiError(500, 'UPDATE_PROFILE_ROLE_FAILED', profErr.message);
       }
@@ -1114,6 +1366,54 @@ export async function PATCH(req: NextRequest) {
         userId: targetUserId,
         role,
         message: `Rôle du membre mis à jour vers « ${roleLabelsFr[role] || role} ».`,
+      });
+    }
+
+    if (payload.action === 'revoke_user_sessions') {
+      const { userId: targetUserId } = payload;
+      const nowIso = new Date().toISOString();
+
+      const { data: targetProfile } = await supabase
+        .from('user_profiles')
+        .select('id, role, email')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
+      if (!targetProfile) {
+        throw new ApiError(404, 'USER_NOT_FOUND', 'Utilisateur introuvable.');
+      }
+
+      const { error: revErr } = await supabase
+        .from('user_profiles')
+        .update({ session_revoked_at: nowIso })
+        .eq('id', targetUserId);
+      if (revErr && revErr.code !== '42703' && !/session_revoked_at/i.test(revErr.message || '')) {
+        throw new ApiError(500, 'REVOKE_SESSION_FAILED', revErr.message);
+      }
+
+      try {
+        if (typeof (supabase.auth.admin as any).signOut === 'function') {
+          await (supabase.auth.admin as any).signOut(targetUserId, 'global');
+        }
+      } catch {
+        // non-blocking
+      }
+
+      await recordSuperAdminAudit({
+        supabase,
+        adminUserId: adminId,
+        adminEmail: ctx.ownerEmail,
+        adminIp: ctx.ipAddress,
+        action: 'vault_revoke_user_sessions',
+        targetId: targetUserId,
+        details: { email: targetProfile.email || '', revokedAt: nowIso },
+      });
+
+      return NextResponse.json({
+        success: true,
+        userId: targetUserId,
+        revokedAt: nowIso,
+        message: 'Toutes les sessions actives de cet utilisateur ont été révoquées.',
       });
     }
 

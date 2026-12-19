@@ -193,33 +193,59 @@ function decodeBase64Utf8(base64Str: string): string {
   return Buffer.from(base64Str, 'base64').toString('utf-8');
 }
 
+import {
+  KNOWN_AUTH_COOKIES,
+  SA_VAULT_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  validateUserSessionLifecycle,
+} from '@/lib/session-policy';
+
 /**
- * Validate session token cryptographically at the Edge and return decoded payload.
+ * Validate session token cryptographically at the Edge and enforce strict lifecycle rules.
  */
-async function getVerifiedSessionPayload(
+async function getVerifiedSessionResult(
   cookieValue: string | undefined
-): Promise<Record<string, unknown> | null> {
-  if (!cookieValue || !AUTH_SECRET) return null;
+): Promise<{ payload: Record<string, unknown> | null; reason?: string }> {
+  if (!cookieValue || !AUTH_SECRET) return { payload: null };
 
   try {
     const decodedRaw = decodeBase64Utf8(cookieValue);
 
     const { data, signature } = JSON.parse(decodedRaw);
-    if (!data || !signature) return null;
+    if (!data || !signature) return { payload: null, reason: 'session_expired' };
 
     // 1. Verify HMAC-SHA256 signature
     const isValidSignature = await verifyHmacSha256(data, signature, AUTH_SECRET);
-    if (!isValidSignature) return null;
+    if (!isValidSignature) return { payload: null, reason: 'session_expired' };
 
-    // 2. Verify expiration
+    // 2. Verify strict lifecycle (sv === 2, iat, absExp, exp, idle timeout)
     const parsed = typeof data === 'string' ? JSON.parse(data) : data;
-    if (parsed && parsed.exp && parsed.exp < Date.now()) {
-      return null;
+    const lifecycle = validateUserSessionLifecycle(parsed);
+    if (!lifecycle.valid) {
+      return { payload: null, reason: lifecycle.reason || 'session_expired' };
     }
 
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    return {
+      payload: parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {},
+    };
   } catch {
-    return null;
+    return { payload: null, reason: 'session_expired' };
+  }
+}
+
+function purgeEdgeAuthCookies(request: NextRequest, response: NextResponse): void {
+  const names = new Set<string>(KNOWN_AUTH_COOKIES);
+  for (const c of request.cookies.getAll()) {
+    if (!c.name || c.name === SA_VAULT_COOKIE_NAME) continue;
+    if (c.name.startsWith('pulsesocial_') || c.name.startsWith('sb-')) {
+      names.add(c.name);
+    }
+  }
+  for (const name of names) {
+    if (name === SA_VAULT_COOKIE_NAME) continue;
+    if (request.cookies.has(name)) {
+      response.cookies.delete(name);
+    }
   }
 }
 
@@ -330,8 +356,10 @@ export async function middleware(request: NextRequest) {
   }
 
   // 2. Cryptographic session verification
-  const sessionCookie = request.cookies.get('pulsesocial_session');
-  const sessionPayload = await getVerifiedSessionPayload(sessionCookie?.value);
+  const sessionCookie = request.cookies.get(SESSION_COOKIE_NAME);
+  const { payload: sessionPayload, reason: sessionRejectReason } = await getVerifiedSessionResult(
+    sessionCookie?.value
+  );
   const isValidSession = Boolean(sessionPayload);
   const sessionRole = typeof sessionPayload?.role === 'string' ? sessionPayload.role.toLowerCase() : '';
 
@@ -379,12 +407,24 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(callbackUrl);
   }
 
-  // 3. Authenticated user visiting /login -> redirect to dashboard / (except /login/mfa)
+  // 3. Authenticated user visiting /login -> redirect to dashboard / (except when explicitly forced to re-auth via ?reason=...)
   if (pathname === '/login') {
+    const hasReason = request.nextUrl.searchParams.has('reason');
+    if (hasReason) {
+      const loginRes = NextResponse.next();
+      if (sessionCookie) {
+        purgeEdgeAuthCookies(request, loginRes);
+      }
+      return loginRes;
+    }
     if (isAuthenticated) {
       return NextResponse.redirect(new URL('/', request.url));
     }
-    return NextResponse.next();
+    const loginRes = NextResponse.next();
+    if (sessionCookie && !isValidSession) {
+      purgeEdgeAuthCookies(request, loginRes);
+    }
+    return loginRes;
   }
 
   // 4. Strict Public Routes (NO dangerous wildcards like /api/billing/saspay/*)
@@ -418,31 +458,31 @@ export async function middleware(request: NextRequest) {
 
   // 5. Protected Routes: Rejection & Redirection
   if (!isAuthenticated) {
+    const expiredCode = sessionCookie && sessionRejectReason ? sessionRejectReason : '';
+
     if (pathname.startsWith('/api/')) {
       const errRes = NextResponse.json(
-        { error: 'Authentification requise', code: 'UNAUTHENTICATED' },
+        expiredCode
+          ? { error: 'Session expirée. Veuillez vous reconnecter.', code: 'SESSION_EXPIRED', reason: expiredCode }
+          : { error: 'Authentification requise', code: 'UNAUTHENTICATED' },
         { status: 401 }
       );
+      if (sessionCookie) {
+        purgeEdgeAuthCookies(request, errRes);
+      }
       return applyCorsHeaders(errRes, origin);
     }
 
     const loginUrl = new URL('/login', request.url);
+    if (expiredCode) {
+      loginUrl.searchParams.set('reason', expiredCode);
+    }
     if (pathname !== '/') {
       loginUrl.searchParams.set('redirect', pathname);
     }
 
     const response = NextResponse.redirect(loginUrl);
-    for (const cName of [
-      'pulsesocial_session',
-      'pulsesocial_mfa_factors',
-      'pulsesocial_email_otp',
-      'pulsesocial_email_verified',
-      'pulsesocial_oauth_state',
-    ]) {
-      if (request.cookies.has(cName)) {
-        response.cookies.delete(cName);
-      }
-    }
+    purgeEdgeAuthCookies(request, response);
     return response;
   }
 

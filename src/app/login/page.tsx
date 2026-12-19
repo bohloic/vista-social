@@ -18,15 +18,27 @@ import {
   UserPlus,
   LogIn,
   User,
+  Building2,
 } from 'lucide-react';
 import { LegalModal } from '@/components/LegalModals';
 import { ClayPadlockIcon, ClayPottedPlantIcon } from '@/components/Clay3DIcons';
 import { collectClientDeviceSignals } from '@/lib/client-device';
+import {
+  ACQUISITION_SOURCE_OPTIONS,
+  AcquisitionSource,
+  BUSINESS_TYPE_OPTIONS,
+  BusinessType,
+} from '@/lib/onboarding';
 
 export default function LoginPage() {
   const router = useRouter();
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [fullName, setFullName] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [businessType, setBusinessType] = useState<BusinessType | ''>('');
+  const [acquisitionSource, setAcquisitionSource] = useState<AcquisitionSource | ''>('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -111,6 +123,28 @@ export default function LoginPage() {
       } else if (hashError) {
         setGeneralError(`Erreur OAuth : ${hashError}`);
         window.history.replaceState({}, '', '/login');
+      }
+
+      const reasonParam = sp.get('reason');
+      if (reasonParam) {
+        const reasonMessages: Record<string, string> = {
+          session_expired:
+            'Votre session a expiré par mesure de sécurité. Veuillez vous reconnecter.',
+          session_idle:
+            'Vous avez été déconnecté automatiquement après une période d’inactivité.',
+          session_legacy:
+            'Notre politique de sécurité a été renforcée. Veuillez vous reconnecter pour ouvrir une nouvelle session sécurisée.',
+          account_deleted:
+            'Ce compte a été supprimé ou désactivé par un administrateur.',
+          session_revoked:
+            'Votre session a été révoquée suite à une mise à jour de vos privilèges ou de votre espace. Veuillez vous reconnecter.',
+        };
+        setGeneralError(
+          reasonMessages[reasonParam] ||
+            'Votre session n’est plus valide. Veuillez vous reconnecter.'
+        );
+        localStorage.removeItem('pulsesocial_user');
+        localStorage.removeItem('pulsesocial_active_workspace');
       }
 
       const errParam = sp.get('error');
@@ -252,6 +286,21 @@ export default function LoginPage() {
 
   const validateForm = () => {
     let isValid = true;
+    if (authMode === 'register') {
+      if (firstName.trim().length < 2) {
+        setGeneralError('Veuillez renseigner votre prénom (2 caractères min.).');
+        return false;
+      }
+      if (lastName.trim().length < 2) {
+        setGeneralError('Veuillez renseigner votre nom (2 caractères min.).');
+        return false;
+      }
+      if (workspaceName.trim().length < 2) {
+        setGeneralError("Veuillez nommer votre espace de travail ou entreprise.");
+        return false;
+      }
+    }
+
     if (!email.trim()) {
       setEmailError('L’adresse email est requise.');
       isValid = false;
@@ -285,8 +334,19 @@ export default function LoginPage() {
     try {
       const deviceSignals = collectClientDeviceSignals();
       const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+      const combinedName = [firstName.trim(), lastName.trim()].filter(Boolean).join(' ') || fullName.trim();
       const payload = authMode === 'register'
-        ? { email: email.trim(), password, fullName: fullName.trim() || undefined, deviceSignals }
+        ? {
+            email: email.trim(),
+            password,
+            fullName: combinedName || undefined,
+            firstName: firstName.trim() || undefined,
+            lastName: lastName.trim() || undefined,
+            workspaceName: workspaceName.trim() || undefined,
+            ...(businessType ? { businessType } : {}),
+            ...(acquisitionSource ? { acquisitionSource } : {}),
+            deviceSignals,
+          }
         : { email: email.trim(), password, deviceSignals };
 
       const res = await fetch(endpoint, {
@@ -514,17 +574,83 @@ export default function LoginPage() {
 
           {/* Authentication Form */}
           <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
-            {/* Full Name for Registration */}
+            {/* Buffer-style Registration Onboarding Fields */}
             {authMode === 'register' && (
-              <div className="relative">
-                <User className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Nom complet ou Agence"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  className="w-full pl-11 pr-4 py-3 text-xs rounded-full bg-[#f8fafc] border border-slate-200/90 text-slate-800 placeholder-slate-400 focus:outline-none focus:border-[#a855f7] focus:bg-white transition-all shadow-inner"
-                />
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="relative">
+                    <User className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      id="register-first-name"
+                      type="text"
+                      autoComplete="given-name"
+                      placeholder="Prénom *"
+                      value={firstName}
+                      onChange={(e) => {
+                        setFirstName(e.target.value);
+                        setFullName(`${e.target.value} ${lastName}`.trim());
+                      }}
+                      className="w-full pl-10 pr-3 py-2.5 text-xs rounded-full bg-[#f8fafc] border border-slate-200/90 text-slate-800 placeholder-slate-400 focus:outline-none focus:border-[#a855f7] focus:bg-white transition-all shadow-inner"
+                    />
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="register-last-name"
+                      type="text"
+                      autoComplete="family-name"
+                      placeholder="Nom *"
+                      value={lastName}
+                      onChange={(e) => {
+                        setLastName(e.target.value);
+                        setFullName(`${firstName} ${e.target.value}`.trim());
+                      }}
+                      className="w-full px-4 py-2.5 text-xs rounded-full bg-[#f8fafc] border border-slate-200/90 text-slate-800 placeholder-slate-400 focus:outline-none focus:border-[#a855f7] focus:bg-white transition-all shadow-inner"
+                    />
+                  </div>
+                </div>
+
+                <div className="relative">
+                  <Building2 className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="register-workspace-name"
+                    type="text"
+                    placeholder="Nom de votre espace / entreprise *"
+                    value={workspaceName}
+                    onChange={(e) => setWorkspaceName(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 text-xs rounded-full bg-[#f8fafc] border border-slate-200/90 text-slate-800 placeholder-slate-400 focus:outline-none focus:border-[#a855f7] focus:bg-white transition-all shadow-inner"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <select
+                    id="register-business-type"
+                    aria-label="Votre profil"
+                    value={businessType}
+                    onChange={(e) => setBusinessType(e.target.value as BusinessType | '')}
+                    className="w-full px-3.5 py-2.5 text-xs rounded-full bg-[#f8fafc] border border-slate-200/90 text-slate-700 focus:outline-none focus:border-[#a855f7] focus:bg-white transition-all shadow-inner"
+                  >
+                    <option value="">Votre profil...</option>
+                    {BUSINESS_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    id="register-acquisition-source"
+                    aria-label="Où avez-vous connu PulseSocial ?"
+                    value={acquisitionSource}
+                    onChange={(e) => setAcquisitionSource(e.target.value as AcquisitionSource | '')}
+                    className="w-full px-3.5 py-2.5 text-xs rounded-full bg-[#f8fafc] border border-slate-200/90 text-slate-700 focus:outline-none focus:border-[#a855f7] focus:bg-white transition-all shadow-inner"
+                  >
+                    <option value="">Découvert via...</option>
+                    {ACQUISITION_SOURCE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             )}
 

@@ -10,6 +10,7 @@ import {
   resolveOrCreateOAuthUser,
 } from '@/lib/oauth-user';
 import { extractServerRequestTelemetry } from '@/lib/device-telemetry';
+import { buildUserSessionPayload, getUserSessionCookieOptions } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 
@@ -105,7 +106,7 @@ export async function GET(req: NextRequest) {
       telemetry,
     });
 
-    const sessionToken = createSignedSession({
+    const { payload: sessionPayload, cookieMaxAgeSec } = buildUserSessionPayload({
       id: userRecord.id,
       userId: userRecord.id,
       email: userRecord.email,
@@ -113,8 +114,8 @@ export async function GET(req: NextRequest) {
       workspaceId: userRecord.workspaceId,
       isLifetimeFree: userRecord.isLifetimeFree,
       authProvider: provider,
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     });
+    const sessionToken = createSignedSession(sessionPayload);
 
     if (popup) {
       const html = `<!DOCTYPE html>
@@ -147,13 +148,7 @@ export async function GET(req: NextRequest) {
           path: (c.options?.path as string | undefined) || '/',
         });
       }
-      res.cookies.set('pulsesocial_session', sessionToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        path: '/',
-        sameSite: 'lax',
-        maxAge: 30 * 24 * 60 * 60,
-      });
+      res.cookies.set('pulsesocial_session', sessionToken, getUserSessionCookieOptions(cookieMaxAgeSec));
       res.cookies.delete('pulsesocial_oauth_state');
       return res;
     }
@@ -166,13 +161,7 @@ export async function GET(req: NextRequest) {
         path: (c.options?.path as string | undefined) || '/',
       });
     }
-    redirectRes.cookies.set('pulsesocial_session', sessionToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      sameSite: 'lax',
-      maxAge: 30 * 24 * 60 * 60,
-    });
+    redirectRes.cookies.set('pulsesocial_session', sessionToken, getUserSessionCookieOptions(cookieMaxAgeSec));
     redirectRes.cookies.delete('pulsesocial_oauth_state');
     return redirectRes;
   } catch {
@@ -233,7 +222,7 @@ export async function POST(req: NextRequest) {
       telemetry,
     });
 
-    const sessionToken = createSignedSession({
+    const { payload: postSessionPayload, cookieMaxAgeSec: postMaxAgeSec } = buildUserSessionPayload({
       id: userRecord.id,
       userId: userRecord.id,
       email: userRecord.email,
@@ -241,17 +230,11 @@ export async function POST(req: NextRequest) {
       workspaceId: userRecord.workspaceId,
       isLifetimeFree: userRecord.isLifetimeFree,
       authProvider: provider,
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     });
+    const sessionToken = createSignedSession(postSessionPayload);
 
     const res = NextResponse.json({ success: true, user: userRecord });
-    res.cookies.set('pulsesocial_session', sessionToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      sameSite: 'lax',
-      maxAge: 30 * 24 * 60 * 60,
-    });
+    res.cookies.set('pulsesocial_session', sessionToken, getUserSessionCookieOptions(postMaxAgeSec));
     return res;
   } catch {
     return NextResponse.json({ success: false, error: 'Erreur callback OAuth' }, { status: 500 });

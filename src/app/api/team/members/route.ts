@@ -432,10 +432,25 @@ export async function PATCH(req: NextRequest) {
     }
 
     const profileUpdates: Record<string, unknown> = {};
-    if (role) profileUpdates.role = role;
+    if (role) {
+      profileUpdates.role = role;
+      profileUpdates.session_revoked_at = new Date().toISOString();
+    }
     if (fullName) profileUpdates.full_name = fullName;
     if (Object.keys(profileUpdates).length > 0) {
-      await supabase.from('user_profiles').update(profileUpdates).eq('id', userId);
+      const { error: profErr } = await supabase
+        .from('user_profiles')
+        .update(profileUpdates)
+        .eq('id', userId);
+      if (
+        profErr &&
+        'session_revoked_at' in profileUpdates &&
+        (profErr.code === '42703' || /session_revoked_at/i.test(profErr.message || ''))
+      ) {
+        const fallbackUpdates = { ...profileUpdates };
+        delete fallbackUpdates.session_revoked_at;
+        await supabase.from('user_profiles').update(fallbackUpdates).eq('id', userId);
+      }
     }
 
     return NextResponse.json({
@@ -507,14 +522,87 @@ export async function DELETE(req: NextRequest) {
       throw new ApiError('INTERNAL_ERROR', error.message, 500);
     }
 
-    // Detach primary workspace_id on user_profiles so GET /api/team/members does not re-include removed user
-    await supabase
-      .from('user_profiles')
-      .update({ workspace_id: null })
-      .eq('id', targetUserId)
-      .eq('workspace_id', targetWsId);
+    // Check remaining memberships to decide whether user falls back to another workspace
+    // or resets to a completely clean detached standalone user (fresh user state)
+    const nowIso = new Date().toISOString();
+    const { data: remainingMemberships } = await supabase
+      .from('workspace_members')
+      .select('workspace_id, role')
+      .eq('user_id', targetUserId)
+      .order('created_at', { ascending: true })
+      .limit(1);
 
-    return NextResponse.json({ success: true, message: 'Membre retiré avec succès.' });
+    const nextMembership =
+      Array.isArray(remainingMemberships) && remainingMemberships.length > 0
+        ? remainingMemberships[0]
+        : null;
+
+    if (nextMembership?.workspace_id) {
+      const nextWsId = nextMembership.workspace_id;
+      const nextRole = nextMembership.role || 'client';
+      const { error: updErr } = await supabase
+        .from('user_profiles')
+        .update({
+          workspace_id: nextWsId,
+          role: nextRole === 'super_admin' ? 'client' : nextRole,
+          session_revoked_at: nowIso,
+        })
+        .eq('id', targetUserId);
+      if (updErr && (updErr.code === '42703' || /session_revoked_at/i.test(updErr.message || ''))) {
+        await supabase
+          .from('user_profiles')
+          .update({
+            workspace_id: nextWsId,
+            role: nextRole === 'super_admin' ? 'client' : nextRole,
+          })
+          .eq('id', targetUserId);
+      }
+    } else {
+      // Zero remaining memberships: detach cleanly and reset privileges to fresh standalone user
+      const fullReset = {
+        workspace_id: null,
+        role: 'client',
+        onboarding_completed: false,
+        session_revoked_at: nowIso,
+      };
+      const { error: resetErr } = await supabase
+        .from('user_profiles')
+        .update(fullReset)
+        .eq('id', targetUserId);
+
+      if (resetErr) {
+        const midReset = await supabase
+          .from('user_profiles')
+          .update({
+            workspace_id: null,
+            role: 'client',
+            onboarding_completed: false,
+          })
+          .eq('id', targetUserId);
+        if (midReset.error) {
+          await supabase
+            .from('user_profiles')
+            .update({ workspace_id: null, role: 'client' })
+            .eq('id', targetUserId);
+        }
+      }
+    }
+
+    try {
+      if (typeof (supabase.auth.admin as any).signOut === 'function') {
+        await (supabase.auth.admin as any).signOut(targetUserId, 'global');
+      }
+    } catch {
+      // non-blocking
+    }
+
+    return NextResponse.json({
+      success: true,
+      detached: !nextMembership?.workspace_id,
+      message: nextMembership?.workspace_id
+        ? 'Membre retiré de cet espace avec succès.'
+        : "Membre retiré avec succès. Il n'appartient plus à aucune équipe ni aucun workspace.",
+    });
   } catch (err) {
     return handleApiError(err);
   }

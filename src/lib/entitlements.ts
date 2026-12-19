@@ -476,6 +476,191 @@ export function getRequiredFeatureForRoute(pathname: string): FeatureKey | null 
   return null;
 }
 
+export type AccountStatusNoticeKind =
+  | 'super_admin'
+  | 'lifetime_free'
+  | 'trial_active'
+  | 'expired_free'
+  | 'free_ineligible'
+  | 'free_active'
+  | 'paid_active';
+
+export type AccountStatusNoticeTone =
+  | 'violet'
+  | 'amber'
+  | 'slate'
+  | 'emerald'
+  | 'indigo';
+
+export interface AccountStatusNotice {
+  kind: AccountStatusNoticeKind;
+  badge: string;
+  title: string;
+  description: string;
+  ctaLabel: string;
+  ctaHref: string;
+  tone: AccountStatusNoticeTone;
+  isSharedWorkspace: boolean;
+  sharedWorkspaceNote: string | null;
+}
+
+const ROLE_DISPLAY_FR: Record<string, string> = {
+  super_admin: 'Super-Admin',
+  admin: 'Admin',
+  manager: 'Manager',
+  editor: 'Éditeur',
+  client: 'Client / Membre',
+};
+
+export function buildAccountStatusNotice(
+  entitlements: Pick<
+    EffectiveEntitlements,
+    | 'accessTier'
+    | 'effectivePlan'
+    | 'isTrialActive'
+    | 'trialStatus'
+    | 'trialDaysRemaining'
+    | 'subscriptionDaysRemaining'
+    | 'isExpired'
+    | 'isWorkspaceOwner'
+    | 'limits'
+  >,
+  opts?: {
+    role?: string | null;
+    workspaceName?: string | null;
+  }
+): AccountStatusNotice {
+  const role = String(opts?.role || 'client').toLowerCase();
+  const wsName = String(opts?.workspaceName || '').trim() || 'cet espace';
+  const isSharedWorkspace =
+    role !== 'super_admin' && !entitlements.isWorkspaceOwner && Boolean(opts?.workspaceName);
+  const roleLabel = ROLE_DISPLAY_FR[role] || 'Membre';
+  const sharedWorkspaceNote = isSharedWorkspace
+    ? `Vous êtes rattaché en tant que ${roleLabel} à l'espace partagé « ${wsName} ».`
+    : null;
+
+  if (entitlements.accessTier === 'super_admin') {
+    return {
+      kind: 'super_admin',
+      badge: 'Super-Admin',
+      title: 'Accès plateforme complet',
+      description: 'Vous disposez de tous les privilèges Agence et d’administration globale.',
+      ctaLabel: 'Gérer la facturation',
+      ctaHref: '/billing',
+      tone: 'indigo',
+      isSharedWorkspace: false,
+      sharedWorkspaceNote: null,
+    };
+  }
+
+  if (entitlements.accessTier === 'lifetime_free') {
+    return {
+      kind: 'lifetime_free',
+      badge: 'Accès à Vie',
+      title: 'Pass Accès Gratuit à Vie actif',
+      description:
+        'Toutes les fonctionnalités Agence (IA, Inbox, CRM, Studio, multi-réseaux) sont débloquées sans limite de durée.',
+      ctaLabel: 'Voir mes avantages',
+      ctaHref: '/billing',
+      tone: 'emerald',
+      isSharedWorkspace,
+      sharedWorkspaceNote,
+    };
+  }
+
+  if (entitlements.accessTier === 'paid') {
+    const planLabel =
+      entitlements.effectivePlan === 'agency'
+        ? 'Agence'
+        : entitlements.effectivePlan === 'pro'
+          ? 'Pro'
+          : 'Starter';
+    const daysText =
+      entitlements.subscriptionDaysRemaining > 0
+        ? ` — ${entitlements.subscriptionDaysRemaining} jour(s) restant(s)`
+        : '';
+    return {
+      kind: 'paid_active',
+      badge: `Forfait ${planLabel}`,
+      title: `Abonnement ${planLabel} actif${daysText}`,
+      description: isSharedWorkspace
+        ? `Vous bénéficiez des fonctionnalités du forfait ${planLabel} de l'espace partagé « ${wsName} ».`
+        : `Votre formule ${planLabel} est active. Vous pouvez gérer ou renouveler votre abonnement à tout moment.`,
+      ctaLabel: entitlements.subscriptionDaysRemaining > 0 && entitlements.subscriptionDaysRemaining <= 7
+        ? 'Renouveler'
+        : 'Gérer mon forfait',
+      ctaHref: '/billing',
+      tone:
+        entitlements.subscriptionDaysRemaining > 0 && entitlements.subscriptionDaysRemaining <= 7
+          ? 'amber'
+          : 'emerald',
+      isSharedWorkspace,
+      sharedWorkspaceNote,
+    };
+  }
+
+  if (entitlements.accessTier === 'trial' && entitlements.isTrialActive) {
+    const d = Math.max(1, entitlements.trialDaysRemaining || 1);
+    return {
+      kind: 'trial_active',
+      badge: `Essai Pro — J-${d}`,
+      title: `Essai Pro gratuit actif : ${d} jour(s) restant(s)`,
+      description:
+        'Testez librement l’IA, l’Inbox Unifiée, le CRM et le Studio (sans carte bancaire). À la fin des 7 jours, votre espace repasse automatiquement au Plan Gratuit sans prélèvement.',
+      ctaLabel: 'Choisir mon forfait',
+      ctaHref: '/billing',
+      tone: 'violet',
+      isSharedWorkspace,
+      sharedWorkspaceNote,
+    };
+  }
+
+  const maxAcc = entitlements.limits.socialAccounts ?? 1;
+  const maxPosts = entitlements.limits.monthlyPosts ?? 5;
+  const maxPages = entitlements.limits.pulsePages ?? 1;
+  const freeQuotaSummary = `${maxAcc} réseau social, ${maxPosts} publications/mois et ${maxPages} Pulse Page`;
+
+  if (entitlements.isExpired) {
+    return {
+      kind: 'expired_free',
+      badge: 'Essai / Forfait expiré',
+      title: 'Votre espace est repassé au Plan Gratuit',
+      description: `Vous conservez ${freeQuotaSummary}. Les modules premium (IA, Inbox, CRM, Studio) sont verrouillés mais vos données restent sauvegardées en sécurité.`,
+      ctaLabel: 'Réactiver un forfait',
+      ctaHref: '/billing',
+      tone: 'amber',
+      isSharedWorkspace,
+      sharedWorkspaceNote,
+    };
+  }
+
+  if (entitlements.trialStatus === 'ineligible') {
+    return {
+      kind: 'free_ineligible',
+      badge: 'Plan Gratuit — Essai déjà utilisé',
+      title: 'Plan Gratuit actif (essai 7 jours non disponible)',
+      description: `L’essai Pro 7 jours a déjà été consommé sur cet appareil ou cette adresse. Vous avez actuellement accès à ${freeQuotaSummary}. Passez à Starter ou Pro pour débloquer IA, Inbox & CRM.`,
+      ctaLabel: 'Voir ce que je débloque',
+      ctaHref: '/billing',
+      tone: 'amber',
+      isSharedWorkspace,
+      sharedWorkspaceNote,
+    };
+  }
+
+  return {
+    kind: 'free_active',
+    badge: 'Plan Gratuit',
+    title: 'Plan Gratuit actif — Aucun essai ni abonnement en cours',
+    description: `Votre formule actuelle inclut ${freeQuotaSummary}. Passez à Starter ou Pro pour débloquer le Copilote IA, l’Inbox Unifiée, le CRM Social Selling et le multi-réseaux.`,
+    ctaLabel: 'Passer à Starter / Pro',
+    ctaHref: '/billing',
+    tone: 'indigo',
+    isSharedWorkspace,
+    sharedWorkspaceNote,
+  };
+}
+
 async function safeLogSubscriptionEvent(params: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: any;

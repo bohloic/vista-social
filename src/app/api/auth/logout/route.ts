@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { SA_VAULT_COOKIE_NAME } from '@/lib/session-policy';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -9,6 +10,7 @@ const KNOWN_AUTH_COOKIES = [
   'pulsesocial_email_otp',
   'pulsesocial_email_verified',
   'pulsesocial_oauth_state',
+  'pulsesocial_google_oauth_state',
 ];
 
 function buildLogoutResponse(req: NextRequest): NextResponse {
@@ -27,12 +29,15 @@ function buildLogoutResponse(req: NextRequest): NextResponse {
 
   const cookieNames = new Set<string>(KNOWN_AUTH_COOKIES);
   for (const c of req.cookies.getAll()) {
-    if (c.name) cookieNames.add(c.name);
+    if (c.name && c.name !== SA_VAULT_COOKIE_NAME) {
+      cookieNames.add(c.name);
+    }
   }
 
   const isProd = process.env.NODE_ENV === 'production';
 
   for (const name of cookieNames) {
+    if (name === SA_VAULT_COOKIE_NAME) continue;
     response.cookies.set({
       name,
       value: '',

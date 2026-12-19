@@ -38,9 +38,58 @@ export function verifyPassword(password: string, storedHash: string, salt: strin
 
 /**
  * Sign session data with HMAC-SHA256.
+ * Automatically stamps bounded lifecycle fields on user session tokens
+ * without relative imports (for Node 22 native --test compatibility).
  */
 export function createSignedSession(payload: Record<string, any>): string {
-  const data = JSON.stringify(payload);
+  const isUserSession = Boolean(
+    payload &&
+      (payload.id || payload.userId) &&
+      !payload.factors &&
+      !payload.codeHash &&
+      !payload.otpHash &&
+      !payload.nonce &&
+      !payload.state
+  );
+
+  let finalPayload = payload;
+  if (isUserSession) {
+    const now = Date.now();
+    const rawMax = Number(process.env.SESSION_MAX_AGE_SECONDS);
+    const absMaxSec =
+      Number.isFinite(rawMax) && rawMax > 0
+        ? Math.max(300, Math.min(86400, Math.floor(rawMax)))
+        : 8 * 60 * 60;
+    const absMaxMs = absMaxSec * 1000;
+
+    const iat =
+      typeof payload.iat === 'number' && Number.isFinite(payload.iat)
+        ? payload.iat
+        : now;
+    const absExp =
+      typeof payload.absExp === 'number' && Number.isFinite(payload.absExp)
+        ? Math.min(payload.absExp, iat + absMaxMs)
+        : iat + absMaxMs;
+    const lastActivity =
+      typeof payload.lastActivity === 'number' && Number.isFinite(payload.lastActivity)
+        ? payload.lastActivity
+        : now;
+    const exp =
+      typeof payload.exp === 'number' && Number.isFinite(payload.exp)
+        ? Math.min(payload.exp, absExp)
+        : absExp;
+
+    finalPayload = {
+      ...payload,
+      sv: 2,
+      iat,
+      lastActivity,
+      absExp,
+      exp,
+    };
+  }
+
+  const data = JSON.stringify(finalPayload);
   const signature = crypto.createHmac('sha256', getAuthSecret()).update(data).digest('hex');
   return Buffer.from(JSON.stringify({ data, signature })).toString('base64');
 }
@@ -62,7 +111,11 @@ export function verifySignedSession(token: string): Record<string, any> | null {
     }
 
     const parsed = JSON.parse(data);
-    if (parsed.exp && parsed.exp < Date.now()) {
+    const now = Date.now();
+    if (typeof parsed.exp === 'number' && parsed.exp <= now) {
+      return null;
+    }
+    if (typeof parsed.absExp === 'number' && parsed.absExp <= now) {
       return null;
     }
 

@@ -3,6 +3,11 @@ import { z } from 'zod';
 import { getAdminSupabase, getBrowserSupabase } from '@/lib/supabase';
 import { verifySignedSession } from '@/lib/auth-crypto';
 import { EntitlementError } from '@/lib/entitlements';
+import {
+  isSessionRevokedByTimestamp,
+  validateUserSessionLifecycle,
+} from '@/lib/session-policy';
+import { purgeAuthCookies } from '@/lib/security/session-cookies';
 
 export type WorkspaceRole = 'super_admin' | 'admin' | 'manager' | 'editor' | 'client';
 
@@ -45,6 +50,151 @@ export type RequireUserResult = {
   user: AuthenticatedUser;
   supabase: ReturnType<typeof getAdminSupabase>;
 } & AuthenticatedUser;
+
+function isMissingRevokedColumnError(error: any): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42703' ||
+    /session_revoked_at/i.test(String(error.message || ''))
+  );
+}
+
+const SESSION_TERMINATING_ERROR_CODES = new Set([
+  'ACCOUNT_DELETED',
+  'SESSION_REVOKED',
+  'SESSION_EXPIRED',
+  'SESSION_IDLE_EXPIRED',
+]);
+
+async function loadAndVerifyLiveUserProfile(
+  adminSupabase: NonNullable<ReturnType<typeof getAdminSupabase>>,
+  userId: string,
+  fallbackEmail: string,
+  sessionIat?: unknown
+): Promise<AuthenticatedUser> {
+  let profileRes = await adminSupabase
+    .from('user_profiles')
+    .select('id, email, role, workspace_id, is_lifetime_free, session_revoked_at')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (profileRes.error && isMissingRevokedColumnError(profileRes.error)) {
+    profileRes = (await adminSupabase
+      .from('user_profiles')
+      .select('id, email, role, workspace_id, is_lifetime_free')
+      .eq('id', userId)
+      .maybeSingle()) as typeof profileRes;
+  }
+
+  if (profileRes.error) {
+    throw new ApiError(
+      503,
+      'AUTH_SERVICE_UNAVAILABLE',
+      'Service de vérification de session temporairement indisponible.'
+    );
+  }
+
+  const profile = profileRes.data as Record<string, any> | null;
+  if (!profile) {
+    throw new ApiError(
+      401,
+      'ACCOUNT_DELETED',
+      'Ce compte a été supprimé ou désactivé. Veuillez vous reconnecter.'
+    );
+  }
+
+  if (
+    sessionIat !== undefined &&
+    profile.session_revoked_at &&
+    isSessionRevokedByTimestamp({ iat: sessionIat }, String(profile.session_revoked_at))
+  ) {
+    throw new ApiError(
+      401,
+      'SESSION_REVOKED',
+      'Votre session a été révoquée suite à une mise à jour de vos accès. Veuillez vous reconnecter.'
+    );
+  }
+
+  let liveRole = (profile.role as WorkspaceRole) || 'client';
+  const liveLifetimeFree = Boolean(profile.is_lifetime_free);
+  let wsId: string | undefined = profile.workspace_id || undefined;
+
+  if (wsId && liveRole !== 'super_admin') {
+    const [wsRes, memberRes] = await Promise.all([
+      adminSupabase
+        .from('workspaces')
+        .select('id, owner_user_id')
+        .eq('id', wsId)
+        .maybeSingle(),
+      adminSupabase
+        .from('workspace_members')
+        .select('role')
+        .eq('workspace_id', wsId)
+        .eq('user_id', userId)
+        .maybeSingle(),
+    ]);
+
+    const wsRow = wsRes.data as { id?: string; owner_user_id?: string | null } | null;
+    const memberRow = memberRes.data as { role?: string } | null;
+
+    let isAuthorizedInWs = false;
+    if (wsRow?.id) {
+      if (wsRow.owner_user_id === userId || memberRow?.role) {
+        isAuthorizedInWs = true;
+      } else if (wsRow.owner_user_id === null) {
+        // Legacy workspace without owner_user_id: tolerate only if no workspace_members exist at all for this workspace
+        const { data: anyMembers } = await adminSupabase
+          .from('workspace_members')
+          .select('user_id')
+          .eq('workspace_id', wsId)
+          .limit(1);
+        if (!anyMembers || anyMembers.length === 0) {
+          isAuthorizedInWs = true;
+        }
+      }
+    }
+
+    if (!isAuthorizedInWs) {
+      wsId = undefined;
+      try {
+        const { data: altMember } = await adminSupabase
+          .from('workspace_members')
+          .select('workspace_id, role, workspaces!inner(id)')
+          .eq('user_id', userId)
+          .limit(1)
+          .maybeSingle();
+        if (altMember?.workspace_id) {
+          wsId = altMember.workspace_id;
+          if (altMember.role) {
+            liveRole = altMember.role as WorkspaceRole;
+          }
+        }
+      } catch {
+        // leave wsId undefined
+      }
+      // Best-effort cleanup of stale workspace link on user_profiles
+      try {
+        await adminSupabase
+          .from('user_profiles')
+          .update({ workspace_id: wsId || null })
+          .eq('id', userId);
+      } catch {
+        // non-blocking
+      }
+    } else if (memberRow?.role) {
+      liveRole = memberRow.role as WorkspaceRole;
+    }
+  }
+
+  return {
+    id: String(profile.id || userId),
+    email: String(profile.email || fallbackEmail || ''),
+    role: liveRole,
+    workspaceId: wsId,
+    workspace_id: wsId,
+    isLifetimeFree: liveLifetimeFree,
+  };
+}
 
 export async function requireUser(req: NextRequest): Promise<RequireUserResult> {
   const adminSupabase = getAdminSupabase();
@@ -94,38 +244,45 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
   const sessionCookie = req.cookies.get('pulsesocial_session')?.value;
   if (sessionCookie) {
     const verified = verifySignedSession(sessionCookie);
-    const userId = verified?.id || verified?.userId;
-    if (verified && userId && verified.email) {
-      let role = (verified.role as WorkspaceRole) || 'client';
-      let wsId = verified.workspaceId || verified.workspace_id;
-      let isLifetimeFree = verified.isLifetimeFree ?? verified.is_lifetime_free ?? false;
+    if (!verified) {
+      throw new ApiError(
+        401,
+        'SESSION_EXPIRED',
+        'Votre session a expiré. Veuillez vous reconnecter.'
+      );
+    }
 
-      // Always refresh role, workspace_id and is_lifetime_free from DB so downgrades take effect immediately
+    const lifecycle = validateUserSessionLifecycle(verified);
+    if (!lifecycle.valid) {
+      const isIdle = lifecycle.reason === 'session_idle';
+      throw new ApiError(
+        401,
+        isIdle ? 'SESSION_IDLE_EXPIRED' : 'SESSION_EXPIRED',
+        isIdle
+          ? 'Session expirée pour inactivité. Veuillez vous reconnecter.'
+          : 'Votre session a expiré. Veuillez vous reconnecter.'
+      );
+    }
+
+    const userId = verified.id || verified.userId;
+    if (userId && verified.email) {
       if (adminSupabase) {
-        try {
-          const { data: profile } = await adminSupabase
-            .from('user_profiles')
-            .select('workspace_id, role, is_lifetime_free')
-            .eq('id', userId)
-            .maybeSingle();
-
-          if (profile) {
-            wsId = profile.workspace_id || wsId;
-            role = (profile.role as WorkspaceRole) || role;
-            isLifetimeFree = profile.is_lifetime_free ?? isLifetimeFree;
-          }
-        } catch {
-          // ignore profile lookup errors
-        }
+        const liveUser = await loadAndVerifyLiveUserProfile(
+          adminSupabase,
+          String(userId),
+          String(verified.email),
+          verified.iat
+        );
+        return await buildUserResult(liveUser);
       }
 
       return await buildUserResult({
-        id: userId,
-        email: verified.email,
-        role,
-        workspaceId: wsId,
-        workspace_id: wsId,
-        isLifetimeFree,
+        id: String(userId),
+        email: String(verified.email),
+        role: (verified.role as WorkspaceRole) || 'client',
+        workspaceId: verified.workspaceId || verified.workspace_id,
+        workspace_id: verified.workspaceId || verified.workspace_id,
+        isLifetimeFree: Boolean(verified.isLifetimeFree ?? verified.is_lifetime_free ?? false),
       });
     }
   }
@@ -136,36 +293,37 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
     const token = authHeader.slice(7).trim();
     // Check if signed session token
     const verified = verifySignedSession(token);
-    const userId = verified?.id || verified?.userId;
-    if (verified && userId && verified.email) {
-      let role = (verified.role as WorkspaceRole) || 'client';
-      let wsId = verified.workspaceId || verified.workspace_id;
-      let isLifetimeFree = verified.isLifetimeFree ?? verified.is_lifetime_free ?? false;
+    if (verified && (verified.id || verified.userId) && verified.email) {
+      const lifecycle = validateUserSessionLifecycle(verified);
+      if (!lifecycle.valid) {
+        const isIdle = lifecycle.reason === 'session_idle';
+        throw new ApiError(
+          401,
+          isIdle ? 'SESSION_IDLE_EXPIRED' : 'SESSION_EXPIRED',
+          isIdle
+            ? 'Session expirée pour inactivité. Veuillez vous reconnecter.'
+            : 'Votre session a expiré. Veuillez vous reconnecter.'
+        );
+      }
 
+      const userId = String(verified.id || verified.userId);
       if (adminSupabase) {
-        try {
-          const { data: profile } = await adminSupabase
-            .from('user_profiles')
-            .select('workspace_id, role, is_lifetime_free')
-            .eq('id', userId)
-            .maybeSingle();
-          if (profile) {
-            wsId = profile.workspace_id || wsId;
-            role = (profile.role as WorkspaceRole) || role;
-            isLifetimeFree = profile.is_lifetime_free ?? isLifetimeFree;
-          }
-        } catch {
-          // ignore
-        }
+        const liveUser = await loadAndVerifyLiveUserProfile(
+          adminSupabase,
+          userId,
+          String(verified.email),
+          verified.iat
+        );
+        return await buildUserResult(liveUser);
       }
 
       return await buildUserResult({
         id: userId,
-        email: verified.email,
-        role,
-        workspaceId: wsId,
-        workspace_id: wsId,
-        isLifetimeFree,
+        email: String(verified.email),
+        role: (verified.role as WorkspaceRole) || 'client',
+        workspaceId: verified.workspaceId || verified.workspace_id,
+        workspace_id: verified.workspaceId || verified.workspace_id,
+        isLifetimeFree: Boolean(verified.isLifetimeFree ?? verified.is_lifetime_free ?? false),
       });
     }
 
@@ -173,33 +331,13 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
     if (adminSupabase) {
       const { data: authData, error } = await adminSupabase.auth.getUser(token);
       if (!error && authData?.user) {
-        let role: WorkspaceRole = 'client';
-        let wsId: string | undefined;
-        let isLifetimeFree = false;
-
-        try {
-          const { data: profile } = await adminSupabase
-            .from('user_profiles')
-            .select('role, workspace_id, is_lifetime_free')
-            .eq('id', authData.user.id)
-            .maybeSingle();
-          if (profile) {
-            role = (profile.role as WorkspaceRole) || role;
-            wsId = profile.workspace_id;
-            isLifetimeFree = profile.is_lifetime_free ?? false;
-          }
-        } catch {
-          // ignore
-        }
-
-        return await buildUserResult({
-          id: authData.user.id,
-          email: authData.user.email || '',
-          role,
-          workspaceId: wsId,
-          workspace_id: wsId,
-          isLifetimeFree,
-        });
+        const liveUser = await loadAndVerifyLiveUserProfile(
+          adminSupabase,
+          authData.user.id,
+          authData.user.email || '',
+          undefined
+        );
+        return await buildUserResult(liveUser);
       }
     }
   }
@@ -223,23 +361,17 @@ export async function requireUser(req: NextRequest): Promise<RequireUserResult> 
           if (accessToken) {
             const { data: authData, error } = await adminSupabase.auth.getUser(accessToken);
             if (!error && authData?.user) {
-              const { data: profile } = await adminSupabase
-                .from('user_profiles')
-                .select('role, workspace_id, is_lifetime_free')
-                .eq('id', authData.user.id)
-                .maybeSingle();
-
-              return await buildUserResult({
-                id: authData.user.id,
-                email: authData.user.email || '',
-                role: (profile?.role as WorkspaceRole) || 'client',
-                workspaceId: profile?.workspace_id,
-                workspace_id: profile?.workspace_id,
-                isLifetimeFree: profile?.is_lifetime_free ?? false,
-              });
+              const liveUser = await loadAndVerifyLiveUserProfile(
+                adminSupabase,
+                authData.user.id,
+                authData.user.email || '',
+                undefined
+              );
+              return await buildUserResult(liveUser);
             }
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof ApiError) throw err;
           // continue
         }
       }
@@ -297,8 +429,8 @@ export async function requireWorkspaceRole(
     throw new ApiError(403, 'WORKSPACE_ACCESS_DENIED', 'Accès au workspace refusé');
   }
 
-  // 1. Check workspace_members table, user_profiles table, and workspace suspension status
-  const [{ data: membership, error: memberErr }, { data: profile }] = await Promise.all([
+  // 1. Check workspace_members table, user_profiles table, and workspace existence/suspension status
+  const [{ data: membership, error: memberErr }, { data: profile }, { data: wsRow }] = await Promise.all([
     supabase
       .from('workspace_members')
       .select('role')
@@ -310,50 +442,56 @@ export async function requireWorkspaceRole(
       .select('role, workspace_id')
       .eq('id', userId)
       .maybeSingle(),
+    supabase
+      .from('workspaces')
+      .select('id, owner_user_id, is_suspended, suspended_reason')
+      .eq('id', workspaceId)
+      .maybeSingle(),
   ]);
 
-  try {
-    const { data: wsSuspension } = await supabase
-      .from('workspaces')
-      .select('is_suspended, suspended_reason')
-      .eq('id', workspaceId)
-      .maybeSingle();
-    if (wsSuspension?.is_suspended && profile?.role !== 'super_admin') {
-      throw new ApiError(
-        403,
-        'WORKSPACE_SUSPENDED',
-        wsSuspension.suspended_reason
-          ? `Workspace suspendu : ${wsSuspension.suspended_reason}`
-          : 'Ce workspace est actuellement suspendu par l’administrateur de la plateforme.'
-      );
-    }
-  } catch (err) {
-    if (err instanceof ApiError) throw err;
+  if (!profile) {
+    throw new ApiError(401, 'ACCOUNT_DELETED', 'Compte utilisateur introuvable.');
   }
 
-  if (profile?.role === 'super_admin') {
+  if (!wsRow) {
+    throw new ApiError(404, 'WORKSPACE_NOT_FOUND', 'Espace de travail introuvable ou supprimé.');
+  }
+
+  if (wsRow.is_suspended && profile.role !== 'super_admin') {
+    throw new ApiError(
+      403,
+      'WORKSPACE_SUSPENDED',
+      wsRow.suspended_reason
+        ? `Workspace suspendu : ${wsRow.suspended_reason}`
+        : 'Ce workspace est actuellement suspendu par l’administrateur de la plateforme.'
+    );
+  }
+
+  if (profile.role === 'super_admin') {
     return 'super_admin';
   }
 
-  // Strict Anti-BOLA: if user profile is bound to a different workspace and has no membership in target workspace, reject
-  if (profile?.workspace_id && profile.workspace_id !== workspaceId && !membership?.role) {
-    throw new ApiError(403, 'WORKSPACE_ACCESS_DENIED', 'Accès interdit à cet espace de travail (Anti-BOLA)');
-  }
+  const isOwner = wsRow.owner_user_id === userId;
+  const hasMembership = !memberErr && Boolean(membership?.role);
 
-  // If user profile had no workspace_id assigned yet, bind it to this workspace
-  if (profile && !profile.workspace_id) {
-    try {
-      await supabase.from('user_profiles').update({ workspace_id: workspaceId }).eq('id', userId);
-    } catch {
-      // ignore
+  // Strict Anti-BOLA: require explicit membership, ownership, or legacy direct profile binding
+  if (!hasMembership && !isOwner) {
+    if (profile.workspace_id && profile.workspace_id !== workspaceId) {
+      throw new ApiError(403, 'WORKSPACE_ACCESS_DENIED', 'Accès interdit à cet espace de travail (Anti-BOLA)');
+    }
+    if (profile.workspace_id !== workspaceId || wsRow.owner_user_id !== null) {
+      throw new ApiError(403, 'WORKSPACE_ACCESS_DENIED', 'Accès au workspace refusé (aucune appartenance active)');
     }
   }
 
   const candidateRoles: WorkspaceRole[] = [];
-  if (!memberErr && membership?.role) {
+  if (hasMembership && membership?.role) {
     candidateRoles.push(membership.role as WorkspaceRole);
   }
-  if (profile && (!profile.workspace_id || profile.workspace_id === workspaceId) && profile.role) {
+  if (
+    profile.role &&
+    (hasMembership || isOwner || (profile.workspace_id === workspaceId && wsRow.owner_user_id === null))
+  ) {
     candidateRoles.push(profile.role as WorkspaceRole);
   }
 
@@ -479,10 +617,14 @@ export function handleApiError(err: unknown): NextResponse {
   }
 
   if (err instanceof ApiError) {
-    return NextResponse.json(
+    const res = NextResponse.json(
       { error: err.message, code: err.code },
       { status: err.status }
     );
+    if (err.status === 401 && SESSION_TERMINATING_ERROR_CODES.has(err.code)) {
+      purgeAuthCookies(res);
+    }
+    return res;
   }
 
   if (err instanceof z.ZodError) {

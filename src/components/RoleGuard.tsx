@@ -1,86 +1,149 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { canAccessRoute, normalizeRole, ROLE_LABELS, UserRole } from '@/lib/permissions';
 import {
   AccessTier,
+  AccountStatusNotice,
   FEATURE_LABELS,
   FeatureKey,
   getRequiredFeatureForRoute,
 } from '@/lib/entitlements';
+import { OnboardingModal } from '@/components/OnboardingModal';
 import {
   ArrowRight,
   CalendarClock,
   CheckCircle2,
   Crown,
+  Info,
   Lock,
   ShieldAlert,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 
-interface GuardEntitlementState {
+interface GuardUserState {
+  role: UserRole;
+  firstName: string;
+  lastName: string;
+  fullName: string;
+  workspaceName: string;
+  businessType: string;
+  acquisitionSource: string;
+  primaryGoal: string;
+  onboardingCompleted: boolean;
+  isSharedWorkspace: boolean;
   accessTier: AccessTier;
   isTrialActive: boolean;
   trialDaysRemaining: number;
   isExpired: boolean;
   isWorkspaceOwner: boolean;
   features: Partial<Record<FeatureKey, boolean>>;
+  statusNotice: AccountStatusNotice | null;
 }
+
+const BANNER_TONE_CLASSES: Record<
+  AccountStatusNotice['tone'],
+  { container: string; badge: string; cta: string; close: string }
+> = {
+  violet: {
+    container: 'bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-700 text-white shadow-md',
+    badge: 'bg-white/20 text-white border border-white/25',
+    cta: 'bg-white text-[#7C3AED] hover:bg-violet-50',
+    close: 'text-white/80 hover:text-white',
+  },
+  amber: {
+    container: 'bg-amber-50 border border-amber-300 text-amber-950 shadow-xs',
+    badge: 'bg-amber-100 text-amber-900 border border-amber-300',
+    cta: 'bg-amber-600 hover:bg-amber-700 text-white',
+    close: 'text-amber-700 hover:text-amber-950',
+  },
+  emerald: {
+    container: 'bg-emerald-50 border border-emerald-200 text-emerald-950 shadow-xs',
+    badge: 'bg-emerald-100 text-emerald-800 border border-emerald-300',
+    cta: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+    close: 'text-emerald-700 hover:text-emerald-950',
+  },
+  indigo: {
+    container: 'bg-indigo-50 border border-indigo-200 text-indigo-950 shadow-xs',
+    badge: 'bg-indigo-100 text-indigo-800 border border-indigo-300',
+    cta: 'bg-[#7C3AED] hover:bg-[#6D28D9] text-white',
+    close: 'text-indigo-600 hover:text-indigo-950',
+  },
+  slate: {
+    container: 'bg-slate-100 border border-slate-300 text-slate-900 shadow-xs',
+    badge: 'bg-white text-slate-800 border border-slate-300',
+    cta: 'bg-slate-900 hover:bg-slate-800 text-white',
+    close: 'text-slate-600 hover:text-slate-950',
+  },
+};
 
 export function RoleGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';
   const router = useRouter();
-  const [role, setRole] = useState<UserRole | null>(null);
-  const [entitlements, setEntitlements] = useState<GuardEntitlementState | null>(null);
+  const [userState, setUserState] = useState<GuardUserState | null>(null);
   const [checked, setChecked] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
 
-  useEffect(() => {
-    let active = true;
+  const hydrateFromUserObject = useCallback(
+    (u: Record<string, any>) => {
+      const r = normalizeRole(u.role);
+      const ownerFlag = Boolean(u.isWorkspaceOwner);
+      const next: GuardUserState = {
+        role: r,
+        firstName: String(u.firstName || ''),
+        lastName: String(u.lastName || ''),
+        fullName: String(u.fullName || ''),
+        workspaceName: String(u.workspace?.name || u.workspaceName || ''),
+        businessType: String(u.businessType || ''),
+        acquisitionSource: String(u.acquisitionSource || ''),
+        primaryGoal: String(u.primaryGoal || 'schedule_content'),
+        onboardingCompleted:
+          r === 'super_admin' ? true : Boolean(u.onboardingCompleted),
+        isSharedWorkspace: Boolean(u.isSharedWorkspace || u.statusNotice?.isSharedWorkspace),
+        accessTier: (u.accessTier || 'free') as AccessTier,
+        isTrialActive: Boolean(u.isTrialActive),
+        trialDaysRemaining: Number(u.trialDaysRemaining || 0),
+        isExpired: Boolean(u.isExpired),
+        isWorkspaceOwner: ownerFlag,
+        features: u.features || {},
+        statusNotice: u.statusNotice || null,
+      };
+      setUserState(next);
+      return next;
+    },
+    []
+  );
 
-    try {
-      const cached = localStorage.getItem('pulsesocial_user');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (parsed?.role) {
-          const r = normalizeRole(parsed.role);
-          setRole(r);
-          if (parsed?.features) {
-            setEntitlements({
-              accessTier: parsed.accessTier || 'free',
-              isTrialActive: Boolean(parsed.isTrialActive),
-              trialDaysRemaining: Number(parsed.trialDaysRemaining || 0),
-              isExpired: Boolean(parsed.isExpired),
-              isWorkspaceOwner: Boolean(parsed.isWorkspaceOwner),
-              features: parsed.features || {},
-            });
+  const fetchAuthState = useCallback(
+    async (isCancelled: () => boolean) => {
+      try {
+        const res = await fetch('/api/auth/me', { cache: 'no-store' });
+        const data = await res.json().catch(() => null);
+        if (isCancelled()) return;
+
+        if (res.status === 401 || (data && data.authenticated === false)) {
+          try {
+            localStorage.removeItem('pulsesocial_user');
+            localStorage.removeItem('pulsesocial_active_workspace');
+          } catch {
+            // ignore
           }
+          const reason = encodeURIComponent(data?.reason || 'session_expired');
+          const target =
+            typeof window !== 'undefined'
+              ? `${window.location.pathname}${window.location.search}`
+              : pathname;
+          window.location.replace(`/login?reason=${reason}&redirect=${encodeURIComponent(target)}`);
+          return;
         }
-      }
-    } catch {
-      // ignore
-    }
 
-    fetch('/api/auth/me', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active) return;
-        if (data?.authenticated && data?.user) {
-          const r = normalizeRole(data.user.role);
-          const ownerFlag = Boolean(data.user.isWorkspaceOwner);
-          setRole(r);
-          setEntitlements({
-            accessTier: data.user.accessTier || 'free',
-            isTrialActive: Boolean(data.user.isTrialActive),
-            trialDaysRemaining: Number(data.user.trialDaysRemaining || 0),
-            isExpired: Boolean(data.user.isExpired),
-            isWorkspaceOwner: ownerFlag,
-            features: data.user.features || {},
-          });
-
+        if (res.ok && data?.authenticated && data?.user) {
+          const next = hydrateFromUserObject(data.user);
           try {
             localStorage.setItem('pulsesocial_user', JSON.stringify(data.user));
           } catch {
@@ -88,27 +151,74 @@ export function RoleGuard({ children }: { children: React.ReactNode }) {
           }
 
           const allowedByRole =
-            canAccessRoute(r, pathname) || (r === 'client' && ownerFlag);
+            canAccessRoute(next.role, pathname) ||
+            (next.role === 'client' && next.isWorkspaceOwner);
           if (!allowedByRole) {
             router.replace(`/?restricted=1&from=${encodeURIComponent(pathname)}`);
             return;
           }
+
+          if (
+            next.role !== 'super_admin' &&
+            !next.onboardingCompleted &&
+            typeof window !== 'undefined' &&
+            sessionStorage.getItem('pulsesocial_onboarding_dismissed') !== '1'
+          ) {
+            setOnboardingOpen(true);
+          }
         }
-        setChecked(true);
-      })
-      .catch(() => {
-        if (active) setChecked(true);
-      });
+      } catch {
+        // ignore network errors
+      } finally {
+        if (!isCancelled()) setChecked(true);
+      }
+    },
+    [hydrateFromUserObject, pathname, router]
+  );
+
+  useEffect(() => {
+    let active = true;
+    const isCancelled = () => !active;
+
+    try {
+      const cached = localStorage.getItem('pulsesocial_user');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed?.role) {
+          hydrateFromUserObject(parsed);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    fetchAuthState(isCancelled);
+
+    const handleUserUpdated = () => {
+      fetchAuthState(isCancelled);
+    };
+    const handleOpenOnboarding = () => {
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('pulsesocial_onboarding_dismissed');
+      }
+      setOnboardingOpen(true);
+    };
+
+    window.addEventListener('pulsesocial-user-updated', handleUserUpdated);
+    window.addEventListener('open-onboarding-modal', handleOpenOnboarding);
 
     return () => {
       active = false;
+      window.removeEventListener('pulsesocial-user-updated', handleUserUpdated);
+      window.removeEventListener('open-onboarding-modal', handleOpenOnboarding);
     };
-  }, [pathname, router]);
+  }, [fetchAuthState, hydrateFromUserObject]);
 
+  const role = userState?.role ?? null;
   const allowedByRole =
     role === null ||
     canAccessRoute(role, pathname) ||
-    (role === 'client' && Boolean(entitlements?.isWorkspaceOwner));
+    (role === 'client' && Boolean(userState?.isWorkspaceOwner));
 
   if (role && !allowedByRole) {
     return (
@@ -139,9 +249,9 @@ export function RoleGuard({ children }: { children: React.ReactNode }) {
   const isLockedByPlan = Boolean(
     checked &&
       requiredFeature &&
-      entitlements &&
-      Object.keys(entitlements.features).length > 0 &&
-      entitlements.features[requiredFeature] === false &&
+      userState &&
+      Object.keys(userState.features).length > 0 &&
+      userState.features[requiredFeature] === false &&
       role !== 'super_admin'
   );
 
@@ -166,7 +276,7 @@ export function RoleGuard({ children }: { children: React.ReactNode }) {
               {meta.title}
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed font-jakarta">
-              {entitlements?.isExpired
+              {userState?.isExpired
                 ? 'Votre période d’essai ou votre abonnement a expiré : votre espace est repassé automatiquement au Plan Gratuit.'
                 : meta.description}
             </p>
@@ -200,78 +310,83 @@ export function RoleGuard({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const showTrialBanner = Boolean(
+  // Always show an honest, explicit status banner for every non-super_admin user
+  const notice = userState?.statusNotice;
+  const shouldShowStatusBanner = Boolean(
     !bannerDismissed &&
-      role !== 'super_admin' &&
-      entitlements?.isTrialActive &&
-      entitlements.trialDaysRemaining > 0 &&
+      userState &&
+      userState.role !== 'super_admin' &&
+      notice &&
+      notice.kind !== 'super_admin' &&
       pathname !== '/billing'
   );
 
-  const showExpiredBanner = Boolean(
-    !bannerDismissed &&
-      role !== 'super_admin' &&
-      entitlements?.isExpired &&
-      entitlements.accessTier === 'free' &&
-      pathname !== '/billing'
-  );
+  const toneStyle = notice ? BANNER_TONE_CLASSES[notice.tone] : BANNER_TONE_CLASSES.indigo;
+
+  const NoticeIcon =
+    notice?.kind === 'lifetime_free'
+      ? Crown
+      : notice?.kind === 'trial_active'
+        ? CalendarClock
+        : notice?.kind === 'expired_free' || notice?.kind === 'free_ineligible'
+          ? Lock
+          : notice?.kind === 'paid_active'
+            ? CheckCircle2
+            : Info;
+
+  const testId =
+    notice?.kind === 'trial_active'
+      ? 'trial-status-banner'
+      : notice?.kind === 'expired_free'
+        ? 'expired-plan-banner'
+        : notice?.kind === 'lifetime_free'
+          ? 'lifetime-free-banner'
+          : 'plan-status-banner';
 
   return (
     <div className="space-y-4">
-      {showTrialBanner && entitlements && (
+      {shouldShowStatusBanner && notice && (
         <div
-          data-testid="trial-status-banner"
-          className="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-700 text-white text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-md"
+          data-testid={testId}
+          className={`px-4 py-3 rounded-2xl text-xs flex flex-col md:flex-row md:items-center justify-between gap-2.5 ${toneStyle.container}`}
         >
-          <div className="flex items-center gap-2">
-            <CalendarClock className="w-4 h-4 text-amber-300 shrink-0" />
-            <span>
-              <strong>Essai Pro gratuit actif :</strong> il vous reste{' '}
-              <strong>{entitlements.trialDaysRemaining} jour(s)</strong> (sans carte requise, retour automatique au Plan Gratuit ensuite).
-            </span>
+          <div className="flex items-start gap-2.5">
+            <NoticeIcon className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide ${toneStyle.badge}`}>
+                  {notice.badge}
+                </span>
+                <strong className="font-extrabold">{notice.title}</strong>
+                {notice.isSharedWorkspace && (
+                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${toneStyle.badge}`}>
+                    <Users className="w-3 h-3" />
+                    <span>Espace partagé</span>
+                  </span>
+                )}
+              </div>
+              <p className="opacity-90 leading-snug">{notice.description}</p>
+              {notice.sharedWorkspaceNote && (
+                <p className="text-[11px] font-semibold opacity-90">
+                  {notice.sharedWorkspaceNote}
+                </p>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-2 self-end sm:self-auto">
-            <Link
-              href="/billing"
-              className="px-3 py-1 rounded-xl bg-white text-[#7C3AED] hover:bg-violet-50 font-bold text-[11px] whitespace-nowrap"
-            >
-              Choisir mon forfait
-            </Link>
-            <button
-              type="button"
-              onClick={() => setBannerDismissed(true)}
-              aria-label="Fermer"
-              className="p-1 text-white/80 hover:text-white cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
 
-      {showExpiredBanner && (
-        <div
-          data-testid="expired-plan-banner"
-          className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs"
-        >
-          <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>
-              <strong>Plan Gratuit actif après expiration :</strong> les modules premium (IA, Inbox, CRM, Studio) sont verrouillés. Vos données restent conservées en sécurité.
-            </span>
-          </div>
-          <div className="flex items-center gap-2 self-end sm:self-auto">
+          <div className="flex items-center gap-2 self-end md:self-center shrink-0">
             <Link
-              href="/billing"
-              className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] whitespace-nowrap"
+              href={notice.ctaHref}
+              className={`px-3 py-1.5 rounded-xl font-bold text-[11px] whitespace-nowrap inline-flex items-center gap-1 ${toneStyle.cta}`}
             >
-              Réactiver un abonnement
+              <span>{notice.ctaLabel}</span>
+              <ArrowRight className="w-3 h-3" />
             </Link>
             <button
               type="button"
               onClick={() => setBannerDismissed(true)}
               aria-label="Fermer"
-              className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
+              className={`p-1 cursor-pointer ${toneStyle.close}`}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -280,6 +395,35 @@ export function RoleGuard({ children }: { children: React.ReactNode }) {
       )}
 
       {children}
+
+      {userState && userState.role !== 'super_admin' && (
+        <OnboardingModal
+          open={onboardingOpen}
+          onClose={() => {
+            if (typeof window !== 'undefined') {
+              sessionStorage.setItem('pulsesocial_onboarding_dismissed', '1');
+            }
+            setOnboardingOpen(false);
+          }}
+          onCompleted={() => {
+            setOnboardingOpen(false);
+            setUserState((prev) =>
+              prev ? { ...prev, onboardingCompleted: true } : prev
+            );
+          }}
+          initialFirstName={userState.firstName}
+          initialLastName={userState.lastName}
+          initialWorkspaceName={userState.workspaceName}
+          initialBusinessType={userState.businessType}
+          initialAcquisitionSource={userState.acquisitionSource}
+          initialPrimaryGoal={userState.primaryGoal}
+          isSharedWorkspace={userState.isSharedWorkspace}
+          canRenameWorkspace={
+            userState.isWorkspaceOwner ||
+            userState.role === 'admin'
+          }
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { getAdminSupabase, checkAppInitialized } from '@/lib/supabase';
 import { hashPassword, createSignedSession } from '@/lib/auth-crypto';
 import { encryptToken } from '@/lib/security/encryption';
+import { buildUserSessionPayload } from '@/lib/session-policy';
 import { z } from 'zod';
 
 export const dynamic = 'force-dynamic';
@@ -123,14 +124,15 @@ export async function POST(req: Request) {
     }
 
     // 7. Generate Signed Session Token
-    const sessionToken = createSignedSession({
+    const { payload: sessionPayload, cookieMaxAgeSec } = buildUserSessionPayload({
       id: userProfile.id,
+      userId: userProfile.id,
       email: userProfile.email,
       role: userProfile.role,
       workspaceId: wsData.id,
       isLifetimeFree: userProfile.is_lifetime_free,
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
     });
+    const sessionToken = createSignedSession(sessionPayload);
 
     const response = Response.json(
       {
@@ -148,7 +150,7 @@ export async function POST(req: Request) {
       {
         status: 201,
         headers: {
-          'Set-Cookie': `pulsesocial_session=${sessionToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${
+          'Set-Cookie': `pulsesocial_session=${sessionToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${cookieMaxAgeSec}${
             process.env.NODE_ENV === 'production' ? '; Secure' : ''
           }`,
         },

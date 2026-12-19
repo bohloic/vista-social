@@ -134,30 +134,119 @@ export async function resolveOrCreateOAuthUser(params: {
       let wsName =
         (Array.isArray(wsObj) ? wsObj[0]?.name : wsObj?.name) || `Espace ${displayName}`;
 
+      let existingRoleOverride: string | null = null;
       if (!wsId) {
-        const { data: createdWs } = await supabase
-          .from('workspaces')
-          .insert({
-            name: `Espace ${existingProfile.full_name || displayName}`,
-            slug: `ws-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            plan: isAdmin ? 'agency' : 'free',
-          })
-          .select('id, name')
-          .maybeSingle();
-        if (createdWs?.id) {
-          wsId = createdWs.id;
-          wsName = createdWs.name;
+        const { data: remMem } = await supabase
+          .from('workspace_members')
+          .select('workspace_id, role, workspaces(name)')
+          .eq('user_id', existingProfile.id)
+          .order('created_at', { ascending: true })
+          .limit(1);
+        const nextMem = Array.isArray(remMem) && remMem.length > 0 ? remMem[0] : null;
+        if (nextMem?.workspace_id) {
+          wsId = nextMem.workspace_id;
+          const mWsObj = Array.isArray(nextMem.workspaces)
+            ? nextMem.workspaces[0]
+            : nextMem.workspaces;
+          if (mWsObj && typeof mWsObj.name === 'string') {
+            wsName = mWsObj.name;
+          }
+          existingRoleOverride = isAdmin
+            ? 'super_admin'
+            : nextMem.role && nextMem.role !== 'super_admin'
+              ? nextMem.role
+              : 'client';
           await supabase
             .from('user_profiles')
-            .update({ workspace_id: wsId, updated_at: new Date().toISOString() })
+            .update({ workspace_id: wsId, role: existingRoleOverride })
             .eq('id', existingProfile.id);
-          try {
-            await supabase
+        } else {
+          const trialCheck = params.telemetry
+            ? await evaluateTrialEligibility({
+                supabase,
+                email: cleanEmail,
+                deviceFingerprintHash: params.telemetry.deviceFingerprintHash,
+                ipHash: params.telemetry.ipHash,
+                isAdminEmail: isAdmin,
+              })
+            : { eligible: false, riskScore: 0, riskFlags: [] as string[], emailHash: '', reason: undefined };
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const trialEndsIso = new Date(
+            nowMs + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000
+          ).toISOString();
+          const wsBase = {
+            name: `Espace ${existingProfile.full_name || displayName}`,
+            slug: `ws-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+            plan: isAdmin ? 'agency' : 'free',
+          };
+          const wsFull = isAdmin
+            ? wsBase
+            : trialCheck.eligible
+              ? {
+                  ...wsBase,
+                  trial_plan: 'pro',
+                  trial_status: 'active',
+                  trial_started_at: nowIso,
+                  trial_ends_at: trialEndsIso,
+                }
+              : {
+                  ...wsBase,
+                  trial_plan: 'pro',
+                  trial_status: 'ineligible',
+                };
+          let wsRes = await supabase
+            .from('workspaces')
+            .insert(wsFull)
+            .select('id, name')
+            .maybeSingle();
+          if (wsRes.error) {
+            wsRes = await supabase
               .from('workspaces')
-              .update({ owner_user_id: existingProfile.id })
-              .eq('id', wsId);
-          } catch {
-            // ignore
+              .insert(wsBase)
+              .select('id, name')
+              .maybeSingle();
+          }
+          const createdWs = wsRes.data;
+          if (createdWs?.id) {
+            wsId = createdWs.id;
+            wsName = createdWs.name;
+            existingRoleOverride = isAdmin ? 'super_admin' : 'client';
+            const { error: profResetErr } = await supabase
+              .from('user_profiles')
+              .update({
+                workspace_id: wsId,
+                role: existingRoleOverride,
+                onboarding_completed: isAdmin,
+                updated_at: nowIso,
+              })
+              .eq('id', existingProfile.id);
+            if (profResetErr) {
+              await supabase
+                .from('user_profiles')
+                .update({ workspace_id: wsId, role: existingRoleOverride, updated_at: nowIso })
+                .eq('id', existingProfile.id);
+            }
+            try {
+              await supabase
+                .from('workspaces')
+                .update({ owner_user_id: existingProfile.id })
+                .eq('id', wsId);
+            } catch {
+              // ignore
+            }
+            if (!isAdmin && params.telemetry && trialCheck.eligible) {
+              await recordTrialConsumption({
+                supabase,
+                email: cleanEmail,
+                deviceFingerprintHash: params.telemetry.deviceFingerprintHash,
+                ipHash: params.telemetry.ipHash,
+                userId: existingProfile.id,
+                workspaceId: wsId,
+                trialStartedAt: nowIso,
+                trialEndsAt: trialEndsIso,
+              });
+            }
           }
         }
       }
@@ -167,7 +256,7 @@ export async function resolveOrCreateOAuthUser(params: {
           supabase,
           workspaceId: wsId,
           userId: existingProfile.id,
-          role: existingProfile.role || defaultRole,
+          role: existingRoleOverride || existingProfile.role || defaultRole,
           isLifetimeFree: existingProfile.is_lifetime_free ?? isLifetimeFree,
         });
       }
@@ -178,7 +267,8 @@ export async function resolveOrCreateOAuthUser(params: {
         .eq('id', existingProfile.id)
         .maybeSingle();
 
-      const freshRole = freshProfile?.role || existingProfile.role || defaultRole;
+      const freshRole =
+        existingRoleOverride || freshProfile?.role || existingProfile.role || defaultRole;
       const freshLifetimeFree = Boolean(
         freshProfile?.is_lifetime_free ?? existingProfile.is_lifetime_free ?? isLifetimeFree
       );
@@ -284,18 +374,19 @@ export async function resolveOrCreateOAuthUser(params: {
       wsId = createdWs.id;
       wsName = createdWs.name;
     } else {
-      const { data: existingWs } = await supabase
-        .from('workspaces')
-        .select('id, name')
-        .limit(1)
-        .maybeSingle();
-      if (existingWs?.id) {
-        wsId = existingWs.id;
-        wsName = existingWs.name;
-      }
+      console.error(
+        '[oauth-user] Refusing cross-tenant workspace fallback: failed to create dedicated workspace for',
+        cleanEmail,
+        wsRes.error?.message
+      );
+      return fallbackUser;
     }
 
-    // 3. Insert user profile (prefer Supabase Auth UUID, retry without id if constraint differs)
+    const nameParts = displayName.trim().replace(/\s+/g, ' ').split(' ');
+    const derivedFirstName = nameParts[0] || '';
+    const derivedLastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+
+    // 3. Insert user profile (prefer Supabase Auth UUID, retry without optional columns if schema differs)
     const baseInsert = {
       email: cleanEmail,
       full_name: displayName,
@@ -305,14 +396,28 @@ export async function resolveOrCreateOAuthUser(params: {
       avatar_url: avatar || null,
     };
 
+    const enrichedInsert = {
+      ...baseInsert,
+      first_name: derivedFirstName,
+      last_name: derivedLastName,
+      onboarding_completed: isAdmin,
+    };
+
     let createdUser = null;
     let lastInsertError: string | null = null;
     if (isUuid(params.authUserId)) {
-      const withIdRes = await supabase
+      let withIdRes = await supabase
         .from('user_profiles')
-        .insert({ id: params.authUserId, ...baseInsert })
+        .insert({ id: params.authUserId, ...enrichedInsert })
         .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
         .maybeSingle();
+      if (withIdRes.error) {
+        withIdRes = await supabase
+          .from('user_profiles')
+          .insert({ id: params.authUserId, ...baseInsert })
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
+          .maybeSingle();
+      }
       createdUser = withIdRes.data;
       if (withIdRes.error) {
         lastInsertError = withIdRes.error.message;
@@ -320,11 +425,18 @@ export async function resolveOrCreateOAuthUser(params: {
     }
 
     if (!createdUser) {
-      const withoutIdRes = await supabase
+      let withoutIdRes = await supabase
         .from('user_profiles')
-        .insert(baseInsert)
+        .insert(enrichedInsert)
         .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
         .maybeSingle();
+      if (withoutIdRes.error) {
+        withoutIdRes = await supabase
+          .from('user_profiles')
+          .insert(baseInsert)
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
+          .maybeSingle();
+      }
       createdUser = withoutIdRes.data;
       if (withoutIdRes.error) {
         lastInsertError = withoutIdRes.error.message;
