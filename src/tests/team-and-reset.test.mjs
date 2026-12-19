@@ -255,3 +255,24 @@ test('6. Password reset enforces strict 3-step OTP verification (request -> veri
   const layoutSrc = readSource('src/app/layout.tsx');
   assert.ok(layoutSrc.includes('og:site_name" content="PulseSocial"'), 'Layout must include PulseSocial og:site_name metadata');
 });
+
+test('7. 1-click OAuth accounts without password see an alert with direct link to set a password', () => {
+  const meSrc = readSource('src/app/api/auth/me/route.ts');
+  assert.ok(meSrc.includes('hasPassword'), '/api/auth/me must expose hasPassword boolean');
+  const meJsonBlocks = meSrc.match(/NextResponse\.json\(\{[\s\S]*?\}\);/g) || [];
+  for (const block of meJsonBlocks) {
+    assert.ok(!block.includes('password_hash'), '/api/auth/me must never leak password_hash');
+    assert.ok(!block.includes('profile.salt'), '/api/auth/me must never leak salt');
+  }
+
+  const loginSrc = readSource('src/app/api/auth/login/route.ts');
+  assert.ok(loginSrc.includes('connexion en 1 clic'), '/api/auth/login must guide 1-click OAuth users without password');
+
+  const guardSrc = readSource('src/components/RoleGuard.tsx');
+  assert.ok(guardSrc.includes('data-testid="missing-password-alert"'), 'RoleGuard must render missing-password alert');
+  assert.ok(guardSrc.includes('/settings?tab=profile#set-password'), 'RoleGuard alert must link to #set-password');
+
+  const settingsSrc = readSource('src/app/settings/page.tsx');
+  assert.ok(settingsSrc.includes('id="set-password"'), 'Settings profile tab must include #set-password target');
+  assert.ok(settingsSrc.includes("dispatchEvent(new Event('pulsesocial-user-updated'))"), 'Settings profile save must notify RoleGuard');
+});

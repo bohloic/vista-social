@@ -520,9 +520,11 @@ export default function SettingsPage() {
               ...cached,
               fullName: data.profile?.fullName || cached.fullName,
               avatarUrl: data.profile?.avatarUrl ?? cached.avatarUrl,
+              hasPassword: Boolean(cached.hasPassword || payload.newPassword),
             })
           );
           window.dispatchEvent(new Event('profile-updated'));
+          window.dispatchEvent(new Event('pulsesocial-user-updated'));
         } catch {
           // ignore
         }
@@ -856,6 +858,17 @@ export default function SettingsPage() {
 
     fetchMfaStatus();
     fetchUserProfile();
+
+    if (typeof window !== 'undefined' && window.location.hash === '#set-password') {
+      window.setTimeout(() => {
+        const section = document.getElementById('set-password');
+        if (section) {
+          section.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        const input = document.getElementById('profile-new-password') as HTMLInputElement | null;
+        if (input) input.focus();
+      }, 450);
+    }
     fetch('/api/inbox/calcom', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -2147,11 +2160,29 @@ export default function SettingsPage() {
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 space-y-3">
-                <h4 className="text-xs font-extrabold text-[#1E1B4B] flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5 text-violet-600" />
-                  <span>Sécurité du mot de passe (optionnel)</span>
-                </h4>
+              <div
+                id="set-password"
+                className={`pt-4 border-t space-y-3 scroll-mt-24 ${
+                  !profileForm.hasPassword
+                    ? 'p-4 rounded-2xl bg-amber-50/80 border border-amber-300'
+                    : 'border-slate-100'
+                }`}
+              >
+                <div className="space-y-1">
+                  <h4 className="text-xs font-extrabold text-[#1E1B4B] flex items-center gap-1.5">
+                    <Lock className={`w-3.5 h-3.5 ${!profileForm.hasPassword ? 'text-amber-700' : 'text-violet-600'}`} />
+                    <span>
+                      {profileForm.hasPassword
+                        ? 'Sécurité du mot de passe (optionnel)'
+                        : 'Définir votre mot de passe (recommandé)'}
+                    </span>
+                  </h4>
+                  {!profileForm.hasPassword && (
+                    <p className="text-[11px] text-amber-900">
+                      Votre compte a été créé via la connexion en un clic (Google / Facebook). Aucun mot de passe actuel n&apos;est requis : choisissez un mot de passe ci-dessous pour pouvoir aussi vous connecter par e-mail.
+                    </p>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {profileForm.hasPassword && (
                     <div>
@@ -2172,6 +2203,7 @@ export default function SettingsPage() {
                       Nouveau mot de passe
                     </label>
                     <input
+                      id="profile-new-password"
                       type="password"
                       minLength={8}
                       value={profileForm.newPassword}

@@ -100,9 +100,13 @@ export async function POST(req: NextRequest) {
         );
       }
     } else {
-      // If legacy account without hash, require initial setup
+      // Account created via 1-click OAuth (Google / Facebook) without a local password yet
       return NextResponse.json(
-        { success: false, error: 'Compte non configuré. Veuillez effectuer le Setup initial.' },
+        {
+          success: false,
+          error:
+            'Ce compte a été créé via une connexion en 1 clic (Google / Facebook) et n’a pas encore de mot de passe. Connectez-vous avec Google / Facebook puis ajoutez un mot de passe dans Paramètres → Mon Profil, ou utilisez « Mot de passe oublié ? ».',
+        },
         { status: 401 }
       );
     }

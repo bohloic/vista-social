@@ -143,7 +143,7 @@ export async function GET(req: NextRequest) {
       let profileRes = await supabase
         .from('user_profiles')
         .select(
-          'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, session_revoked_at, avatar_url, workspaces:workspaces!user_profiles_workspace_id_fkey(id, name, slug, plan)'
+          'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, session_revoked_at, avatar_url, password_hash, salt, workspaces:workspaces!user_profiles_workspace_id_fkey(id, name, slug, plan)'
         )
         .eq('id', userId)
         .maybeSingle();
@@ -152,7 +152,7 @@ export async function GET(req: NextRequest) {
         profileRes = (await supabase
           .from('user_profiles')
           .select(
-            'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, avatar_url, workspaces:workspaces!user_profiles_workspace_id_fkey(id, name, slug, plan)'
+            'id, email, full_name, first_name, last_name, acquisition_source, business_type, primary_goal, onboarding_completed, role, is_lifetime_free, workspace_id, avatar_url, password_hash, salt, workspaces:workspaces!user_profiles_workspace_id_fkey(id, name, slug, plan)'
           )
           .eq('id', userId)
           .maybeSingle()) as typeof profileRes;
@@ -161,7 +161,7 @@ export async function GET(req: NextRequest) {
       if (profileRes.error) {
         profileRes = (await supabase
           .from('user_profiles')
-          .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url')
+          .select('id, email, full_name, role, is_lifetime_free, workspace_id, avatar_url, password_hash, salt')
           .eq('id', userId)
           .maybeSingle()) as typeof profileRes;
       }
@@ -355,6 +355,8 @@ export async function GET(req: NextRequest) {
         activeSessionAbsExp = Number(built.payload.absExp || 0);
       }
 
+      const hasPassword = Boolean(profile.password_hash && profile.salt);
+
       const res = NextResponse.json({
         authenticated: true,
         session: {
@@ -373,6 +375,7 @@ export async function GET(req: NextRequest) {
           businessType: String(profile.business_type || ''),
           primaryGoal: String(profile.primary_goal || ''),
           onboardingCompleted,
+          hasPassword,
           avatarUrl: profile.avatar_url || '',
           role: liveRole,
           isLifetimeFree: liveLifetimeFree,
